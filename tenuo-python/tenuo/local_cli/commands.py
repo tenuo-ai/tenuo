@@ -137,6 +137,7 @@ def execute(opts, workspace):
                 workspace.signing_key(opts.key or workspace.config["issuer"]),
                 getattr(opts, "id", []),
                 create=opts.action == "create",
+                trusted_roots=workspace.trusted_roots() if opts.action != "create" else None,
             )
         return {
             "version": signed.version,
@@ -152,6 +153,9 @@ def warrant_command(opts, workspace):
     from pathlib import Path
     from tenuo.warrant_template import WarrantTemplate, duration
     from .warrants import decode_chain, describe, issue, load_chain, reissue, save
+
+    if opts.action != "show":
+        workspace.config
 
     if opts.action == "issue":
         path = Path(opts.template or opts.request).expanduser()
@@ -227,9 +231,13 @@ def main(argv=None):
         message = (
             str(exc) if isinstance(exc, (DocumentError, FileExistsError, FileNotFoundError)) else type(exc).__name__
         )
-        result, status = {"error": message}, 1
+        result, status = {"error": message}, getattr(exc, "exit_code", 1)
     if opts.json:
         print(json.dumps(result, allow_nan=False))
     else:
+        if "warrant" in result and isinstance(result["warrant"], dict):
+            opaque = result["warrant"].pop("extensions_base64", {})
+            if opaque:
+                result["warrant"]["additional_signed_extensions"] = list(opaque)
         print(yaml.safe_dump(result, sort_keys=False).rstrip(), file=sys.stderr)
     return status
