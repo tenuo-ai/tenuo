@@ -36,3 +36,66 @@ def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
                     current.reset(token)
 
     return LocalTool(tool, **kwargs)
+
+
+def local_mcp_client(*, path=None, warrant, key="agent", **kwargs):
+    from tenuo.mcp.client import SecureMCPClient
+    from .files import DocumentError
+    from .runtime import LocalAuthority
+
+    injection = kwargs.setdefault("inject_warrant", True)
+    if not (injection is True or injection == "argument"):
+        raise DocumentError("a local MCP client always presents its warrant")
+    authority = LocalAuthority(path=path, warrant=warrant, key=key)
+
+    class LocalClient(SecureMCPClient):
+        """SecureMCPClient whose warrant, key and trust are reloaded before each call."""
+
+        async def call_tool(self, tool_name, arguments, warrant_context=True, inject_warrant=None, *args, **options):
+            if not warrant_context or not (inject_warrant is None or inject_warrant is True or inject_warrant == "argument"):
+                raise DocumentError("local MCP calls cannot disable warrant enforcement or presentation")
+            with authority.scope():
+                return await super().call_tool(tool_name, arguments, True, inject_warrant, *args, **options)
+
+        def create_protected_tool(self, mcp_tool):
+            # Route through call_tool so the workspace is reloaded for this path too.
+            async def invoke(**arguments):
+                approvals = arguments.pop("_approvals", None)
+                return await self.call_tool(mcp_tool.name, arguments, approvals=approvals)
+
+            invoke.__name__ = mcp_tool.name
+            invoke.__doc__ = mcp_tool.description or mcp_tool.name
+            return invoke
+
+    return LocalClient(**kwargs)
+
+
+def local_mcp_verifier(*, path=None, key=None, **kwargs):
+    from tenuo.mcp.server import MCPVerificationResult, MCPVerifier
+    from .files import DocumentError
+    from .runtime import LocalAuthority
+
+    if kwargs.get("require_warrant", True) is not True or "authorizer" in kwargs or "runtime" in kwargs:
+        raise DocumentError("local MCP verification requires warrants and independently loaded trust")
+    authority = LocalAuthority(path=path, key=key)
+
+    class LocalVerifier(MCPVerifier):
+        """MCPVerifier that rebuilds its authorizer from the workspace before each call."""
+
+        def verify(self, tool_name, arguments, *args, **options):
+            try:
+                with authority.scope() as snapshot:
+                    current = MCPVerifier(authorizer=snapshot.authorizer, **kwargs)
+                    return current.verify(tool_name, arguments, *args, **options)
+            except Exception:
+                return MCPVerificationResult(
+                    allowed=False,
+                    tool=tool_name,
+                    clean_arguments={},
+                    constraints={},
+                    denial_reason="Local verification data unavailable; run tenuo-cli doctor",
+                    jsonrpc_error_code=-32001,
+                    error_type="configuration_error",
+                )
+
+    return LocalVerifier(authorizer=authority.snapshot().authorizer, **kwargs)
