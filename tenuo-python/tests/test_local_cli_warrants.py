@@ -258,3 +258,17 @@ def test_reissue_holds_the_lock_that_revocation_takes(setup, capsys, monkeypatch
     assert cli(["--home", home, "--json", "warrant", "reissue", "--id", issued, "--ttl", "5m"]) == 0
     assert held == [str(workspace.path), "released"]
     assert len(list((workspace.path / "warrants").glob("*.warrant"))) == 2
+
+
+def test_show_prints_constraints_in_template_syntax(setup):
+    workspace, _ = setup
+    capabilities = {
+        "refund": {"order_id": "A-1001", "amount_cents": "1..12000", "reason": "any"},
+        "read_file": {"path": {"subpath": "/srv/app"}},
+        "search": {"scope": ["docs", "code"], "glob": {"pattern": "*.md"}, "id": {"regex": "^d-[0-9]+$"}},
+        "fetch": {"url": {"url_pattern": "https://api.example.com/*"}, "limit": "..50", "mode": {"exact": "any"}},
+    }
+    template = WarrantTemplate({"version": 2, "ttl": "10m", "capabilities": capabilities})
+    shown = describe(issue(workspace, template, workspace.public_key("agent")))
+    assert shown["capabilities"] == capabilities
+    assert shown["warrant_type"] == "execution"
