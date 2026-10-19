@@ -40,6 +40,11 @@ the full root-first chain. Inspect with `warrant show`; verify with `warrant
 verify`. Reissue produces a new ID and leaves the old warrant valid until expiry
 or revocation. Never silently select the newest stored warrant for an agent.
 
+`template validate` and `warrant issue` print a review. Resolve its high
+findings, and show the user any `allowed_inputs` from
+`tenuo warrant review --file PATH --json` rather than describing risk yourself.
+
+
 ### Phase 1: Discover Context
 
 Before asking questions, scan the codebase:
