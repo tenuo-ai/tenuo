@@ -175,3 +175,27 @@ def test_a14_langgraph_toolnode_uses_the_same_file_enforcement(local):
         )
         assert result["messages"][-1].status == ("success" if order == "A-1001" else "error")
     assert calls == ["A-1001"]
+
+
+def test_receipts_from_one_tool_form_one_chain(local):
+    from tenuo.cli import verify_receipt_chain
+    from tenuo_core import verify_receipt
+
+    workspace, path, _ = local
+
+    @tool
+    def refund(order_id: str, amount_cents: int) -> str:
+        """Refund an order."""
+        return "refunded"
+
+    protected = TenuoTool.local(refund, path=workspace.path, warrant=path)
+    for amount in (1, 2, 3):
+        protected.invoke({"order_id": "A-1001", "amount_cents": amount})
+    with pytest.raises(Exception):
+        protected.invoke({"order_id": "OTHER", "amount_cents": 1})
+    log = workspace.path / "receipts.jsonl"
+    payloads = [verify_receipt(json.loads(line)["receipt"]) for line in log.read_text().splitlines()]
+    assert len(payloads) == 4
+    assert sum(payload.prev_receipt_hash is None for payload in payloads) == 1
+    agent = bytes(workspace.public_key("agent").to_bytes()).hex()
+    assert verify_receipt_chain(str(log), authorizers=[agent])

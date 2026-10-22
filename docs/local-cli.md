@@ -250,7 +250,9 @@ Replacing the selected file therefore needs no agent restart. Updating files
 is an operator action: an agent must not be able to edit them.
 
 Decisions generate native signed receipts in
-the configured `receipts.jsonl` using the existing SDK receipt machinery.
+the configured `receipts.jsonl` using the existing SDK receipt machinery. The
+receipts one tool writes in a process link into one chain, which
+`tenuo receipt chain` checks.
 Local adapters currently support enforcement mode only and never read the
 issuer or approver private key. This is an in-process guardrail: expose
 effects through a separately protected service if agent code can bypass wrappers.
