@@ -221,6 +221,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **WASM:** `verify_approval_set` counts an approver only after its envelope
   verifies, so an invalid envelope cannot displace a valid one from the same
   key.
+- **`tenuo mcp gateway`** puts Tenuo in front of an MCP server you don't change. It
+  verifies every tool call against trusted roots, forwards the allowed ones, and can
+  append a signed receipt for each decision to a file (`--receipts`). Python:
+  `tenuo.mcp.gateway.create_gateway`.
 
 ## [0.3.7] - 2026-11-11
 
