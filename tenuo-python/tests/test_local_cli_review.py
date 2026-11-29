@@ -185,3 +185,59 @@ def test_nested_template_constraints_show_their_inner_constraints():
 def test_bare_wildcard_host_is_refused_before_review():
     with pytest.raises(DocumentError):
         WarrantTemplate({"version": 2, "ttl": "5m", "capabilities": {"fetch": {"url": {"url_pattern": "https://*"}}}})
+
+
+def _review(capabilities, **extra):
+    return review_template(WarrantTemplate({"version": 2, "ttl": "30m", "capabilities": capabilities, **extra}))
+
+
+def test_alternatives_anchored_on_one_side_only_are_reported():
+    loose = by_place(_review({"run_command": {"cmd": {"regex": "^git status|pytest$"}}}))["run_command", "cmd"]
+    assert "not anchored at both ends" in loose["problem"]
+    assert any(value.startswith("git status;") for value in loose["allowed_inputs"])
+    assert ("run_command", "cmd") not in by_place(_review({"run_command": {"cmd": {"regex": "^(?:git status|pytest)$"}}}))
+    escaped = by_place(_review({"run_command": {"cmd": {"regex": "^pytest\\$"}}}))["run_command", "cmd"]
+    assert "not anchored at both ends" in escaped["problem"]
+
+
+def test_a_tool_with_no_constrained_argument_is_reported_as_unrestricted():
+    result = _review({"run_command": {}, "ping": {}})
+    assert result["allows"]["run_command"] == "any arguments (none are constrained)"
+    found = by_place(result)
+    assert found["run_command", None]["severity"] == "high"
+    assert found["ping", None]["severity"] == "medium"
+
+
+def test_a_conditional_gate_is_shown_with_its_exemption(tmp_path):
+    key = SigningKey.generate()
+    public = tmp_path / "approver.pub"
+    public.write_text(bytes(key.public_key.to_bytes()).hex())
+    capabilities = {"refund": {"order_id": "A-1001", "amount_cents": "1..5000"}}
+
+    def approvals(rule):
+        return {"approvals": {"keys": [str(public)], "required": {"refund": rule}}}
+
+    exempt = _review(capabilities, **approvals({"unless": {"amount_cents": "1..5000"}}))
+    assert exempt["approval_required"] == {"refund": "except when amount_cents is 1 to 5000"}
+    assert by_place(exempt)["refund", None]["problem"] == "Runs without approval when amount_cents is 1 to 5000."
+    always = _review(capabilities, **approvals("always"))
+    assert always["approval_required"] == {"refund": "always"} and ("refund", None) not in by_place(always)
+
+    template = WarrantTemplate({"version": 2, "ttl": "30m", "capabilities": capabilities,
+                                **approvals({"unless": {"amount_cents": "1..5000"}})})
+    issued = review_chain([template.mint(SigningKey.generate(), SigningKey.generate().public_key)])
+    assert "amount_cents" in issued["approval_required"]["refund"]
+    assert by_place(issued)["refund", None]["problem"].startswith("Runs without approval for calls its gate exempts")
+
+
+def test_an_unbounded_range_and_an_issuer_warrant_do_not_crash_the_review():
+    from types import SimpleNamespace
+
+    from tenuo import Range, Warrant
+
+    key = SigningKey.generate()
+    warrant = Warrant.mint_builder().holder(key.public_key).ttl(600).capability("set", level=Range()).mint(key)
+    result = review_chain([warrant])
+    assert result["allows"]["set"]["level"] == "any number"
+    with pytest.raises(DocumentError, match="issuer warrant"):
+        review_chain([SimpleNamespace(capabilities=None)])
