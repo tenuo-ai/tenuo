@@ -34,6 +34,11 @@ Or from the command line::
 
     tenuo mcp gateway http://grafana-mcp:8000/mcp --root <hex> \\
         --key gateway.key --receipts receipts.jsonl --listen 0.0.0.0:8080
+
+With ``home`` (``--home``) the gateway reads trusted issuers and the signed
+revocation list from a local workspace instead, rereading them on every call,
+so ``tenuo trust add`` and ``tenuo revocations add`` take effect without a
+restart.
 """
 
 from __future__ import annotations
@@ -89,11 +94,13 @@ class _ReceiptFileMiddleware(TenuoMiddleware):
 def create_gateway(
     upstream: Any,
     *,
-    trusted_roots: Sequence[PublicKey],
+    trusted_roots: Optional[Sequence[PublicKey]] = None,
     identity: Optional[HolderIdentity] = None,
     receipts: Union[str, Path, None] = None,
     config: Any = None,
     name: str = "tenuo-gateway",
+    home: Union[str, Path, bool, None] = None,
+    key: Optional[str] = None,
 ) -> Any:
     """Return a FastMCP server that verifies every tool call, then forwards it to ``upstream``.
 
@@ -108,15 +115,29 @@ def create_gateway(
         config: Optional ``CompiledMcpConfig`` mapping argument fields to
             constraint names (see :class:`MCPVerifier`).
         name: Server name shown to clients.
+        home: A local workspace to read trusted issuers and revocations from,
+            reread on every call: a path, or ``True`` for ``TENUO_HOME`` or
+            ``~/.tenuo``. Use it instead of ``trusted_roots``.
+        key: With ``home``, the name of a workspace key that signs receipts
+            into the workspace's receipt file.
     """
-    roots = list(trusted_roots)
+    if home is not None and home is not False:
+        if trusted_roots is not None or identity is not None or receipts is not None:
+            raise ValueError("with home, trust and receipts come from the workspace; pass key= to sign receipts")
+        local = MCPVerifier.local(path=None if home is True else home, key=key, config=config, control_plane=False)
+        gateway = create_proxy(upstream, name=name)
+        gateway.add_middleware(TenuoMiddleware(local))
+        return gateway
+    if key is not None:
+        raise ValueError("key names a workspace key and needs home; use identity= otherwise")
+    roots = list(trusted_roots or ())
     if not roots:
         raise ValueError("create_gateway needs at least one trusted root")
     if receipts is not None and identity is None:
         raise ValueError("receipts need the gateway's identity to sign them")
 
     runtime = None
-    if receipts is not None:
+    if receipts is not None and identity is not None:
         runtime = Runtime(identity, roots, receipts="collect")
     verifier = MCPVerifier(
         authorizer=Authorizer(trusted_roots=roots),
@@ -124,7 +145,7 @@ def create_gateway(
         runtime=runtime,
         control_plane=False,
     )
-    if runtime is not None:
+    if runtime is not None and receipts is not None:
         middleware: TenuoMiddleware = _ReceiptFileMiddleware(verifier, runtime, FileReceiptSink(receipts))
     else:
         middleware = TenuoMiddleware(verifier)

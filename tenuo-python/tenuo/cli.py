@@ -1211,6 +1211,28 @@ def run_mcp_gateway(args) -> int:
         return 1
     from tenuo.identity import HolderIdentity
 
+    host, sep, port = args.listen.rpartition(":")
+    if not sep or not port.isdigit():
+        print(f"❌ --listen must be HOST:PORT, got {args.listen!r}")
+        return 1
+    if args.home is not None:
+        if args.root or args.receipts:
+            print("❌ --home reads trust from the workspace and writes receipts there; drop --root and --receipts")
+            return 1
+        try:
+            gateway = create_gateway(args.upstream, home=args.home or True, key=args.key)
+        except Exception as exc:
+            print(f"❌ {exc}")
+            return 1
+        from tenuo.local_cli.workspace import Workspace
+
+        print(f"Tenuo MCP gateway on http://{host}:{port}/mcp -> {args.upstream}", file=sys.stderr)
+        print(f"Trust and revocations: {Workspace(args.home or None).path} (reread on every call)", file=sys.stderr)
+        gateway.run(transport="http", host=host.strip("[]"), port=int(port), path="/mcp", show_banner=False)
+        return 0
+    if not args.root:
+        print("❌ pass --root KEY, or --home to read trusted issuers from the local workspace")
+        return 1
     try:
         roots = [_parse_public_key(value) for value in args.root]
     except ValueError as exc:
@@ -1218,10 +1240,6 @@ def run_mcp_gateway(args) -> int:
         return 1
     if args.receipts and not args.key:
         print("❌ --receipts needs --key: receipts are signed with the gateway's own key")
-        return 1
-    host, sep, port = args.listen.rpartition(":")
-    if not sep or not port.isdigit():
-        print(f"❌ --listen must be HOST:PORT, got {args.listen!r}")
         return 1
 
     identity = HolderIdentity.load_or_create(args.key) if args.key else None
@@ -1367,9 +1385,17 @@ def main(argv=None):
     mcp_gateway.add_argument(
         "--root",
         action="append",
-        required=True,
         metavar="KEY",
         help="Trusted root public key (hex or base64); repeatable.",
+    )
+    mcp_gateway.add_argument(
+        "--home",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help="Read trusted issuers and revocations from the local workspace instead of --root "
+        "(default workspace: TENUO_HOME or ~/.tenuo). Reread on every call.",
     )
     mcp_gateway.add_argument(
         "--listen",
@@ -1388,7 +1414,8 @@ def main(argv=None):
         "--key",
         default=None,
         metavar="PATH",
-        help="The gateway's signing key (hex file), created if missing. Required with --receipts.",
+        help="The gateway's signing key (hex file), created if missing. Required with --receipts. "
+        "With --home: the name of a workspace key that signs receipts.",
     )
 
     # mint command

@@ -364,6 +364,15 @@ tenuo mcp gateway http://internal-server:8000/mcp \
 - Put the upstream where only the gateway can reach it (a private network or
   loopback). Otherwise callers can skip the gateway.
 
+With a [local workspace](local-cli.md), pass `--home` instead of `--root`. The
+gateway reads trusted issuers and the signed revocation list from the workspace
+on every call, so `tenuo trust add` and `tenuo revocations add` take effect
+without a restart, and `--key NAME` signs receipts with a workspace key:
+
+```bash
+tenuo mcp gateway http://internal-server:8000/mcp --home --key gateway
+```
+
 From Python, `tenuo.mcp.gateway.create_gateway(upstream, trusted_roots=[...])`
 returns the FastMCP server, for embedding or other transports.
 

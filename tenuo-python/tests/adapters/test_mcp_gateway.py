@@ -129,3 +129,70 @@ def test_receipts_need_an_identity(tmp_path) -> None:
     upstream, _ = _upstream()
     with pytest.raises(ValueError):
         create_gateway(upstream, trusted_roots=[SigningKey.generate().public_key], receipts=tmp_path / "r.jsonl")
+
+
+def _workspace(tmp_path):
+    from tenuo import WarrantTemplate
+    from tenuo.local_cli.workspace import Workspace
+
+    workspace = Workspace(tmp_path / ".tenuo")
+    workspace.initialize(dev=True)
+    template = WarrantTemplate({"version": 2, "ttl": "30m", "capabilities": {"echo": {"text": "any"}}})
+    warrant = template.mint(workspace.signing_key("issuer"), workspace.public_key("agent"))
+    return workspace, warrant, workspace.signing_key("agent")
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="the local workspace needs POSIX file locking")
+@pytest.mark.asyncio
+async def test_home_reads_trust_and_revocations_from_the_workspace_on_every_call(tmp_path) -> None:
+    from tenuo.local_cli.files import keygen, update_revocations
+
+    workspace, warrant, agent = _workspace(tmp_path)
+    keygen(workspace.path / "keys" / "gateway")
+    upstream, ran = _upstream()
+    gateway = create_gateway(upstream, home=workspace.path, key="gateway")
+
+    async with Client(gateway) as client:
+        args = {"text": "hi"}
+        allowed = await _call(client, "echo", args, _meta([warrant], agent, "echo", args))
+        assert not allowed.is_error and _text(allowed) == "echo: hi"
+        assert (await _call(client, "wipe", {}, _meta([warrant], agent, "wipe", {}))).is_error
+
+        other_root = SigningKey.generate()
+        foreign = Warrant.mint_builder().holder(agent.public_key).capability("echo").ttl(600).mint(other_root)
+        assert (await _call(client, "echo", args, _meta([foreign], agent, "echo", args))).is_error
+
+        # Revoking in the workspace takes effect on the next call, with no restart.
+        update_revocations(workspace.path / "revocations.srl", workspace.signing_key("issuer"), [warrant.id])
+        assert (await _call(client, "echo", args, _meta([warrant], agent, "echo", args))).is_error
+
+    assert ran == ["echo"]
+    receipts = workspace.path / "receipts.jsonl"
+    assert len(receipts.read_text().splitlines()) >= 2
+    signer = bytes(workspace.public_key("gateway").to_bytes()).hex()
+    assert verify_receipt_chain(str(receipts), authorizers=[signer])
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="the local workspace needs POSIX file locking")
+def test_home_excludes_roots_identity_and_receipts(tmp_path) -> None:
+    workspace, _, _ = _workspace(tmp_path)
+    upstream, _ = _upstream()
+    with pytest.raises(ValueError):
+        create_gateway(upstream, home=workspace.path, trusted_roots=[SigningKey.generate().public_key])
+    with pytest.raises(ValueError):
+        create_gateway(upstream, home=workspace.path, receipts=tmp_path / "r.jsonl")
+    with pytest.raises(ValueError):
+        create_gateway(upstream, trusted_roots=[SigningKey.generate().public_key], key="gateway")
+    with pytest.raises(ValueError):
+        create_gateway(upstream)
+
+
+def test_cli_gateway_needs_a_root_or_a_workspace(capsys) -> None:
+    from tenuo.cli import main
+
+    with pytest.raises(SystemExit) as done:
+        main(["mcp", "gateway", "http://127.0.0.1:1/mcp"])
+    assert done.value.code == 1 and "--home" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as done:
+        main(["mcp", "gateway", "http://127.0.0.1:1/mcp", "--home", "--root", "00"])
+    assert done.value.code == 1 and "drop --root" in capsys.readouterr().out
