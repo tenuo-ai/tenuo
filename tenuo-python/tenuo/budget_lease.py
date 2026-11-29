@@ -164,7 +164,7 @@ class CloudLeases:
     acquisition it was waiting on, as it loses a lease it holds.
 
     Needs a lease service that implements ``POST /v1/triggers/{id}/acquire``. An older
-    one answers 404 and grants nothing.
+    one answers 404 or 403 and grants nothing.
 
     Args:
         trigger_id: The trigger whose budget the leases come from.
@@ -321,7 +321,8 @@ class CloudLeases:
             elif status == 401:
                 why = "the control plane did not accept the API key (TENUO_API_KEY)"
             elif status == 403:
-                why = f"this API key may not fire trigger {self.trigger_id}; allow its service account on the trigger"
+                why = (f"this API key may not fire trigger {self.trigger_id}; allow its service account on the trigger, "
+                       "and upgrade the lease service if it has no acquire route")
             elif code == "trigger_inactive":
                 why = f"trigger {self.trigger_id} is paused"
             else:

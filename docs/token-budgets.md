@@ -288,7 +288,7 @@ A budget for a period is kept by the issuer and handed out in *leases*: short-li
 - A lease is for one process. Another process takes its own lease from the same budget, and so does a forked child.
 - A request to the lease service that gets no answer (a dropped connection, a 5xx) is sent again, for as long as `timeout` allows. Nothing is counted twice: each acquisition carries an ID under which the issuer grants one lease however often it is asked, and a return is the same signed report each time.
 - If a lease was granted and its answer never arrived, the next request receives that same lease. When the issuer can no longer give it (it expired, or the trigger was changed in the meantime), the same call takes a new lease and the lost one stays charged until the period resets. This lasts as long as the process: one that is killed loses the acquisition it was waiting on, as it loses a lease it holds.
-- The HTTP lease adapter requires a service implementing `POST /v1/triggers/{id}/acquire`. An older server answers 404 and grants nothing, and calls are refused with `lease_unavailable`. Upgrade the lease service before its SDK clients.
+- The HTTP lease adapter requires a service implementing `POST /v1/triggers/{id}/acquire`. An older server answers 404 or 403 and grants nothing, and calls are refused with `lease_unavailable`. Upgrade the lease service before its SDK clients.
 - Leases work with `install()`; `metered_client()` takes a fixed warrant.
 
 ---
