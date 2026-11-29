@@ -183,8 +183,8 @@ tenuo discover --input audit.log --format template --output task.yaml
 tenuo template validate --file task.yaml
 ```
 
-The draft allows what was recorded: one value exactly, a few as a list, paths
-under one directory as a `subpath`, numbers as a range. Anything it could not
+The draft allows what was recorded: one value exactly, a few as a list, absolute
+paths under one directory as a `subpath`, numbers as a range. Anything it could not
 pin is left as `any`, so read it and tighten it before issuing. A warrant
 requires every argument it lists, so the draft names any argument that was
 missing from some of the recorded calls.

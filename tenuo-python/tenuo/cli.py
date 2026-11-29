@@ -299,15 +299,15 @@ def _format_as_yaml(capabilities: Dict[str, Dict[str, Any]]) -> str:
 def _template_constraint(values: List[Any]) -> Any:
     """Warrant-template syntax for the values one argument was called with.
 
-    One string is matched exactly, a few become a list, paths under one
-    directory become a subpath or pattern, and numbers become a range. Anything
+    One string is matched exactly, a few become a list, absolute paths under
+    one directory become a subpath, and numbers become a range. Anything
     a template cannot pin (nulls, booleans, lists, objects, mixed types, numbers
     it cannot hold exactly, many unrelated strings) is left as ``any`` for the
     reviewer to tighten.
     """
     import math
 
-    from tenuo.warrant_template import expanded_constraint
+    from tenuo.warrant_template import compile_constraint, expanded_constraint
 
     if not values or any(v is None for v in values):
         return "any"
@@ -317,15 +317,21 @@ def _template_constraint(values: List[Any]) -> Any:
             only = distinct[0]
             return only if expanded_constraint(only) == {"exact": only} else {"exact": only}
         prefix = _find_common_prefix(distinct)
-        # Only a shared directory is generalised. A shared word such as
-        # "customer-" is not: that would admit every other customer.
-        if len(prefix) > 3 and prefix.endswith("/") and not any(mark in prefix for mark in "*?[]{}!"):
-            if prefix.startswith("/"):
-                return {"subpath": prefix.rstrip("/")}
-            return {"pattern": prefix + "*"}
+        # Only a shared absolute directory is generalised, as a subpath, which
+        # resolves "..". A shared word such as "customer-" would admit every
+        # other customer, and a relative glob would admit "dir/../elsewhere".
+        if len(prefix) > 3 and prefix.startswith("/") and prefix.endswith("/"):
+            subpath = {"subpath": prefix.rstrip("/")}
+            try:
+                covers = all(compile_constraint(subpath).matches(value) for value in distinct)
+            except Exception:
+                covers = False
+            if covers:
+                return subpath
         return distinct if len(distinct) <= 10 else "any"
     if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
-        if not all(math.isfinite(v) and abs(v) <= (1 << 53) - 1 for v in values):
+        limit = (1 << 53) - 1
+        if not all(abs(v) <= limit if isinstance(v, int) else math.isfinite(v) and abs(v) <= limit for v in values):
             return "any"
         low, high = min(values), max(values)
         if all(isinstance(v, int) for v in values):
@@ -351,7 +357,8 @@ def _format_as_template(tool_calls: Dict[str, List[Dict[str, Any]]]) -> str:
                 seen[field].append(value)
         capabilities[tool] = {field: _template_constraint(values) for field, values in sorted(seen.items())}
         sometimes += [
-            f"{tool}.{field} (in {len(values)} of {len(calls)} calls)"
+            # JSON-quoted, so a name from the log cannot break out of the comment line.
+            f"{json.dumps(f'{tool}.{field}')} (in {len(values)} of {len(calls)} calls)"
             for field, values in sorted(seen.items())
             if len(values) < len(calls)
         ]
