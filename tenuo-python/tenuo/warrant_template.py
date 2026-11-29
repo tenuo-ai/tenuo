@@ -52,8 +52,8 @@ def expanded_constraint(value):
     return copy.deepcopy(value)
 
 
-def constraint_document(constraint):
-    """Template syntax for a native constraint, or its repr when templates can't express it."""
+def _template_syntax(constraint):
+    """The template form a native constraint looks like, before checking that it means the same."""
     name = type(constraint).__name__
     if name in ("Wildcard", "AnyValue"):
         return "any"
@@ -75,6 +75,24 @@ def constraint_document(constraint):
     keys = {"Pattern": "pattern", "Regex": "regex", "UrlPattern": "url_pattern"}
     if name in keys:
         return {keys[name]: constraint.pattern}
+    return None
+
+
+def constraint_document(constraint):
+    """Template syntax for a native constraint, or its repr when templates can't express it.
+
+    The template form is used only if compiling it gives back the same
+    constraint. A typed exact value, a non-string list, an exclusive or
+    unbounded range and a subpath with options all keep the SDK's text, so
+    what is shown never grants something different when copied into a template.
+    """
+    candidate = _template_syntax(constraint)
+    if candidate is not None:
+        try:
+            if repr(compile_constraint(candidate)) == repr(constraint):
+                return candidate
+        except Exception:
+            pass
     return repr(constraint)
 
 

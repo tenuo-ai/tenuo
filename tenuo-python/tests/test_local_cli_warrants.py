@@ -298,3 +298,21 @@ def test_reissue_reports_its_check(setup, capsys):
     reissued = json.loads(capsys.readouterr().out)["warrant"]
     assert reissued["id"] != wid
     assert reissued["verified"] is True
+
+
+def test_show_keeps_the_sdk_text_for_what_a_template_cannot_express():
+    from tenuo import Exact, OneOf, Range, Subpath
+    from tenuo.warrant_template import compile_constraint, constraint_document
+
+    for constraint in (
+        Exact(180),
+        Exact(True),
+        OneOf([1, 2]),
+        Range(),
+        Subpath("/data", allow_equal=False),
+        Subpath("/data", case_sensitive=False),
+    ):
+        assert constraint_document(constraint) == repr(constraint)
+    # What it does print as template syntax compiles back to the same constraint.
+    for constraint in (Exact("any"), Exact("1..5"), OneOf(["a", "b"]), Range(1, 5), Range(None, 50), Range(0.5, 2), Subpath("/data")):
+        assert repr(compile_constraint(constraint_document(constraint))) == repr(constraint)
