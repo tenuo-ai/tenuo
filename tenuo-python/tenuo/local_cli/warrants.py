@@ -71,6 +71,7 @@ def describe(chain):
 
 def issue(workspace, template, holder, *, issuer=None, parent=None):
     """Issue using a recipient's public key; delegate through native attenuation."""
+    workspace.refuse_private_material([holder, *template._approvers])
     if parent is None:
         return [template.mint(workspace.signing_key(issuer or workspace.config["issuer"]), holder)]
     workspace.authorizer().verify_chain(parent)
@@ -103,6 +104,9 @@ def save(workspace, chain, *, out=None, store=True, replace=False):
     targets = list(dict.fromkeys(targets))
     if not targets:
         raise DocumentError("--no-store requires --out")
+    store_dir = (workspace.path / "warrants").resolve()
+    if replace and out is not None and out.resolve().parent == store_dir:
+        raise DocumentError("--replace cannot write into the workspace's warrant store; choose an --out path elsewhere")
     for path in targets:
         if path == out and replace and not path.is_symlink():
             continue
@@ -128,6 +132,7 @@ def reissue(workspace, previous, ttl, *, issuer=None, holder=None):
         raise DocumentError(f"{old.id} is revoked; reissuing it would undo the revocation")
     key = workspace.signing_key(issuer or workspace.config["issuer"])
     check_public_material(key, [holder or old.holder_key, *(old.required_approvers() or [])])
+    workspace.refuse_private_material([holder or old.holder_key, *(old.required_approvers() or [])])
     if bytes(old.issuer.to_bytes()) != bytes(key.public_key.to_bytes()) or not old.verify(key.public_key.to_bytes()):
         raise DocumentError("issuer key does not match the previous warrant")
     if (

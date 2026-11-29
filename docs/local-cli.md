@@ -167,7 +167,9 @@ template = WarrantTemplate.load("orders.yaml")
 warrant = template.mint(issuer_key, agent_public_key)
 ```
 
-Issuance needs only the recipient's public key. Gates and approvers are embedded
+Issuance needs only the recipient's public key. The CLI compares holder and
+approver inputs with the workspace's own private keys, so a seed saved under a
+public name is refused before it can be published in a warrant. Gates and approvers are embedded
 in the signed warrant; verifiers do not trust the YAML file at runtime.
 
 ## Issue, inspect and replace warrants
@@ -248,14 +250,15 @@ that call. Rollbacks below the accepted SRL version are refused for the lifetime
 of that adapter; this does not persist a version floor across process restarts.
 Replacing the selected file therefore needs no agent restart:
 `tenuo warrant issue --template T.yaml --holder agent --out agent.warrant --replace`
-swaps it atomically, and the next call uses the new warrant. Updating files
+swaps it atomically, and the next call uses the new warrant. `--replace` never
+writes into the workspace's own `warrants/` store. Updating files
 is an operator action: an agent must not be able to edit them.
 
 Decisions generate native signed receipts in
 the configured `receipts.jsonl` using the existing SDK receipt machinery. The
 receipts one tool writes in a process link into one chain, which
 `tenuo receipt chain` checks.
-Local adapters currently support enforcement mode only and never read the
+Local adapters always enforce, whatever mode the SDK is configured with, and never read the
 issuer or approver private key. This is an in-process guardrail: expose
 effects through a separately protected service if agent code can bypass wrappers.
 

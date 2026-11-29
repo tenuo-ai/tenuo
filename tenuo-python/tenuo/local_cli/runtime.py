@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import sys
 import threading
 from contextlib import contextmanager
@@ -79,22 +78,81 @@ class LocalAuthority:
         """Bind freshly loaded authority for one call.
 
         The warrant, holder key, parent chain and runtime are set in the SDK's
-        context, so an adapter's own enforcement path checks the call.
+        context, so an adapter's own enforcement path checks the call. The
+        scope always enforces: an ambient observe mode or passthrough setting
+        does not apply to a workspace-backed adapter.
         """
+        from dataclasses import replace
+
+        from tenuo.config import EnforcementMode, _config_context, get_config
+
+        token = _config_context.set(replace(get_config(), mode=EnforcementMode.ENFORCE, allow_passthrough=False))
+        try:
+            with self._bound() as snapshot:
+                yield snapshot
+        finally:
+            _config_context.reset(token)
+
+    def _runtime_with(self, snapshot):
+        """This authority's Runtime, with the snapshot's revocations unless it already has newer ones."""
         from tenuo import HolderIdentity, Runtime
+
+        identity = (bytes(snapshot.key.public_key.to_bytes()), tuple(bytes(r.to_bytes()) for r in snapshot.roots))
+        with self._lock:
+            if self._runtime_for != identity:
+                class SerialRuntime(Runtime):
+                    """Runtime whose receipt signing runs one call at a time.
+
+                    Calls share it, and signing binds the call's authorizer, signs and
+                    queues the receipt. Done together under one lock, a receipt always
+                    carries its own call's revocation-list commitment and is queued
+                    after the receipt it links to.
+                    """
+
+                    _signing = threading.Lock()
+
+                    def collect_result(self, *args, **kwargs):
+                        with self._signing:
+                            return super().collect_result(*args, **kwargs)
+
+                self._runtime = SerialRuntime(
+                    HolderIdentity(snapshot.key), trusted_roots=snapshot.roots, receipts="collect"
+                )
+                self._runtime_for = identity
+            runtime = self._runtime
+            installed = runtime.revocation_list
+            # Calls overlap; one that read an older list must not replace a newer one.
+            if installed is None or snapshot.srl.version >= installed.version:
+                runtime.apply_revocation_list(snapshot.srl)
+        return runtime
+
+    def _persist(self, runtime, sink):
+        """Write pending receipts in order and acknowledge exactly those written.
+
+        A receipt that could not be written stays in the Runtime's outbox and is
+        retried with the next call; the ones before it are not written twice.
+        """
+        from tenuo.receipts import deliver
+
+        with self._lock:
+            stored = 0
+            for receipt in runtime.drain_receipts():
+                # Never turn a completed effect into a retry because audit I/O
+                # failed, or mask an original authorization/tool exception.
+                if not deliver(sink, receipt):
+                    break
+                stored += 1
+            runtime.acknowledge_receipts(stored)
+
+    @contextmanager
+    def _bound(self):
         from tenuo.receipts import FileReceiptSink
 
         snapshot = self.snapshot()
         if snapshot.key is None:
             yield snapshot
             return
-        identity = (bytes(snapshot.key.public_key.to_bytes()), tuple(bytes(r.to_bytes()) for r in snapshot.roots))
-        with self._lock:
-            if self._runtime_for != identity:
-                self._runtime = Runtime(HolderIdentity(snapshot.key), trusted_roots=snapshot.roots, receipts="collect")
-                self._runtime_for = identity
-            runtime = self._runtime
-        runtime.apply_revocation_list(snapshot.srl)
+        runtime = self._runtime_with(snapshot)
         receipt_path = self.workspace.path / self.workspace.config["audit"]["receipts"]
         if not receipt_path.exists():
             try:
@@ -110,16 +168,4 @@ class LocalAuthority:
                 with runtime.bind():
                     yield snapshot
         finally:
-            # Calls share the Runtime, so drain, write and acknowledge together:
-            # each receipt is written once, in the order it was signed.
-            with self._lock:
-                receipts = runtime.drain_receipts()
-                try:
-                    for receipt in receipts:
-                        sink.handle(receipt)
-                except Exception:
-                    # Never turn a completed effect into a retry because audit I/O
-                    # failed, or mask an original authorization/tool exception.
-                    logging.getLogger(__name__).warning("Local receipt persistence failed", exc_info=True)
-                else:
-                    runtime.acknowledge_receipts(len(receipts))
+            self._persist(runtime, sink)

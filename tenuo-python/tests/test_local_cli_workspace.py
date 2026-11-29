@@ -226,3 +226,12 @@ def test_tenuo_command_runs_workspace_commands_and_doctor(tmp_path, capsys):
     (tmp_path / ".tenuo" / "revocations.srl").write_bytes(b"not a list")
     assert run("doctor", "--home", home)[0] == 1
     assert run("doctor", "--home", str(tmp_path / "missing"))[0] == 1
+
+
+def test_trust_add_accepts_a_home_relative_path(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    home = tmp_path / ".tenuo"
+    assert main(["--home", str(home), "init", "--dev"]) == 0
+    _, public, _ = keygen(tmp_path / "next-issuer")
+    assert main(["--home", str(home), "--json", "trust", "add", "--file", "~/next-issuer.pub", "--name", "next"]) == 0
+    assert (home / "trust" / "next.pub").exists()

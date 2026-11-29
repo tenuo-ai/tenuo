@@ -141,6 +141,23 @@ class Workspace:
                     checks.append({"status": "error", "message": f"Key pair {path.stem} is invalid or mismatched; restore its matching public key or create a new identity"})
         return checks
 
+    def refuse_private_material(self, public_keys):
+        """Refuse public inputs whose bytes are a private key of this workspace.
+
+        A holder, approver or trust file is published in a signed artifact, so
+        a seed copied or linked under a public name must not get that far.
+        Keys this user cannot read are skipped: they cannot be compared.
+        """
+        from .files import check_public_material, load_signing_key
+
+        public_keys = list(public_keys)
+        for private in sorted((self.path / "keys").glob("*.key")):
+            try:
+                signer = load_signing_key(private)
+            except (OSError, ValueError):
+                continue
+            check_public_material(signer, public_keys)
+
     def key_inventory(self):
         return [
             {"name": p.stem, "fingerprint": fingerprint(load_public_key(p))}

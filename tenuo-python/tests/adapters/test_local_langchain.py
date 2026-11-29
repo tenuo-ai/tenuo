@@ -199,3 +199,111 @@ def test_receipts_from_one_tool_form_one_chain(local):
     assert sum(payload.prev_receipt_hash is None for payload in payloads) == 1
     agent = bytes(workspace.public_key("agent").to_bytes()).hex()
     assert verify_receipt_chain(str(log), authorizers=[agent])
+
+
+@pytest.mark.asyncio
+async def test_ambient_observe_mode_does_not_let_denied_calls_through(local):
+    from dataclasses import replace
+
+    from tenuo.config import EnforcementMode, _config_context, get_config
+
+    workspace, path, _ = local
+    calls = []
+
+    @tool
+    def refund(order_id: str, amount_cents: int) -> str:
+        """Refund an order."""
+        calls.append(order_id)
+        return "refunded"
+
+    @tool
+    async def arefund(order_id: str, amount_cents: int) -> str:
+        """Refund an order."""
+        calls.append(order_id)
+        return "refunded"
+
+    arefund.name = "refund"
+    outside = {"order_id": "OTHER", "amount_cents": 5000}
+    token = _config_context.set(replace(get_config(), mode=EnforcementMode.OBSERVE, allow_passthrough=True))
+    try:
+        with pytest.raises(Exception):
+            TenuoTool.local(refund, path=workspace.path, warrant=path).invoke(outside)
+        with pytest.raises(Exception):
+            await TenuoTool.local(arefund, path=workspace.path, warrant=path).ainvoke(outside)
+        assert get_config().mode == EnforcementMode.OBSERVE, "the ambient setting is left as it was"
+    finally:
+        _config_context.reset(token)
+    assert calls == []
+
+
+def test_an_overlapping_call_cannot_roll_back_revocations(local):
+    from tenuo.local_cli.runtime import LocalAuthority
+    from tenuo.local_cli.warrants import load_chain
+
+    workspace, path, _ = local
+    authority = LocalAuthority(path=workspace.path, warrant=path)
+    older = authority.snapshot()
+    update_revocations(workspace.path / "revocations.srl", workspace.signing_key("issuer"), [load_chain(path)[-1].id])
+    from tenuo.local_cli.files import read_revocation_list
+
+    # The revoked warrant no longer loads, so read the newer list directly.
+    older_srl, newer_srl = older.srl, read_revocation_list(workspace.path / "revocations.srl")
+    assert newer_srl.version > older_srl.version
+    runtime = authority._runtime_with(older)
+    runtime.apply_revocation_list(newer_srl)
+    assert authority._runtime_with(older).revocation_list.version == newer_srl.version
+
+
+def test_only_written_receipts_are_acknowledged(local):
+    from tenuo.local_cli.runtime import LocalAuthority
+
+    workspace, path, _ = local
+    authority = LocalAuthority(path=workspace.path, warrant=path)
+
+    class Outbox:
+        def __init__(self):
+            self.pending, self.acknowledged = ["r1", "r2", "r3"], None
+
+        def drain_receipts(self):
+            return list(self.pending)
+
+        def acknowledge_receipts(self, count):
+            self.acknowledged = count
+
+    class FailsOnSecond:
+        def __init__(self):
+            self.written = []
+
+        def handle(self, receipt):
+            if receipt == "r2":
+                raise OSError("disk full")
+            self.written.append(receipt)
+
+    outbox, sink = Outbox(), FailsOnSecond()
+    authority._persist(outbox, sink)
+    assert sink.written == ["r1"] and outbox.acknowledged == 1
+
+
+def test_concurrent_calls_still_write_one_verifiable_chain(local):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from tenuo.cli import verify_receipt_chain
+    from tenuo_core import verify_receipt
+
+    workspace, path, _ = local
+
+    @tool
+    def refund(order_id: str, amount_cents: int) -> str:
+        """Refund an order."""
+        return "refunded"
+
+    protected = TenuoTool.local(refund, path=workspace.path, warrant=path)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda n: protected.invoke({"order_id": "A-1001", "amount_cents": n + 1}), range(40)))
+    assert results == ["refunded"] * 40
+    log = workspace.path / "receipts.jsonl"
+    payloads = [verify_receipt(json.loads(line)["receipt"]) for line in log.read_text().splitlines()]
+    assert len(payloads) == 40
+    assert sum(payload.prev_receipt_hash is None for payload in payloads) == 1
+    agent = bytes(workspace.public_key("agent").to_bytes()).hex()
+    assert verify_receipt_chain(str(log), authorizers=[agent])

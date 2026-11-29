@@ -177,16 +177,15 @@ def refuse_workspace_secret(workspace, path, key):
     """Trust files are shared as public data; never publish a workspace private key through one."""
     import os
 
-    from .files import check_public_material, load_signing_key
-
-    source = os.stat(os.path.expanduser(path))
+    path = os.path.expanduser(path)
+    source = os.stat(path)
     for private in sorted((workspace.path / "keys").glob("*.key")):
         if os.path.samefile(path, private) or (source.st_ino, source.st_dev) == (
             os.stat(private).st_ino,
             os.stat(private).st_dev,
         ):
             raise DocumentError("trust input is a workspace private key; use its .pub file")
-        check_public_material(load_signing_key(private), [key])
+    workspace.refuse_private_material([key])
 
 
 def warrant_command(opts, workspace):
@@ -252,14 +251,20 @@ def warrant_command(opts, workspace):
                 "exit_code": 3,
             }
         return {"valid": True, "id": str(chain[-1].id)}
-    chain = reissue(
-        workspace,
-        chain,
-        duration(opts.ttl),
-        issuer=opts.key,
-        holder=workspace.public_key(opts.holder) if opts.holder else None,
-    )
-    return {"warrant": describe(chain), "files": save(workspace, chain, out=opts.out, store=not opts.no_store, replace=opts.replace)}
+    from .files import operator_lock
+
+    # Revoking takes the same lock, so a revocation lands either before this
+    # check or after the replacement exists, never in between.
+    with operator_lock(workspace.path):
+        chain = reissue(
+            workspace,
+            chain,
+            duration(opts.ttl),
+            issuer=opts.key,
+            holder=workspace.public_key(opts.holder) if opts.holder else None,
+        )
+        files = save(workspace, chain, out=opts.out, store=not opts.no_store, replace=opts.replace)
+    return {"warrant": describe(chain), "files": files}
 
 
 def run(opts):

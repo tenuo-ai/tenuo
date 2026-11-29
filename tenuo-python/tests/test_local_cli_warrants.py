@@ -9,7 +9,7 @@ import yaml
 
 from tenuo import Authorizer, SigningKey, WarrantTemplate
 from tenuo.local_cli import main
-from tenuo.local_cli.files import DocumentError, fingerprint, update_revocations
+from tenuo.local_cli.files import DocumentError, fingerprint, keygen, update_revocations
 from tenuo.local_cli.warrants import describe, encode_chain, issue, load_chain, reissue
 from tenuo.local_cli.workspace import Workspace
 
@@ -178,3 +178,83 @@ def test_issue_replace_swaps_an_existing_out_file(setup, capsys):
     assert cli(["--home", str(home), "--json", "warrant", "issue", "--template", str(template),
                 "--holder", "agent", "--out", str(out), "--replace"]) == 0
     assert load_chain(out)[-1].id != first
+
+
+def _seed_that_parses_as_a_public_key(workspace):
+    """A workspace private key whose seed bytes also parse as a public key."""
+    import base64
+
+    from tenuo import PublicKey
+
+    for attempt in range(200):
+        private, _, _ = keygen(workspace.path / "keys" / f"extra{attempt}")
+        seed = base64.b64decode(private.read_text().strip())
+        try:
+            PublicKey.from_bytes(seed)
+        except Exception:
+            continue
+        return private, seed
+    raise AssertionError("no seed parsed as a public key")
+
+
+def test_a_workspace_private_key_is_refused_as_holder_under_a_public_name(setup, capsys):
+    import base64
+    import os
+
+    from tenuo.local_cli.commands import main as cli
+
+    workspace, template = setup
+    private, seed = _seed_that_parses_as_a_public_key(workspace)
+    copied = workspace.path.parent / "copied.pub"
+    copied.write_text(base64.b64encode(seed).decode() + "\n")
+    linked = workspace.path.parent / "linked.pub"
+    os.link(private, linked)
+    home = str(workspace.path)
+    for holder in (copied, linked):
+        assert cli(["--home", home, "--json", "warrant", "issue", "--template", str(template), "--holder", str(holder)]) == 1
+        assert "private signing material" in capsys.readouterr().out
+    assert cli(["--home", home, "--json", "warrant", "issue", "--template", str(template), "--holder", "agent"]) == 0
+    issued = json.loads(capsys.readouterr().out)["warrant"]["id"]
+    assert cli(["--home", home, "--json", "warrant", "reissue", "--id", issued, "--ttl", "5m", "--holder", str(copied)]) == 1
+    assert "private signing material" in capsys.readouterr().out
+    assert sorted(p.name for p in (workspace.path / "warrants").glob("*.warrant")) == [issued + ".warrant"]
+
+
+def test_replace_cannot_overwrite_a_stored_warrant(setup, capsys):
+    from tenuo.local_cli.commands import main as cli
+    from tenuo.local_cli.warrants import load_chain
+
+    workspace, template = setup
+    home = str(workspace.path)
+    assert cli(["--home", home, "--json", "warrant", "issue", "--template", str(template), "--holder", "agent"]) == 0
+    first = json.loads(capsys.readouterr().out)["warrant"]["id"]
+    stored = workspace.path / "warrants" / f"{first}.warrant"
+    assert cli(["--home", home, "--json", "warrant", "issue", "--template", str(template), "--holder", "agent",
+                "--out", str(stored), "--replace"]) == 1
+    assert "warrant store" in capsys.readouterr().out
+    assert str(load_chain(stored)[-1].id) == first
+
+
+def test_reissue_holds_the_lock_that_revocation_takes(setup, capsys, monkeypatch):
+    from contextlib import contextmanager
+
+    from tenuo.local_cli import files
+    from tenuo.local_cli.commands import main as cli
+
+    workspace, template = setup
+    home = str(workspace.path)
+    assert cli(["--home", home, "--json", "warrant", "issue", "--template", str(template), "--holder", "agent"]) == 0
+    issued = json.loads(capsys.readouterr().out)["warrant"]["id"]
+    held, real = [], files.operator_lock
+
+    @contextmanager
+    def recording(directory):
+        with real(directory):
+            held.append(str(directory))
+            yield
+            held.append("released")
+
+    monkeypatch.setattr(files, "operator_lock", recording)
+    assert cli(["--home", home, "--json", "warrant", "reissue", "--id", issued, "--ttl", "5m"]) == 0
+    assert held == [str(workspace.path), "released"]
+    assert len(list((workspace.path / "warrants").glob("*.warrant"))) == 2
