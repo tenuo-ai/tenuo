@@ -365,6 +365,13 @@ tenuo mcp gateway http://internal-server:8000/mcp \
   loopback). Otherwise callers can skip the gateway.
 - The gateway keeps the caller's warrant and proof to itself: it removes them
   from the request it forwards, and passes other request metadata through.
+- The gateway always enforces, whatever mode the SDK is configured with in the
+  process that embeds it.
+- An identical signed request is accepted again until its proof expires. Pass
+  `--refuse-replays` in front of tools that change things; two identical calls
+  within 30 seconds are then refused too.
+- With `--receipts`, an allowed call's receipt is written before the call is
+  forwarded.
 
 With a [local workspace](local-cli.md), pass `--home` instead of `--root`. The
 gateway reads trusted issuers and the signed revocation list from the workspace

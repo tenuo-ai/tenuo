@@ -238,3 +238,69 @@ async def test_the_upstream_never_receives_them_in_workspace_mode_either(tmp_pat
     async with Client(gateway) as client:
         assert not (await _call(client, "echo", args, meta)).is_error
     assert len(seen) == 1 and "tenuo" not in seen[0] and seen[0].get("trace") == "t-1"
+
+
+@pytest.mark.asyncio
+async def test_an_ambient_observe_mode_does_not_open_the_gateway(tmp_path) -> None:
+    from dataclasses import replace
+
+    from tenuo.config import EnforcementMode, _config_context, get_config
+
+    root, agent, stranger = SigningKey.generate(), SigningKey.generate(), SigningKey.generate()
+    warrant = Warrant.mint_builder().holder(agent.public_key).capability("echo").ttl(600).mint(root)
+    upstream, ran = _upstream()
+    gateway = create_gateway(upstream, trusted_roots=[root.public_key])
+    token = _config_context.set(replace(get_config(), mode=EnforcementMode.OBSERVE, allow_passthrough=True))
+    try:
+        async with Client(gateway) as client:
+            assert (await _call(client, "wipe", {}, _meta([warrant], agent, "wipe", {}))).is_error
+            # A proof signed by a key that does not hold the warrant.
+            assert (await _call(client, "echo", {"text": "hi"}, _meta([warrant], stranger, "echo", {"text": "hi"}))).is_error
+            assert (await _call(client, "echo", {"text": "hi"}, None)).is_error
+    finally:
+        _config_context.reset(token)
+    assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_request_is_refused_only_when_asked(tmp_path) -> None:
+    from tenuo.nonce import NonceStore
+
+    root, agent = SigningKey.generate(), SigningKey.generate()
+    warrant = Warrant.mint_builder().holder(agent.public_key).capability("echo").ttl(600).mint(root)
+    args = {"text": "hi"}
+    same = _meta([warrant], agent, "echo", args)
+    for store, expected in ((None, ["echo", "echo"]), (NonceStore(), ["echo"])):
+        upstream, ran = _upstream()
+        gateway = create_gateway(upstream, trusted_roots=[root.public_key], nonce_store=store)
+        async with Client(gateway) as client:
+            assert not (await _call(client, "echo", args, same)).is_error
+            assert (await _call(client, "echo", args, same)).is_error is (store is not None)
+        assert ran == expected
+
+
+@pytest.mark.asyncio
+async def test_the_receipt_is_on_disk_before_the_upstream_runs(tmp_path) -> None:
+    root, agent = SigningKey.generate(), SigningKey.generate()
+    warrant = Warrant.mint_builder().holder(agent.public_key).capability("echo").ttl(600).mint(root)
+    receipts = tmp_path / "receipts.jsonl"
+    upstream = FastMCP("upstream")
+    written_when_called: list[int] = []
+
+    @upstream.tool
+    def echo(text: str) -> str:
+        written_when_called.append(len(receipts.read_text().splitlines()) if receipts.exists() else 0)
+        return f"echo: {text}"
+
+    gateway = create_gateway(
+        upstream,
+        trusted_roots=[root.public_key],
+        identity=HolderIdentity.load_or_create(tmp_path / "gateway.key"),
+        receipts=receipts,
+    )
+    args = {"text": "hi"}
+    async with Client(gateway) as client:
+        assert not (await _call(client, "echo", args, _meta([warrant], agent, "echo", args))).is_error
+    assert written_when_called == [1], "the allow receipt is written before the call is forwarded"
+    assert len(receipts.read_text().splitlines()) == 1, "and not written a second time afterwards"
+    assert verify_receipt_chain(str(receipts))

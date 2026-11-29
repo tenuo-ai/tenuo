@@ -1215,12 +1215,17 @@ def run_mcp_gateway(args) -> int:
     if not sep or not port.isdigit():
         print(f"❌ --listen must be HOST:PORT, got {args.listen!r}")
         return 1
+    replays = None
+    if args.refuse_replays:
+        from tenuo.nonce import NonceStore
+
+        replays = NonceStore()
     if args.home is not None:
         if args.root or args.receipts:
             print("❌ --home reads trust from the workspace and writes receipts there; drop --root and --receipts")
             return 1
         try:
-            gateway = create_gateway(args.upstream, home=args.home or True, key=args.key)
+            gateway = create_gateway(args.upstream, home=args.home or True, key=args.key, nonce_store=replays)
         except Exception as exc:
             print(f"❌ {exc}")
             return 1
@@ -1244,7 +1249,7 @@ def run_mcp_gateway(args) -> int:
 
     identity = HolderIdentity.load_or_create(args.key) if args.key else None
     gateway = create_gateway(
-        args.upstream, trusted_roots=roots, identity=identity, receipts=args.receipts
+        args.upstream, trusted_roots=roots, identity=identity, receipts=args.receipts, nonce_store=replays
     )
     print(f"Tenuo MCP gateway on http://{host}:{port}/mcp -> {args.upstream}", file=sys.stderr)
     if identity is not None:
@@ -1409,6 +1414,12 @@ def main(argv=None):
         metavar="PATH",
         help="Append a signed receipt for every decision to this JSONL file "
         "(check it with `tenuo receipt chain`).",
+    )
+    mcp_gateway.add_argument(
+        "--refuse-replays",
+        action="store_true",
+        help="Refuse a request whose proof was already used. Two identical calls within "
+        "30 seconds are refused too, so use it in front of tools that change things.",
     )
     mcp_gateway.add_argument(
         "--key",

@@ -43,7 +43,9 @@ restart.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Optional, Sequence, Union
 
@@ -83,9 +85,27 @@ class _GatewayMiddleware(TenuoMiddleware):
     call is authorized, ``tenuo`` (the warrant chain and the holder's proof) is
     removed from it; every other key is forwarded as before. If it cannot be
     removed, the call is refused: the upstream must not receive it.
+
+    The gateway always enforces. An application that embeds it and configures
+    the SDK to observe, or to pass unwarranted calls through, does not change
+    what the gateway forwards.
     """
 
+    async def _before_forward(self) -> None:
+        """Runs after a call is authorized and before it is forwarded."""
+
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        from dataclasses import replace
+
+        from tenuo.config import EnforcementMode, _config_context, get_config
+
+        token = _config_context.set(replace(get_config(), mode=EnforcementMode.ENFORCE, allow_passthrough=False))
+        try:
+            return await self._enforced_call(context, call_next)
+        finally:
+            _config_context.reset(token)
+
+    async def _enforced_call(self, context: Any, call_next: Any) -> Any:
         inbound = context
 
         async def forward(context: Any) -> Any:
@@ -99,6 +119,7 @@ class _GatewayMiddleware(TenuoMiddleware):
                         extra.pop("tenuo", None)
                 if _has_tenuo(_request_meta(candidate)):
                     raise RuntimeError("tenuo gateway: could not remove authorization metadata before forwarding")
+            await self._before_forward()
             return await call_next(context)
 
         return await super().on_call_tool(inbound, forward)
@@ -107,27 +128,42 @@ class _GatewayMiddleware(TenuoMiddleware):
 class _ReceiptFileMiddleware(_GatewayMiddleware):
     """Gateway middleware that also moves each call's signed receipts to a file.
 
-    The Runtime signs receipts into an in-memory outbox; this hands them to the
-    sink after every call and acknowledges only what the sink accepted, so a
-    failed write is retried with the next call instead of lost.
+    The Runtime signs receipts into an in-memory outbox. They are written
+    before an allowed call is forwarded, so the decision is on disk before the
+    upstream can act on it, and again after every call for denials and for
+    anything a previous write left behind. Only what the sink accepted is
+    acknowledged, so a failed write is retried instead of lost. Writing runs on
+    a worker thread, one batch at a time, so slow storage does not stall other
+    requests and two calls cannot write the same receipt.
     """
 
     def __init__(self, verifier: MCPVerifier, runtime: Runtime, sink: FileReceiptSink) -> None:
         super().__init__(verifier)
         self._runtime = runtime
         self._sink = sink
+        self._writing = threading.Lock()
 
-    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
-        try:
-            return await super().on_call_tool(context, call_next)
-        finally:
-            batch = self._runtime.drain_receipts()
+    def _write_pending(self) -> None:
+        with self._writing:
             stored = 0
-            for receipt in batch:
+            for receipt in self._runtime.drain_receipts():
                 if not deliver(self._sink, receipt):
                     break
                 stored += 1
             self._runtime.acknowledge_receipts(stored)
+
+    async def _flush(self) -> None:
+        # Shielded: a cancelled request must not abandon a batch half acknowledged.
+        await asyncio.shield(asyncio.to_thread(self._write_pending))
+
+    async def _before_forward(self) -> None:
+        await self._flush()
+
+    async def _enforced_call(self, context: Any, call_next: Any) -> Any:
+        try:
+            return await super()._enforced_call(context, call_next)
+        finally:
+            await self._flush()
 
 
 def create_gateway(
@@ -140,6 +176,7 @@ def create_gateway(
     name: str = "tenuo-gateway",
     home: Union[str, Path, bool, None] = None,
     key: Optional[str] = None,
+    nonce_store: Any = None,
 ) -> Any:
     """Return a FastMCP server that verifies every tool call, then forwards it to ``upstream``.
 
@@ -159,11 +196,18 @@ def create_gateway(
             ``~/.tenuo``. Use it instead of ``trusted_roots``.
         key: With ``home``, the name of a workspace key that signs receipts
             into the workspace's receipt file.
+        nonce_store: A ``tenuo.nonce.NonceStore`` that refuses a request whose
+            proof was already used. Without one, an identical signed request is
+            accepted again until its proof expires. With one, two legitimate
+            identical calls in the same 30-second window are refused too, so it
+            is opt-in; use it in front of tools that change things.
     """
     if home is not None and home is not False:
         if trusted_roots is not None or identity is not None or receipts is not None:
             raise ValueError("with home, trust and receipts come from the workspace; pass key= to sign receipts")
-        local = MCPVerifier.local(path=None if home is True else home, key=key, config=config, control_plane=False)
+        local = MCPVerifier.local(
+            path=None if home is True else home, key=key, config=config, control_plane=False, nonce_store=nonce_store
+        )
         gateway = create_proxy(upstream, name=name)
         gateway.add_middleware(_GatewayMiddleware(local))
         return gateway
@@ -183,6 +227,7 @@ def create_gateway(
         config=config,
         runtime=runtime,
         control_plane=False,
+        nonce_store=nonce_store,
     )
     if runtime is not None and receipts is not None:
         middleware: TenuoMiddleware = _ReceiptFileMiddleware(verifier, runtime, FileReceiptSink(receipts))
