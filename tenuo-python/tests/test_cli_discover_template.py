@@ -23,6 +23,14 @@ def test_values_become_the_narrowest_template_syntax():
     assert _template_constraint(["docs", "code", "docs"]) == ["code", "docs"]
     assert _template_constraint(["/srv/app/a.txt", "/srv/app/sub/b.txt"]) == {"subpath": "/srv/app"}
     assert _template_constraint(["src/a.py", "src/b.py"]) == {"pattern": "src/*"}
+    # A shared word is not a directory: it stays an exact list.
+    assert _template_constraint(["customer-1001", "customer-1002"]) == ["customer-1001", "customer-1002"]
+    # Glob characters in the shared directory would change what the pattern matches.
+    assert _template_constraint(["src/[ab]/a.py", "src/[ab]/b.py"]) == ["src/[ab]/a.py", "src/[ab]/b.py"]
+    assert _template_constraint([1, 9007199254740992]) == "any"
+    assert _template_constraint([1.5, float("inf")]) == "any"
+    assert _template_constraint([None, "next"]) == "any"
+    assert _template_constraint([None, None]) == "any"
     assert _template_constraint([3, 40, 7]) == "3..40"
     assert _template_constraint([0.5, 2]) == {"range": {"min": 0.5, "max": 2}}
     assert _template_constraint([True, False]) == "any"
@@ -101,3 +109,19 @@ def test_recorded_calls_become_a_warrant_that_allows_them_and_little_else(tmp_pa
     for outside in ({"order_id": "A-1001", "amount_cents": 4201}, {"order_id": "B-2", "amount_cents": 500}):
         with pytest.raises(Exception):
             protected.invoke(outside)
+
+
+def test_nulls_and_arguments_missing_from_some_calls_are_not_drafted_away():
+    lines = [
+        event("list", cursor=None, query="docs"),
+        event("list", cursor="next", query="docs"),
+        event("search", query="docs", limit=10),
+        event("search", query="docs"),
+    ]
+    text = discover_capabilities(log_lines=lines, output_format="template")
+    document = yaml.safe_load(text)
+    assert document["capabilities"]["list"] == {"cursor": "any", "query": "docs"}
+    assert document["capabilities"]["search"] == {"limit": "10..10", "query": "docs"}
+    assert "search.limit (in 1 of 2 calls)" in text and "would be refused by this draft" in text
+    assert "list.cursor" not in text.split("capabilities:")[0]
+    WarrantTemplate(document)
