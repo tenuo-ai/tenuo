@@ -196,6 +196,10 @@ def test_cli_gateway_needs_a_root_or_a_workspace(capsys) -> None:
     with pytest.raises(SystemExit) as done:
         main(["mcp", "gateway", "http://127.0.0.1:1/mcp", "--home", "--root", "00"])
     assert done.value.code == 1 and "drop --root" in capsys.readouterr().out
+    for malformed in ("00", "zz", "AAAA"):
+        with pytest.raises(SystemExit) as done:
+            main(["mcp", "gateway", "http://127.0.0.1:1/mcp", "--root", malformed])
+        assert done.value.code == 1 and "public key" in capsys.readouterr().out
 
 
 def _upstream_recording_meta() -> tuple[FastMCP, list]:
@@ -303,4 +307,38 @@ async def test_the_receipt_is_on_disk_before_the_upstream_runs(tmp_path) -> None
         assert not (await _call(client, "echo", args, _meta([warrant], agent, "echo", args))).is_error
     assert written_when_called == [1], "the allow receipt is written before the call is forwarded"
     assert len(receipts.read_text().splitlines()) == 1, "and not written a second time afterwards"
+    assert verify_receipt_chain(str(receipts))
+
+
+@pytest.mark.asyncio
+async def test_a_failed_receipt_write_does_not_stop_the_call_and_is_retried(tmp_path, monkeypatch) -> None:
+    from tenuo.receipts import FileReceiptSink
+
+    root, agent = SigningKey.generate(), SigningKey.generate()
+    warrant = Warrant.mint_builder().holder(agent.public_key).capability("echo").ttl(600).mint(root)
+    receipts = tmp_path / "receipts.jsonl"
+    upstream, ran = _upstream()
+    gateway = create_gateway(
+        upstream,
+        trusted_roots=[root.public_key],
+        identity=HolderIdentity.load_or_create(tmp_path / "gateway.key"),
+        receipts=receipts,
+    )
+    real, failing = FileReceiptSink.handle, {"on": True}
+
+    def handle(self, receipt):
+        if failing["on"]:
+            raise OSError("disk full")
+        return real(self, receipt)
+
+    monkeypatch.setattr(FileReceiptSink, "handle", handle)
+    async with Client(gateway) as client:
+        first = {"text": "one"}
+        assert not (await _call(client, "echo", first, _meta([warrant], agent, "echo", first))).is_error
+        assert not receipts.exists() or receipts.read_text() == ""
+        failing["on"] = False
+        second = {"text": "two"}
+        assert not (await _call(client, "echo", second, _meta([warrant], agent, "echo", second))).is_error
+    assert ran == ["echo", "echo"]
+    assert len(receipts.read_text().splitlines()) == 2, "the unwritten receipt was retried with the next call"
     assert verify_receipt_chain(str(receipts))

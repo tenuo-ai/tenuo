@@ -1199,7 +1199,10 @@ def _parse_public_key(value: str):
             raw = base64.b64decode(text, validate=True)
         except (binascii.Error, ValueError):
             raise ValueError(f"not a hex or base64 public key: {value!r}") from None
-    return PublicKey.from_bytes(raw)
+    try:
+        return PublicKey.from_bytes(raw)
+    except Exception:
+        raise ValueError(f"not a public key (it must decode to 32 bytes): {value!r}") from None
 
 
 def run_mcp_gateway(args) -> int:

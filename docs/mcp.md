@@ -370,8 +370,10 @@ tenuo mcp gateway http://internal-server:8000/mcp \
 - An identical signed request is accepted again until its proof expires. Pass
   `--refuse-replays` in front of tools that change things; two identical calls
   within 30 seconds are then refused too.
-- With `--receipts`, an allowed call's receipt is written before the call is
-  forwarded.
+- With `--receipts`, the gateway tries to write an allowed call's receipt before
+  it forwards the call. A failed write does not stop the call: it is logged, the
+  receipt stays in memory and is retried with the next call, and it is lost if
+  the process exits first.
 
 With a [local workspace](local-cli.md), pass `--home` instead of `--root`. The
 gateway reads trusted issuers and the signed revocation list from the workspace

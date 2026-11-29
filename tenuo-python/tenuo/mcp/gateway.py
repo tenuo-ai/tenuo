@@ -128,11 +128,13 @@ class _GatewayMiddleware(TenuoMiddleware):
 class _ReceiptFileMiddleware(_GatewayMiddleware):
     """Gateway middleware that also moves each call's signed receipts to a file.
 
-    The Runtime signs receipts into an in-memory outbox. They are written
-    before an allowed call is forwarded, so the decision is on disk before the
-    upstream can act on it, and again after every call for denials and for
-    anything a previous write left behind. Only what the sink accepted is
-    acknowledged, so a failed write is retried instead of lost. Writing runs on
+    The Runtime signs receipts into an in-memory outbox. A write is attempted
+    before an allowed call is forwarded, so the decision is normally on disk
+    before the upstream can act on it, and again after every call for denials
+    and for anything a previous write left behind. This is best effort, as for
+    every receipt sink: a failed write never stops an authorized call. Only what
+    the sink accepted is acknowledged, so a failed write is retried with the
+    next call; a receipt still unwritten when the process exits is lost. Writing runs on
     a worker thread, one batch at a time, so slow storage does not stall other
     requests and two calls cannot write the same receipt.
     """
