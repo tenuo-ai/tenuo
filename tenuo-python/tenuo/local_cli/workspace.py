@@ -26,8 +26,6 @@ DEFAULT_CONFIG = {
     "mode": "enforce",
     "issuer": "issuer",
     "dev_roots": [],
-    "approvals": {"ttl": "5m"},
-    "reload": {"interval": "2s"},
     "audit": {"receipts": "receipts.jsonl"},
 }
 
@@ -44,14 +42,14 @@ class Workspace:
         fields(data, DEFAULT_CONFIG, DEFAULT_CONFIG, "config")
         if type(data["version"]) is not int or data["version"] != 1:
             raise DocumentError("config: version must be 1")
-        if data["mode"] not in ("enforce", "observe"):
-            raise DocumentError("config: mode must be enforce or observe")
+        if data["mode"] != "enforce":
+            raise DocumentError("config: mode must be enforce")
         name(data["issuer"])
         if not isinstance(data["dev_roots"], list):
             raise DocumentError("config: dev_roots must be a list of names")
         for root in data["dev_roots"]:
             name(root)
-        for section, member in (("approvals", "ttl"), ("reload", "interval"), ("audit", "receipts")):
+        for section, member in (("audit", "receipts"),):
             fields(data[section], [member], [member], f"config.{section}")
             if not isinstance(data[section][member], str) or not data[section][member]:
                 raise DocumentError(f"config.{section}.{member}: expected a nonempty string")
@@ -62,7 +60,7 @@ class Workspace:
         self.path.mkdir(mode=0o700, parents=True, exist_ok=False)
         # Protect partially initialized workspaces before generating any secret.
         publish(self.path / ".gitignore", b"*\n!.gitignore\n")
-        for directory in ("keys", "trust", "warrants", "requests", "approvals"):
+        for directory in ("keys", "trust", "warrants"):
             (self.path / directory).mkdir(mode=0o700)
         config = deepcopy(DEFAULT_CONFIG)
         config["dev_roots"] = ["issuer"] if dev else []

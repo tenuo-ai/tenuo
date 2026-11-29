@@ -258,5 +258,5 @@ def main(argv=None):
             opaque = result["warrant"].pop("extensions_base64", {})
             if opaque:
                 result["warrant"]["additional_signed_extensions"] = list(opaque)
-        print(yaml.safe_dump(result, sort_keys=False).rstrip(), file=sys.stderr)
+        print(yaml.safe_dump(result, sort_keys=False).rstrip(), file=sys.stderr if "error" in result else sys.stdout)
     return status

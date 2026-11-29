@@ -16,6 +16,7 @@ from tenuo.local_cli.files import (
     load_yaml,
     read_revocation_list,
     update_revocations,
+    write_yaml,
 )
 from tenuo.local_cli.workspace import Workspace
 
@@ -173,3 +174,25 @@ def test_an_oversized_revocation_update_leaves_the_list_unchanged(tmp_path, monk
         files.update_revocations(home / "revocations.srl", workspace.signing_key("issuer"),
                                  [f"tnu_wrt_{i:032x}" for i in range(20)])
     assert (home / "revocations.srl").read_bytes() == before
+
+
+def test_cli_prints_results_to_stdout_and_errors_to_stderr(tmp_path, capsys):
+    home = str(tmp_path / ".tenuo")
+    assert main(["--home", home, "init", "--dev"]) == 0
+    output = capsys.readouterr()
+    assert "development: true" in output.out and output.err == ""
+    assert main(["--home", home, "init", "--dev"]) != 0
+    output = capsys.readouterr()
+    assert output.out == "" and "error:" in output.err
+
+
+def test_workspace_has_no_unused_settings_or_directories(tmp_path):
+    workspace = Workspace(tmp_path / ".tenuo")
+    workspace.initialize(dev=True)
+    assert set(workspace.config) == {"version", "mode", "issuer", "dev_roots", "audit"}
+    assert {p.name for p in workspace.path.iterdir() if p.is_dir()} == {"keys", "trust", "warrants"}
+    data = load_yaml(workspace.path / "config.yaml")
+    data["mode"] = "observe"
+    write_yaml(workspace.path / "config.yaml", data, replace=True)
+    with pytest.raises(DocumentError):
+        workspace.config

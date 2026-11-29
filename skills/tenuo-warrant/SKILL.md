@@ -23,7 +23,7 @@ For developers familiar with other auth systems:
 For an installed Python SDK that exposes `tenuo-cli`, prefer its local file
 helpers for setup: `tenuo-cli init --dev`, `key list`, `trust list`, and `doctor`.
 Read `docs/local-cli.md` in the matching checkout. Never print private material
-or hand the deployed agent the controller or approver private key. Separate
+or hand the deployed agent the issuer or approver private key. Separate
 files under one OS user provide a development loop, not process isolation.
 
 For local declarative issuance, use `tenuo.WarrantTemplate.load(path)` and the

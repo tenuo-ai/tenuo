@@ -139,5 +139,5 @@ def test_template_commands_work_without_initialized_workspace(tmp_path, capsys):
     assert main(["template", "new", "--out", str(path)]) == 0
     assert main(["--json", "template", "validate", "--file", str(path)]) == 0
     assert main(["template", "show", "--file", str(path), "--expanded"]) == 0
-    assert "signed: false" in capsys.readouterr().err
+    assert "signed: false" in capsys.readouterr().out
     assert main(["template", "new", "--out", str(path)]) == 1

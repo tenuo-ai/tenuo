@@ -47,9 +47,9 @@ Read [Framework-neutral integration](references/framework-integration.md) only w
 For a Python checkout exposing `TenuoTool.local`, read `docs/local-cli.md` for
 LangChain and LangGraph setup using the shared CLI and YAML parser. Select the
 warrant file explicitly, pass only protected tools to the agent, and prove an
-allowed dispatch plus a denied dispatch with zero handler calls. Keep controller
+allowed dispatch plus a denied dispatch with zero handler calls. Keep issuer
 and approver private keys outside the agent. Local adapters reload trust and
-revocations per call and write portable approval requests; they remain an
+revocations per call; they remain an
 in-process guardrail when code can call the underlying tool directly.
 
 For local MCP, use `SecureMCPClient.local` to present an explicit warrant and

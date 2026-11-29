@@ -48,9 +48,7 @@ class LocalAuthority:
         from tenuo import Authorizer
         from .warrants import load_chain
 
-        config = self.workspace.config
-        if config["mode"] != "enforce":
-            raise DocumentError("local file adapters currently require mode: enforce")
+        self.workspace.config
         with self._lock:
             roots = self.workspace.trusted_roots()
             candidate = read_revocation_list(self.workspace.path / "revocations.srl")

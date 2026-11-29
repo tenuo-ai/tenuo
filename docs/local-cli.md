@@ -6,9 +6,8 @@ description: Prepare local identities, trust, and signed revocation lists
 # Local CLI
 
 The Python package includes `tenuo-cli` alongside the existing `tenuo` command.
-No account or running service is required. From an unreleased source checkout,
-use `PYTHONPATH=tenuo-python python -m tenuo.local_cli` instead of `tenuo-cli`.
-Workspace file locking currently supports macOS and Linux.
+No account or running service is required. Workspace file locking currently
+supports macOS and Linux.
 
 ```bash
 pip install tenuo
@@ -36,7 +35,6 @@ The default workspace is `~/.tenuo/`, outside your project. Change it with
 | `trust/*.pub` | Trusted roots: issuer public keys the verifier accepts |
 | `revocations.srl` | Core signed revocation list in native CBOR |
 | `warrants/` | Issued warrant chains |
-| `requests/`, `approvals/` | Portable requests and responses |
 
 Private files are created with mode `0600`, and the workspace ignores its
 contents in Git. No signing secrets are written to the application's `.env`.
@@ -110,7 +108,7 @@ legacy base64-encoded lists. A missing or invalid configured list is an error.
 Revocation takes effect when a verifier receives the updated list; the CLI does
 not distribute files to other machines.
 
-Global `--json` emits one JSON object to stdout; human output uses stderr.
+Results go to stdout and errors to stderr. Global `--json` prints one JSON object.
 `doctor` checks trust, signed revocation data and private-key permissions and
 explains development isolation limits. Errors return a nonzero exit status.
 
@@ -234,6 +232,11 @@ protected.invoke({"order_id": "OTHER"})
 Give only protected tools to your agent. A LangGraph `ToolNode([protected])`
 uses the same check on both sync and async dispatch; no warrant or key registry
 is required in graph state.
+
+A call the warrant holds for approval is refused unless the tool has an approval
+handler. Pass one of the SDK's handlers, for example
+`approval_handler=tenuo.approval.cli_prompt(approver_key=...)`, to be asked in
+the terminal.
 
 `path=` chooses the workspace and `key=` the agent key name or path. Before
 each call the adapter reloads the selected warrant, trust and revocation files,
