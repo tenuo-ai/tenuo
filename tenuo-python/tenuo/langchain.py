@@ -141,6 +141,13 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
     _bound_warrant: Optional[Any] = None
     _warrant_chain: Optional[List[Any]] = None
 
+    @classmethod
+    def local(cls, tool, *, path=None, warrant, key="agent", **kwargs):
+        """Protect a tool using an explicit local warrant file and fresh trust data."""
+        from .local_cli.integrations import local_langchain_tool
+
+        return local_langchain_tool(tool, path=path, warrant=warrant, key=key, **kwargs)
+
     def __init__(
         self,
         wrapped: Any,
@@ -292,7 +299,7 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
             allowed_tools=get_allowed_tools_context(),
             schemas=self._schemas,
             require_constraints=self.strict,
-            trusted_roots=resolve_trusted_roots(getattr(self, "_trusted_roots", None)),
+            trusted_roots=self._enforcement_roots(),
             approval_handler=getattr(self, "_approval_handler", None),
             approvals=getattr(self, "_approvals", None),
             warrant_chain=self._presented_parents(),
@@ -308,12 +315,16 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
             allowed_tools=get_allowed_tools_context(),
             schemas=self._schemas,
             require_constraints=self.strict,
-            trusted_roots=resolve_trusted_roots(getattr(self, "_trusted_roots", None)),
+            trusted_roots=self._enforcement_roots(),
             approval_handler=getattr(self, "_approval_handler", None),
             approvals=getattr(self, "_approvals", None),
             warrant_chain=self._presented_parents(),
         )
         self._emit_and_check(result, bound_warrant, tool_input)
+
+    def _enforcement_roots(self) -> Optional[List[Any]]:
+        """Trusted roots for this call: the tool's own, else the configured ones."""
+        return resolve_trusted_roots(getattr(self, "_trusted_roots", None))
 
     def _presented_parents(self) -> Optional[List[Any]]:
         """Parents for enforcement: the explicit warrant_chain, else chain_scope()."""

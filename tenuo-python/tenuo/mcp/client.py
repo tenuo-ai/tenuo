@@ -324,6 +324,13 @@ class SecureMCPClient:
                     # No existing config, just register MCP
                     tenuo_configure(mcp_config=self.compiled_config)
 
+    @classmethod
+    def local(cls, *, path=None, warrant, key="agent", **kwargs):
+        """Connect with a warrant, key and trust reloaded from a local workspace before each call."""
+        from ..local_cli.integrations import local_mcp_client
+
+        return local_mcp_client(path=path, warrant=warrant, key=key, **kwargs)
+
     async def __aenter__(self):
         """Connect to MCP server."""
         await self.connect()
@@ -801,11 +808,15 @@ class SecureMCPClient:
 
         # Authorize locally if warrant context is enabled
         if warrant_context:
-            if not is_configured():
-                raise ConfigurationError("Tenuo not configured. Call configure() first or use warrant_context=False")
+            from ..runtime import get_runtime
+
+            runtime = get_runtime()
+            if not is_configured() and runtime is None:
+                raise ConfigurationError("Tenuo not configured. Supply a Runtime or call configure() first")
 
             from ..bound_warrant import BoundWarrant
             from ..config import resolve_trusted_roots
+            from ..decorators import chain_scope
 
             w = warrant_scope()
             k = key_scope()
@@ -835,7 +846,8 @@ class SecureMCPClient:
                 pop_args=pop_args,
                 constraint_args=constraint_args,
                 bound_warrant=bw,
-                trusted_roots=resolve_trusted_roots(),
+                trusted_roots=list(runtime.trusted_roots) if runtime is not None else resolve_trusted_roots(),
+                warrant_chain=chain_scope(),
                 approval_handler=self._approval_handler,
                 approvals=approvals,
                 # With the warrant sent, the server is the enforcement point
