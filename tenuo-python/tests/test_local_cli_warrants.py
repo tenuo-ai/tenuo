@@ -316,3 +316,11 @@ def test_show_keeps_the_sdk_text_for_what_a_template_cannot_express():
     # What it does print as template syntax compiles back to the same constraint.
     for constraint in (Exact("any"), Exact("1..5"), OneOf(["a", "b"]), Range(1, 5), Range(None, 50), Range(0.5, 2), Subpath("/data")):
         assert repr(compile_constraint(constraint_document(constraint))) == repr(constraint)
+
+
+def test_show_does_not_fail_on_a_value_the_template_reader_cannot_parse():
+    from tenuo import Exact
+    from tenuo.warrant_template import constraint_document
+
+    huge = Exact("9" * 5000 + "..5")  # looks like a range whose bound is too long to convert
+    assert constraint_document(huge) == repr(huge)

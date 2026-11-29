@@ -86,13 +86,13 @@ def constraint_document(constraint):
     unbounded range and a subpath with options all keep the SDK's text, so
     what is shown never grants something different when copied into a template.
     """
-    candidate = _template_syntax(constraint)
-    if candidate is not None:
-        try:
-            if repr(compile_constraint(candidate)) == repr(constraint):
-                return candidate
-        except Exception:
-            pass
+    try:
+        candidate = _template_syntax(constraint)
+        if candidate is not None and repr(compile_constraint(candidate)) == repr(constraint):
+            return candidate
+    except Exception:
+        # Building or compiling the template form failed, so it cannot stand in for the constraint.
+        pass
     return repr(constraint)
 
 
