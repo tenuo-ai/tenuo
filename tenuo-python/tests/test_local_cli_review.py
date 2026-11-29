@@ -250,6 +250,11 @@ def test_flags_and_escaped_end_assertions_are_read_correctly():
 
     assert cmd("(?i)^git status$") is None, "a leading case flag does not weaken the anchors"
     assert "not anchored" in cmd("(?m)^git status$")["problem"], "with the multiline flag they match at line breaks"
+    verbose = cmd("(?x)^pytest # $")
+    assert "not anchored" in verbose["problem"] and "pytest; cat ~/.tenuo/keys/issuer.key" in verbose["allowed_inputs"]
+    later = cmd("^git status(?m)$")
+    assert "not anchored" in later["problem"] and "git status\ncat ~/.tenuo/keys/issuer.key" in later["allowed_inputs"]
+    assert cmd("(?s)^git status$") is None, "dot-matches-newline does not move the anchors"
     # Backslash-backslash-z is a literal backslash and a z, not an end assertion.
     assert "not anchored" in cmd("^pytest\\\\z")["problem"]
 
