@@ -8,6 +8,7 @@ import yaml
 
 from tenuo import SigningKey, WarrantTemplate
 from tenuo.local_cli import main
+from tenuo.local_cli.files import DocumentError
 from tenuo.local_cli.review import probes, kind, review_chain, review_template
 from tenuo.local_cli.workspace import Workspace
 
@@ -18,7 +19,7 @@ LOOSE = {
         "read_file": {"path": {"pattern": "src/*"}},
         "write_file": {"path": {"regex": "src/"}, "content": "any"},
         "run_command": {"cmd": "any"},
-        "fetch": {"url": {"url_pattern": "https://*"}},
+        "fetch": {"url": "any"},
         "refund": {"order_id": "any", "amount_cents": "1.."},
     },
 }
@@ -49,7 +50,7 @@ def test_loose_template_reports_what_gets_through():
     assert "src/../.env" in found["read_file", "path"]["allowed_inputs"]
     assert "/tmp/elsewhere/src/x" in found["write_file", "path"]["allowed_inputs"]
     assert "cat ~/.tenuo/keys/issuer.key" in found["run_command", "cmd"]["allowed_inputs"]
-    assert found["fetch", "url"]["problem"].startswith('"https://*" matches no URL')
+    assert "http://169.254.169.254/latest/meta-data/" in found["fetch", "url"]["allowed_inputs"]
     assert found["refund", "amount_cents"]["severity"] == "high"
     assert found["refund", None]["problem"] == "Runs without approval."
     assert found[None, None]["problem"] == "Valid for 8h."
@@ -124,7 +125,7 @@ def test_cli_validate_issue_and_review(workspace, capsys):
     prefix = ["--home", str(workspace.path), "--json"]
     assert main([*prefix, "template", "validate", "--file", str(path)]) == 0
     brief = json.loads(capsys.readouterr().out)["review"]
-    assert brief["summary"].startswith("5 tools, valid for 8h: 4 high, 2 medium")
+    assert brief["summary"].startswith("5 tools, valid for 8h: 5 high, 1 medium")
     assert any('Gets through: "src/../.env"' in line for line in brief["findings"])
     assert brief["details"] == f"tenuo warrant review --file {path}"
 
@@ -164,76 +165,23 @@ def nested_warrant():
     )
 
 
-def test_nested_constraints_are_described_from_the_signed_payload():
+def test_nested_constraints_show_their_inner_constraints():
     allows = review_chain([nested_warrant()])["allows"]
-    assert allows["read_file"]["path"] == (
-        'all of: regex "^(public|web)/"; not (regex "(^|/)\\\\.env"); not (regex "(^|/)\\\\.\\\\.(/|$)")'
-    )
-    assert allows["refund"]["amount_cents"] == 'any of: 1 to 5000; exactly "0"'
+    path = allows["read_file"]["path"]
+    assert path.startswith("All(") and "^(public|web)/" in path and "Not(Regex(" in path
+    amount = allows["refund"]["amount_cents"]
+    assert amount.startswith("AnyOf(") and "Range(" in amount and "Exact('0')" in amount
 
 
-def test_nested_template_constraints_are_described(tmp_path):
+def test_nested_template_constraints_show_their_inner_constraints():
     from tenuo import All, Not, Regex
 
     template = WarrantTemplate({"version": 2, "ttl": "5m", "capabilities": {"read_file": {"path": "any"}}})
     template._capabilities["read_file"]["path"] = All([Regex("^src/"), Not(Regex(r"\.env"))])
-    assert review_template(template)["allows"]["read_file"]["path"] == ('all of: regex "^src/"; not (regex "\\\\.env")')
+    shown = review_template(template)["allows"]["read_file"]["path"]
+    assert shown.startswith("All(") and "^src/" in shown and "Not(Regex(" in shown
 
 
-def test_every_wire_type_decodes():
-    from tenuo import (
-        CEL,
-        All,
-        AnyOf,
-        Cidr,
-        Contains,
-        Exact,
-        Not,
-        NotOneOf,
-        OneOf,
-        Pattern,
-        Range,
-        Regex,
-        Subpath,
-        Subset,
-        UrlPattern,
-        UrlSafe,
-        Warrant,
-        Wildcard,
-    )
-    from tenuo.local_cli import payload
-
-    constraints = [
-        Exact("a"),
-        Pattern("s/*"),
-        Range(1, 5),
-        OneOf(["a"]),
-        Regex("^a"),
-        NotOneOf(["x"]),
-        Cidr("10.0.0.0/8"),
-        UrlPattern("https://x.com/*"),
-        Contains(["a"]),
-        Subset(["a"]),
-        All([Exact("a")]),
-        AnyOf([Exact("a")]),
-        Not(Exact("a")),
-        CEL("value > 1"),
-        Wildcard(),
-        Subpath("/p"),
-        UrlSafe(allow_domains=["x.com"]),
-    ]
-    key = SigningKey.generate()
-    builder = Warrant.mint_builder().holder(key.public_key).ttl(60)
-    builder = builder.capability("t", **{f"a{i}": c for i, c in enumerate(constraints)})
-    trees = payload.constraint_trees(builder.mint(key))["t"]
-    assert len(trees) == len(constraints)
-    assert all(payload.describe(tree) for tree in trees.values())
-
-
-def test_unreadable_payload_falls_back_to_repr(monkeypatch):
-    from tenuo.local_cli import payload
-
-    with pytest.raises(ValueError):
-        payload.decode(b"\x82\x01")
-    monkeypatch.setattr(payload, "constraint_trees", lambda warrant: {})
-    assert review_chain([nested_warrant()])["allows"]["read_file"]["path"] == "All(...)"
+def test_bare_wildcard_host_is_refused_before_review():
+    with pytest.raises(DocumentError):
+        WarrantTemplate({"version": 2, "ttl": "5m", "capabilities": {"fetch": {"url": {"url_pattern": "https://*"}}}})
