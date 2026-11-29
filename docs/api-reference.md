@@ -1954,7 +1954,7 @@ Exit codes: `0` = authorized, `1` = denied or error.
 Analyze audit logs and generate capability definitions. Useful for migrating existing systems to Tenuo.
 
 ```bash
-tenuo discover --input <LOG_FILE> [--output FILE] [--format yaml|python]
+tenuo discover --input <LOG_FILE> [--output FILE] [--format yaml|python|template]
 ```
 
 **How it works:**
@@ -1977,6 +1977,30 @@ capabilities:
     table: OneOf(["users", "products"])
     operation: Exact("SELECT")
 ```
+
+**Warrant template (`--format template`):**
+
+`template` writes a YAML warrant template that covers the recorded calls, ready for `tenuo warrant issue`:
+
+```bash
+tenuo discover --input audit.log --format template --output task.yaml
+tenuo template validate --file task.yaml
+tenuo warrant issue --template task.yaml --holder agent
+```
+
+```yaml
+version: 2
+name: discovered
+ttl: 30m
+capabilities:
+  read_file:
+    path: {subpath: /data/reports}
+  refund:
+    amount_cents: 500..4200
+    order_id: A-1001
+```
+
+One value is matched exactly, a few become a list, paths under one directory become a `subpath`, and numbers become a range. Arguments a template cannot pin are left as `any`; tighten them before issuing. See [Local workspace](local-cli.md).
 
 ### `tenuo receipt verify`
 
