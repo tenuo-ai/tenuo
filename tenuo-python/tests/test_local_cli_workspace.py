@@ -196,3 +196,33 @@ def test_workspace_has_no_unused_settings_or_directories(tmp_path):
     write_yaml(workspace.path / "config.yaml", data, replace=True)
     with pytest.raises(DocumentError):
         workspace.config
+
+
+def test_tenuo_command_runs_workspace_commands_and_doctor(tmp_path, capsys):
+    from tenuo.cli import main as tenuo
+
+    home = str(tmp_path / ".tenuo")
+    template = tmp_path / "orders.yaml"
+
+    def run(*argv):
+        with pytest.raises(SystemExit) as done:
+            tenuo(list(argv))
+        return done.value.code, capsys.readouterr()
+
+    assert run("init", "--dev", "--home", home)[0] == 0
+    code, output = run("key", "list", "--home", home, "--json")
+    assert code == 0 and {key["name"] for key in json.loads(output.out)["keys"]} == {"agent", "approver", "issuer"}
+    assert run("template", "new", "--out", str(template))[0] == 0
+    code, output = run("warrant", "issue", "--template", str(template), "--holder", "agent", "--home", home, "--json")
+    issued = json.loads(output.out)["warrant"]["id"]
+    assert code == 0
+    code, output = run("warrant", "verify", "--id", issued, "--home", home, "--json")
+    assert code == 0 and json.loads(output.out)["valid"] is True
+    assert run("revocations", "add", "--id", issued, "--home", home)[0] == 0
+    assert run("warrant", "verify", "--id", issued, "--home", home)[0] == 3
+
+    tenuo(["doctor", "--home", home])
+    assert "Trust and signed revocation list verified" in capsys.readouterr().out
+    (tmp_path / ".tenuo" / "revocations.srl").write_bytes(b"not a list")
+    assert run("doctor", "--home", home)[0] == 1
+    assert run("doctor", "--home", str(tmp_path / "missing"))[0] == 1

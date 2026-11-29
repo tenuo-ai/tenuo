@@ -187,7 +187,7 @@ def read_revocation_list(path):
 
 @contextmanager
 def operator_lock(directory):
-    """Serialize read/modify/publish operations by concurrent tenuo-cli processes."""
+    """Serialize read/modify/publish operations by concurrent tenuo processes."""
     if os.name != "posix":
         raise DocumentError("local workspace updates currently require macOS or Linux")
     import fcntl

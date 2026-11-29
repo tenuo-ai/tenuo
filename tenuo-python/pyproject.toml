@@ -143,7 +143,6 @@ dev = [
 
 [project.scripts]
 tenuo = "tenuo.cli:main"
-tenuo-cli = "tenuo.local_cli:main"
 
 [project.urls]
 Homepage = "https://tenuo.ai"

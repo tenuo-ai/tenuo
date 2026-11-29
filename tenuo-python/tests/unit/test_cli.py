@@ -6,9 +6,7 @@ Covers:
 - tenuo.fastapi
 """
 
-import os
 import sys
-import tempfile
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -105,36 +103,23 @@ class TestFastAPI:
         assert get_warrant_header(mock_request, None) is None
 
 
-def test_init_command():
-    """Test 'tenuo init' command."""
-    from tenuo.cli import init_project
+@pytest.mark.skipif(sys.platform == "win32", reason="the local workspace needs POSIX file locking")
+def test_init_command(tmp_path, monkeypatch, capsys):
+    """'tenuo init --dev' creates the workspace and writes nothing into the project."""
+    from tenuo.cli import main
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        # Change to temp dir
-        current_dir = os.getcwd()
-        os.chdir(temp_dir)
-        try:
-            # Mock SigningKey.generate
-            with patch("tenuo_core.SigningKey") as MockKey:
-                mock_k = MagicMock()
-                mock_k.secret_key_bytes.return_value = b"test_key_bytes"
-                MockKey.generate.return_value = mock_k
-
-                init_project()
-
-                # Check .env
-                assert os.path.exists(".env")
-                with open(".env") as f:
-                    content = f.read()
-                    assert "TENUO_ROOT_KEY=" in content
-
-                # Check tenuo_config.py
-                assert os.path.exists("tenuo_config.py")
-                with open("tenuo_config.py") as f:
-                    content = f.read()
-                    assert "configure" in content
-        finally:
-            os.chdir(current_dir)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    home = tmp_path / "home"
+    with pytest.raises(SystemExit) as done:
+        main(["init", "--dev", "--home", str(home)])
+    assert done.value.code == 0
+    assert (home / "keys" / "issuer.key").exists() and (home / "trust" / "issuer.pub").exists()
+    assert list(project.iterdir()) == []
+    with pytest.raises(SystemExit) as done:
+        main(["init", "--dev", "--home", str(home)])
+    assert done.value.code == 1 and "already exists" in capsys.readouterr().err
 
 
 class TestRichInspector:

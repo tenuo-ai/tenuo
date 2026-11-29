@@ -2,8 +2,11 @@
 Tenuo CLI Tools.
 
 Commands:
-    tenuo init        - Initialize a new Tenuo project
-    tenuo mint        - Create a test warrant
+    tenuo init        - Create the local workspace (--dev adds development keys)
+    tenuo key, trust, revocations - Manage workspace keys, trusted issuers and revocations
+    tenuo template    - Create, validate or show a YAML warrant template
+    tenuo warrant     - Issue, show, verify, reissue or list warrants
+    tenuo mint        - Create a test warrant from TENUO_ROOT_KEY
     tenuo decode      - Decode and inspect a warrant
     tenuo validate    - Check if a tool call would be authorized (expiry, tool, constraints)
     tenuo discover    - Analyze logs and generate capability definitions
@@ -12,7 +15,8 @@ Commands:
     tenuo helper      - Quick reference for common commands
 
 Usage:
-    tenuo init
+    tenuo init --dev
+    tenuo warrant issue --template orders.yaml --holder agent
     tenuo mint --tool read_file --tool search --ttl 1h
     tenuo decode <warrant_base64>
     tenuo validate <warrant> --tool read_file --args '{"path": "/data/x.txt"}'
@@ -86,11 +90,13 @@ def print_cli_helper() -> None:
 Tenuo CLI — common commands
 ===========================
 
-  Project setup
-    tenuo init                        # Dev root key → .env + tenuo_config.py
+  Workspace
+    tenuo init --dev                  # ~/.tenuo with issuer, agent and approver keys
+    tenuo template new --out t.yaml   # Starter YAML warrant template
+    tenuo warrant issue --template t.yaml --holder agent
 
   Warrants
-    tenuo mint --tool search --ttl 1h # Needs TENUO_ROOT_KEY (from init)
+    tenuo mint --tool search --ttl 1h # Test warrant; needs TENUO_ROOT_KEY
     tenuo decode <warrant_b64>        # Inspect one warrant or stack
     tenuo validate <warrant_b64> -t TOOL -a '{"path":"/data/x.txt"}'
 
@@ -596,7 +602,7 @@ def mint_warrant(tools: List[str], ttl: str = "1h") -> str:
     """
     Create a simple test warrant.
 
-    Uses TENUO_ROOT_KEY from environment (set by `tenuo init`).
+    Uses TENUO_ROOT_KEY from the environment.
 
     Args:
         tools: List of tool names to authorize
@@ -611,7 +617,7 @@ def mint_warrant(tools: List[str], ttl: str = "1h") -> str:
     # Get key from environment
     key_b64 = os.environ.get("TENUO_ROOT_KEY")
     if not key_b64:
-        print("❌ TENUO_ROOT_KEY not set. Run 'tenuo init' first or set manually.")
+        print("❌ TENUO_ROOT_KEY not set. Set it, or issue from a template with 'tenuo warrant issue'.")
         sys.exit(1)
 
     try:
@@ -1064,7 +1070,7 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
     return False
 
 
-def main():
+def main(argv=None):
     """CLI entry point."""
     parser = argparse.ArgumentParser(
         description="Tenuo CLI Tools",
@@ -1220,10 +1226,11 @@ def main():
     )
 
     # init command
-    subparsers.add_parser(
-        "init",
-        help="Initialize a new Tenuo project",
-    )
+    # Workspace commands: init, key, trust, revocations, template, warrant
+    from .local_cli.commands import WORKSPACE_COMMANDS, add_commands
+    from .local_cli.commands import run as run_workspace_command
+
+    add_commands(subparsers)
 
     subparsers.add_parser(
         "version",
@@ -1239,6 +1246,10 @@ def main():
     doctor_parser = subparsers.add_parser(
         "doctor",
         help="Check Tenuo installation and configuration",
+    )
+    doctor_parser.add_argument(
+        "--home",
+        help="Workspace to check (default: TENUO_HOME or ~/.tenuo)",
     )
     doctor_parser.add_argument(
         "--verbose",
@@ -1262,7 +1273,7 @@ def main():
         help="Tool name to generate constraints for",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.command is None:
         parser.print_help()
@@ -1333,8 +1344,8 @@ def main():
             receipt_parser.print_help()
             sys.exit(1)
 
-    elif args.command == "init":
-        init_project()
+    elif args.command in WORKSPACE_COMMANDS:
+        sys.exit(run_workspace_command(args))
 
     elif args.command == "version":
         print_cli_version_detail()
@@ -1347,6 +1358,8 @@ def main():
             doctor_server(args.server)
         else:
             doctor(verbose=args.verbose)
+            if not doctor_workspace(args.home):
+                sys.exit(1)
 
     elif args.command == "constrain":
         constrain_tool(args.tool)
@@ -1475,7 +1488,7 @@ def doctor(verbose: bool = False) -> None:
     # 6. Suggestions
     print("\n💡 Suggestions:")
     if not signing_key:
-        print("   • Run `tenuo init` to generate a development key")
+        print("   • Run `tenuo init --dev` to create development keys in ~/.tenuo")
     if "Shlex" in constraints_available:
         print("   • Add Shlex constraints to shell-related tools")
     print('   • Use `tenuo validate <warrant_b64> --tool TOOL --args "{}"` to sanity-check a warrant')
@@ -1751,68 +1764,27 @@ def constrain_tool(tool: str) -> None:
     print()
 
 
-def init_project() -> None:
-    """
-    Initialize a new Tenuo project.
+def doctor_workspace(home: Optional[str] = None) -> bool:
+    """Check the local workspace, if one exists. Returns False when a check fails."""
+    from .local_cli.workspace import Workspace
 
-    Generates:
-    - .env with TENUO_ROOT_KEY
-    - tenuo_config.py with basics
-    """
-    import base64
-
-    from tenuo_core import SigningKey
-
-    print("🚀 Initializing Tenuo project (development mode)...")
-
-    # 1. Generate Root Key
-    key = SigningKey.generate()
-    key_b64 = base64.b64encode(key.secret_key_bytes()).decode("ascii")
-
-    # 2. Create .env
-    env_content = f"TENUO_ROOT_KEY={key_b64}\nTENUO_ENV=dev\n"
-    if Path(".env").exists():
-        print("ℹ️  .env already exists, skipping.")
-    else:
-        Path(".env").write_text(env_content, encoding="utf-8")
-        print("✅ Received root_key (ed25519) -> .env")
-
-    # 3. Create tenuo_config.py
-    config_content = """# Tenuo Configuration
-# Run this once to setup your environment
-
-import os
-import sys
-from dotenv import load_dotenv
-from tenuo import configure, PublicKey
-
-# Load keys from .env
-load_dotenv()
-
-def setup():
-    root_key = os.getenv("TENUO_ROOT_KEY")
-    if not root_key:
-        print("[ERROR] Missing TENUO_ROOT_KEY in .env")
-        sys.exit(1)
-
-    # In a real app, you would load the issuer's public key
-    # For dev, we just checking configuration
-    print(f"[OK] Tenuo configured locally.")
-    print(f"[KEY] Root Key present: {root_key[:10]}...")
-
-if __name__ == "__main__":
-    setup()
-"""
-    if Path("tenuo_config.py").exists():
-        print("ℹ️  tenuo_config.py already exists, skipping.")
-    else:
-        Path("tenuo_config.py").write_text(config_content, encoding="utf-8")
-        print("✅ Created tenuo_config.py with sensible defaults")
-
-    print("\n🎉 Ready! Next steps:")
-    print("   tenuo mint --tool read_file --ttl 1h   # Create a test warrant")
-    print("   tenuo decode <warrant>                 # Inspect it")
-    print("\n💡 Tip: Root keys grant unlimited authority—protect them with a secrets manager in production.")
+    workspace = Workspace(home)
+    if not (workspace.path / "config.yaml").exists():
+        if home is not None:
+            print(f"❌ No workspace at {workspace.path}. Run `tenuo init --home {workspace.path}`.")
+            return False
+        return True
+    print(f"📁 Workspace: {workspace.path}")
+    try:
+        checks = workspace.diagnostics()
+    except Exception as exc:
+        print(f"  ❌ {exc}")
+        return False
+    marks = {"ok": "✅", "warning": "⚠️ ", "error": "❌"}
+    for check in checks:
+        print(f"  {marks.get(check['status'], '•')} {check['message']}")
+    print()
+    return not any(check["status"] == "error" for check in checks)
 
 
 if __name__ == "__main__":

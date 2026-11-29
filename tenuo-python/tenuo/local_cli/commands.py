@@ -22,41 +22,53 @@ from .files import (
 from .workspace import Workspace
 
 
-def parser():
-    root = argparse.ArgumentParser(prog="tenuo-cli", description="Authorize agents locally from readable files.")
-    root.add_argument("--home", help="Local workspace (default: TENUO_HOME or ~/.tenuo)")
-    root.add_argument("--json", action="store_true", help="Print one JSON object to stdout")
-    commands = root.add_subparsers(dest="command", required=True)
-    init = commands.add_parser("init", help="Prepare local files; --dev also prepares development identities")
-    init.add_argument("--dev", action="store_true")
-    key = commands.add_parser("key").add_subparsers(dest="action", required=True)
-    key.add_parser("list")
-    create = key.add_parser("new")
-    create.add_argument("name", type=name)
-    trust = commands.add_parser("trust").add_subparsers(dest="action", required=True)
-    trust.add_parser("list")
-    add = trust.add_parser("add")
+WORKSPACE_COMMANDS = ("init", "key", "trust", "revocations", "template", "warrant")
+
+
+def add_commands(commands, *, doctor=False):
+    """Register the workspace commands on an argparse subparsers object.
+
+    Every command takes ``--home`` and ``--json``.
+    """
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--home", default=argparse.SUPPRESS, help="Workspace (default: TENUO_HOME or ~/.tenuo)")
+    shared.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Print one JSON object")
+
+    def group(title, text):
+        return commands.add_parser(title, help=text).add_subparsers(dest="action", required=True)
+
+    def leaf(parent, title, **options):
+        return parent.add_parser(title, parents=[shared], **options)
+
+    init = leaf(commands, "init", help="Create the local workspace; --dev also creates development keys")
+    init.add_argument("--dev", action="store_true", help="Create issuer, agent and approver keys and trust the issuer")
+    key = group("key", "List or create workspace keys")
+    leaf(key, "list")
+    leaf(key, "new").add_argument("name", type=name)
+    trust = group("trust", "List or add trusted issuer public keys")
+    leaf(trust, "list")
+    add = leaf(trust, "add")
     add.add_argument("--file", required=True)
     add.add_argument("--name", type=name)
-    srl = commands.add_parser("revocations").add_subparsers(dest="action", required=True)
+    srl = group("revocations", "Show or update the signed revocation list")
     for action in ("create", "add", "show"):
-        sub = srl.add_parser(action)
+        sub = leaf(srl, action)
         sub.add_argument("--file")
         if action != "show":
             sub.add_argument("--key", help="Issuer key name or path")
         if action == "add":
             sub.add_argument("--id", required=True, action="append")
-    commands.add_parser("doctor")
-    templates = commands.add_parser("template").add_subparsers(dest="action", required=True)
-    create = templates.add_parser("new")
-    create.add_argument("--out", required=True)
+    if doctor:
+        leaf(commands, "doctor")
+    templates = group("template", "Create, validate or show a YAML warrant template")
+    leaf(templates, "new").add_argument("--out", required=True)
     for action in ("validate", "show"):
-        template = templates.add_parser(action)
+        template = leaf(templates, action)
         template.add_argument("--file", required=True)
         if action == "show":
             template.add_argument("--expanded", action="store_true")
-    warrants = commands.add_parser("warrant").add_subparsers(dest="action", required=True)
-    issue = warrants.add_parser("issue")
+    warrants = group("warrant", "Issue, show, verify, reissue or list warrants")
+    issue = leaf(warrants, "issue")
     source = issue.add_mutually_exclusive_group(required=True)
     source.add_argument("--template")
     source.add_argument("--request")
@@ -64,7 +76,7 @@ def parser():
     issue.add_argument("--from", dest="parent")
     issue.add_argument("--key")
     for action in ("show", "verify", "reissue"):
-        sub = warrants.add_parser(action)
+        sub = leaf(warrants, action)
         source = sub.add_mutually_exclusive_group(required=True)
         source.add_argument("--file")
         source.add_argument("--id", type=name)
@@ -72,13 +84,19 @@ def parser():
             sub.add_argument("--ttl", required=True)
             sub.add_argument("--holder")
             sub.add_argument("--key")
-        if action != "reissue":
-            continue
-        sub.add_argument("--out")
-        sub.add_argument("--no-store", action="store_true")
+            sub.add_argument("--out")
+            sub.add_argument("--no-store", action="store_true")
     issue.add_argument("--out")
     issue.add_argument("--no-store", action="store_true")
-    warrants.add_parser("list")
+    leaf(warrants, "list")
+
+
+def parser():
+    """The workspace commands on their own; ``tenuo`` registers the same commands."""
+    root = argparse.ArgumentParser(prog="tenuo", description="Authorize agents locally from readable files.")
+    root.add_argument("--home", default=None, help="Workspace (default: TENUO_HOME or ~/.tenuo)")
+    root.add_argument("--json", action="store_true", default=False, help="Print one JSON object")
+    add_commands(root.add_subparsers(dest="command", required=True), doctor=True)
     return root
 
 
@@ -103,7 +121,10 @@ def execute(opts, workspace):
             return {"valid": True, "file": opts.file}
         return {"template": template.expanded() if opts.expanded else template.document, "signed": False}
     if opts.command == "init":
-        workspace.initialize(dev=opts.dev)
+        try:
+            workspace.initialize(dev=opts.dev)
+        except FileExistsError:
+            raise DocumentError(f"{workspace.path} already exists; it was not changed") from None
         return {
             "home": str(workspace.path),
             "message": "Local files ready. Next: issue a warrant from a YAML template.",
@@ -239,10 +260,11 @@ def warrant_command(opts, workspace):
     return {"warrant": describe(chain), "files": save(workspace, chain, out=opts.out, store=not opts.no_store)}
 
 
-def main(argv=None):
-    opts = parser().parse_args(argv)
+def run(opts):
+    """Run one parsed workspace command, print its result and return the exit status."""
+    as_json = getattr(opts, "json", False)
     try:
-        result = execute(opts, Workspace(opts.home))
+        result = execute(opts, Workspace(getattr(opts, "home", None)))
         status = result.pop("exit_code", 1 if any(c["status"] == "error" for c in result.get("checks", [])) else 0)
     except Exception as exc:
         # Parse/key errors may include input bytes in third-party messages. Keep
@@ -251,7 +273,7 @@ def main(argv=None):
             str(exc) if isinstance(exc, (DocumentError, FileExistsError, FileNotFoundError)) else type(exc).__name__
         )
         result, status = {"error": message}, getattr(exc, "exit_code", 1)
-    if opts.json:
+    if as_json:
         print(json.dumps(result, allow_nan=False))
     else:
         if "warrant" in result and isinstance(result["warrant"], dict):
@@ -260,3 +282,7 @@ def main(argv=None):
                 result["warrant"]["additional_signed_extensions"] = list(opaque)
         print(yaml.safe_dump(result, sort_keys=False).rstrip(), file=sys.stderr if "error" in result else sys.stdout)
     return status
+
+
+def main(argv=None):
+    return run(parser().parse_args(argv))

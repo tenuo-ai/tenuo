@@ -1,20 +1,21 @@
 ---
-title: Local CLI
-description: Prepare local identities, trust, and signed revocation lists
+title: Local workspace
+description: Give an agent a task-sized warrant from files on your machine, with no account or service
 ---
 
-# Local CLI
+# Local workspace
 
-The Python package includes `tenuo-cli` alongside the existing `tenuo` command.
-No account or running service is required. Workspace file locking currently
-supports macOS and Linux.
+The `tenuo` command keeps keys, trusted issuers, revocations and warrants in a
+local workspace, so you can write what an agent may do in a YAML file, issue a
+warrant from it and enforce it in your tools. No account or running service is
+required. Workspace file locking currently supports macOS and Linux.
 
 ```bash
 pip install tenuo
-tenuo-cli init --dev
-tenuo-cli key list
-tenuo-cli trust list
-tenuo-cli doctor
+tenuo init --dev
+tenuo key list
+tenuo trust list
+tenuo doctor
 ```
 
 `init --dev` automatically prepares three separate identities: the issuer (the
@@ -76,15 +77,15 @@ capabilities:
 
 This is a guardrail for local development. If the agent can run code that
 Tenuo doesn't check, separate the keys by OS user, container or machine: run
-`tenuo-cli` as a different user, or leave the issuer's workspace out of the
+`tenuo` as a different user, or leave the issuer's workspace out of the
 agent's container mounts. `doctor` warns when the current user can read the
 issuer or approver key.
 
 ## Keys and trust
 
 ```bash
-tenuo-cli key new another-agent
-tenuo-cli trust add --file ./another-issuer.pub
+tenuo key new another-agent
+tenuo trust add --file ./another-issuer.pub
 ```
 
 Key readers accept base64, hex and PEM. Untagged public keys must have a `.pub`
@@ -98,8 +99,8 @@ fingerprints through a trusted channel before adding trust.
 ## Revocation
 
 ```bash
-tenuo-cli revocations show
-tenuo-cli revocations add --id tnu_wrt_REPLACE_WITH_REAL_ID
+tenuo revocations show
+tenuo revocations add --id tnu_wrt_REPLACE_WITH_REAL_ID
 ```
 
 Updates preserve revoked IDs and increment the signed list version. Writes are
@@ -108,16 +109,18 @@ legacy base64-encoded lists. A missing or invalid configured list is an error.
 Revocation takes effect when a verifier receives the updated list; the CLI does
 not distribute files to other machines.
 
-Results go to stdout and errors to stderr. Global `--json` prints one JSON object.
-`doctor` checks trust, signed revocation data and private-key permissions and
-explains development isolation limits. Errors return a nonzero exit status.
+Results go to stdout and errors to stderr. Every workspace command takes
+`--json` to print one JSON object and `--home PATH` to use another workspace.
+`tenuo doctor` checks the installation and, when a workspace exists, its trust,
+signed revocation data and private-key permissions, and explains development
+isolation limits. Errors return a nonzero exit status.
 
 ## YAML templates and one-off requests
 
 ```bash
-tenuo-cli template new --out orders.yaml
-tenuo-cli template validate --file orders.yaml
-tenuo-cli template show --file orders.yaml --expanded
+tenuo template new --out orders.yaml
+tenuo template validate --file orders.yaml
+tenuo template show --file orders.yaml --expanded
 ```
 
 The [example template](../tenuo-python/examples/local_cli/orders.yaml) describes
@@ -170,11 +173,11 @@ in the signed warrant; verifiers do not trust the YAML file at runtime.
 ## Issue, inspect and replace warrants
 
 ```bash
-tenuo-cli warrant issue --template orders.yaml --holder agent --out ~/.tenuo/agent.warrant
-tenuo-cli warrant issue --request one-task.yaml
-tenuo-cli warrant list
-tenuo-cli warrant show --file ~/.tenuo/agent.warrant
-tenuo-cli warrant verify --file ~/.tenuo/agent.warrant
+tenuo warrant issue --template orders.yaml --holder agent --out ~/.tenuo/agent.warrant
+tenuo warrant issue --request one-task.yaml
+tenuo warrant list
+tenuo warrant show --file ~/.tenuo/agent.warrant
+tenuo warrant verify --file ~/.tenuo/agent.warrant
 ```
 
 Issuance saves a native root-first warrant stack in `warrants/<id>.warrant`.
@@ -191,8 +194,8 @@ It exits 3 when verification fails. `list` inventories this workspace's files;
 it is not a global inventory of every issued warrant.
 
 ```bash
-tenuo-cli warrant reissue --id tnu_wrt_REAL_ID --ttl 1h
-tenuo-cli warrant issue --from ~/.tenuo/agent.warrant --key agent --request narrowed-task.yaml
+tenuo warrant reissue --id tnu_wrt_REAL_ID --ttl 1h
+tenuo warrant issue --from ~/.tenuo/agent.warrant --key agent --request narrowed-task.yaml
 ```
 
 Reissuance signs a new warrant with a new ID; it never extends or edits the old
@@ -294,10 +297,10 @@ Before rotating an issuer, generate and trust the replacement public key,
 then advance the existing signed revocation list using that key:
 
 ```bash
-tenuo-cli key new next-issuer
-tenuo-cli trust add --file ~/.tenuo/keys/next-issuer.pub --name next-issuer
-tenuo-cli revocations add --key next-issuer --id tnu_wrt_RETIRED_GRANT
-tenuo-cli warrant issue --template orders.yaml --holder agent --key next-issuer
+tenuo key new next-issuer
+tenuo trust add --file ~/.tenuo/keys/next-issuer.pub --name next-issuer
+tenuo revocations add --key next-issuer --id tnu_wrt_RETIRED_GRANT
+tenuo warrant issue --template orders.yaml --holder agent --key next-issuer
 ```
 
 Deliver the new warrant, public trust and list, update `issuer:` in the

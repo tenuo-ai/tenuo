@@ -1890,24 +1890,21 @@ tenuo --help
 
 ### `tenuo init`
 
-Initialize a new Tenuo project for local development. Generates a root key and config file.
+Create the local workspace in `~/.tenuo` (or `TENUO_HOME`, or `--home PATH`). With `--dev` it also creates issuer, agent and approver keys, trusts the issuer and writes an empty signed revocation list. It refuses an existing directory and never writes keys into your project.
 
 > **For local development.** Root keys (issuer keys) grant unlimited authority. In production, protect them with a secrets manager (Vault, K8s Secrets, cloud KMS).
 
 ```bash
-$ tenuo init
-Initializing Tenuo project (development mode)...
-Received root_key (ed25519) -> .env
-Created tenuo_config.py with sensible defaults
-
-Ready! Next steps:
-   tenuo mint --tool read_file --ttl 1h   # Create a test warrant
-   tenuo decode <warrant>                 # Inspect it
+$ tenuo init --dev
+$ tenuo template new --out orders.yaml
+$ tenuo warrant issue --template orders.yaml --holder agent
 ```
+
+See [Local workspace](local-cli.md) for `key`, `trust`, `revocations`, `template` and `warrant`.
 
 ### `tenuo mint`
 
-Create a test warrant. Uses `TENUO_ROOT_KEY` from environment (set by `tenuo init`).
+Create a test warrant. Uses `TENUO_ROOT_KEY` from the environment. To issue from a YAML template with workspace keys, use `tenuo warrant issue`.
 
 ```bash
 tenuo mint --tool <TOOL> [--tool <TOOL>...] [--ttl <TTL>]

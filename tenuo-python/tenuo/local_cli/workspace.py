@@ -87,7 +87,7 @@ class Workspace:
     def trusted_roots(self):
         paths = sorted((self.path / "trust").glob("*.pub"))
         if not paths:
-            raise DocumentError(f"{self.path}/trust: no trusted issuers; run tenuo-cli trust add --file ISSUER.pub")
+            raise DocumentError(f"{self.path}/trust: no trusted issuers; run tenuo trust add --file ISSUER.pub")
         return [load_public_key(path) for path in paths]
 
     def authorizer(self):

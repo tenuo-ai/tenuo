@@ -93,7 +93,7 @@ def local_mcp_verifier(*, path=None, key=None, **kwargs):
                     tool=tool_name,
                     clean_arguments={},
                     constraints={},
-                    denial_reason="Local verification data unavailable; run tenuo-cli doctor",
+                    denial_reason="Local verification data unavailable; run tenuo doctor",
                     jsonrpc_error_code=-32001,
                     error_type="configuration_error",
                 )
