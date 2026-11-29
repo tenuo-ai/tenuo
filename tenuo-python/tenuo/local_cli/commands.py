@@ -240,11 +240,24 @@ def warrant_command(opts, workspace):
                 errors.append({"file": str(path), "error": "Could not decode warrant"})
         return {"warrants": entries, "errors": errors}
     path = getattr(opts, "file", None) or workspace.path / "warrants" / (opts.id + ".warrant")
-    if opts.action == "review" and str(path).endswith((".yaml", ".yml")):
-        return {"review": review_template(WarrantTemplate.load(path))}
-    if opts.action == "show" and str(path).endswith((".yaml", ".yml")):
-        return {"request": WarrantTemplate.load(path).document, "signed": False}
-    chain = decode_chain(sys.stdin.read(4 * 1024 * 1024 + 1)) if str(path) == "-" else load_chain(path)
+    if str(path) == "-":
+        chain = decode_chain(sys.stdin.read(4 * 1024 * 1024 + 1))
+    else:
+        try:
+            chain = load_chain(path)
+        except (DocumentError, UnicodeDecodeError):
+            # show and review also take a YAML template, whatever the file is called.
+            if opts.action not in ("show", "review"):
+                raise
+            try:
+                template = WarrantTemplate.load(path)
+            except DocumentError:
+                if str(path).endswith((".yaml", ".yml")):
+                    raise
+                raise DocumentError(f"{path}: expected a warrant or a YAML template") from None
+            if opts.action == "review":
+                return {"review": review_template(template)}
+            return {"request": template.document, "signed": False}
     if opts.action == "show":
         return {"warrant": describe(chain)}
     if opts.action == "review":

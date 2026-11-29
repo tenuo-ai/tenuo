@@ -226,8 +226,9 @@ def test_a_conditional_gate_is_shown_with_its_exemption(tmp_path):
     template = WarrantTemplate({"version": 2, "ttl": "30m", "capabilities": capabilities,
                                 **approvals({"unless": {"amount_cents": "1..5000"}})})
     issued = review_chain([template.mint(SigningKey.generate(), SigningKey.generate().public_key)])
-    assert "amount_cents" in issued["approval_required"]["refund"]
-    assert by_place(issued)["refund", None]["problem"].startswith("Runs without approval for calls its gate exempts")
+    # An issued gate's predicates are not inspected, so it is described by what it looks at.
+    assert issued["approval_required"]["refund"] == "depends on amount_cents"
+    assert by_place(issued)["refund", None]["problem"].startswith("Approval depends on amount_cents")
 
 
 def test_an_unbounded_range_and_an_issuer_warrant_do_not_crash_the_review():
@@ -241,3 +242,74 @@ def test_an_unbounded_range_and_an_issuer_warrant_do_not_crash_the_review():
     assert result["allows"]["set"]["level"] == "any number"
     with pytest.raises(DocumentError, match="issuer warrant"):
         review_chain([SimpleNamespace(capabilities=None)])
+
+
+def test_flags_and_escaped_end_assertions_are_read_correctly():
+    def cmd(pattern):
+        return by_place(_review({"run_command": {"cmd": {"regex": pattern}}})).get(("run_command", "cmd"))
+
+    assert cmd("(?i)^git status$") is None, "a leading case flag does not weaken the anchors"
+    assert "not anchored" in cmd("(?m)^git status$")["problem"], "with the multiline flag they match at line breaks"
+    # Backslash-backslash-z is a literal backslash and a z, not an end assertion.
+    assert "not anchored" in cmd("^pytest\\\\z")["problem"]
+
+
+def test_a_wildcard_tool_is_reported_as_every_tool():
+    result = _review({"*": {"query": "any"}, "ping": {"host": "example.com"}})
+    assert result["summary"].startswith("every tool, with 1 tool set separately")
+    assert by_place(result)["*", None]["severity"] == "high"
+
+
+def test_unlisted_arguments_and_optional_ones_are_shown_for_an_issued_warrant():
+    from tenuo import Exact, Warrant
+
+    key = SigningKey.generate()
+    warrant = (
+        Warrant.mint_builder().holder(key.public_key).ttl(600)
+        .capability("run_command", cwd=Exact("/project"), _allow_unknown=True)
+        .capability("read", path=Exact("/project/a"))
+        .mint(key)
+    )
+    result = review_chain([warrant])
+    assert result["allows"]["run_command"]["(any other argument)"] == "any value"
+    found = by_place(result)
+    assert found["run_command", None]["severity"] == "high" and ("read", None) not in found
+
+
+def test_an_exclusive_endpoint_is_not_described_as_included():
+    from tenuo.local_cli.review import describe_constraint
+
+    class Range:  # a decoded range whose endpoints the constraint itself rejects
+        def __init__(self, low, high, excluded):
+            self.min, self.max, self._excluded = low, high, excluded
+
+        def contains(self, value):
+            return value not in self._excluded
+
+    assert describe_constraint(Range(1, None, {1})) == "more than 1, no upper limit"
+    assert describe_constraint(Range(1, 5, {5})) == "at least 1 and less than 5"
+    assert describe_constraint(Range(1, 5, set())) == "1 to 5"
+
+
+def test_review_reads_the_file_not_its_name(workspace, tmp_path, capsys):
+    home = str(workspace[0].path)
+    template = tmp_path / "policy.template"
+    template.write_text(yaml.safe_dump({"version": 2, "ttl": "30m", "capabilities": {"ping": {"host": "example.com"}}}))
+    issued = tmp_path / "issued.yaml"
+    assert main(["--home", home, "--json", "warrant", "issue", "--template", str(template), "--holder", "agent",
+                 "--out", str(issued)]) == 0
+    capsys.readouterr()
+    assert main(["--json", "warrant", "review", "--file", str(template)]) == 0
+    assert json.loads(capsys.readouterr().out)["review"]["subject"] == "template"
+    assert main(["--json", "warrant", "review", "--file", str(issued)]) == 0
+    assert json.loads(capsys.readouterr().out)["review"]["subject"] == "warrant"
+    junk = tmp_path / "notes.txt"
+    junk.write_text("not a warrant")
+    assert main(["--json", "warrant", "review", "--file", str(junk)]) == 1
+
+
+def test_the_suggested_command_quotes_its_path():
+    from tenuo.local_cli.review import brief
+
+    result = _review({"run_command": {"cmd": "any"}})
+    assert brief(result, "my agent.yaml")["details"] == "tenuo warrant review --file 'my agent.yaml'"

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from pathlib import Path
 
 from .files import DocumentError
@@ -95,15 +96,23 @@ def _top_level_alternation(pattern):
 def _anchored(pattern):
     """Whether the whole value must match: anchored at both ends, for every alternative.
 
-    ``^a|b$`` anchors each alternative on one side only, and a trailing ``\\$``
-    is a literal dollar sign, so neither counts.
+    ``^a|b$`` anchors each alternative on one side only, and an end assertion
+    preceded by an odd number of backslashes is literal text, so neither
+    counts. Leading flags such as ``(?i)`` are skipped; with the multiline flag
+    the anchors match at line breaks, so that does not count either.
     """
+    flags = re.match(r"\(\?([A-Za-z]+)\)", pattern)
+    if flags:
+        if "m" in flags.group(1):
+            return False
+        pattern = pattern[flags.end() :]
     if not pattern.startswith(("^", r"\A")) or _top_level_alternation(pattern):
         return False
-    if pattern.endswith((r"\Z", r"\z")):
-        return True
-    body = pattern[:-1]
-    return pattern.endswith("$") and (len(body) - len(body.rstrip("\\"))) % 2 == 0
+    size = 2 if pattern.endswith((r"\Z", r"\z")) else 1 if pattern.endswith("$") else 0
+    if not size:
+        return False
+    body = pattern[:-size]
+    return (len(body) - len(body.rstrip("\\"))) % 2 == 0
 
 
 def describe_constraint(c):
@@ -120,11 +129,13 @@ def describe_constraint(c):
         low, high = c.min, c.max
         if low is None and high is None:
             return "any number"
-        if low is not None and high is not None:
-            return f"{_number(low)} to {_number(high)}"
-        return (
-            f"at least {_number(low)}, no upper limit" if high is None else f"at most {_number(high)}, no lower limit"
-        )
+        # An endpoint the constraint itself rejects is exclusive.
+        lower = None if low is None else f"{'at least' if c.contains(low) else 'more than'} {_number(low)}"
+        upper = None if high is None else f"{'at most' if c.contains(high) else 'less than'} {_number(high)}"
+        if lower and upper:
+            inclusive = c.contains(low) and c.contains(high)
+            return f"{_number(low)} to {_number(high)}" if inclusive else f"{lower} and {upper}"
+        return f"{lower}, no upper limit" if lower else f"{upper}, no lower limit"
     if name == "Pattern":
         return f"glob {json.dumps(c.pattern)} (compares text; does not resolve ..)"
     if name == "Regex":
@@ -248,17 +259,45 @@ def _argument_findings(tool, argument, c):
     return []
 
 
-def review(capabilities, *, ttl_seconds, gated=None, delegable=False, subject=None, issued=False):
+def review(
+    capabilities, *, ttl_seconds, gated=None, delegable=False, subject=None, issued=False, open_tools=(), optional=None
+):
     """Plain-language authority, findings and attack inputs that get through.
 
-    ``gated`` maps a tool to ``"always"`` or to a description of the calls its
-    gate exempts.
+    ``gated`` maps a tool to ``"always"``, to ``("exempt", text)`` when the
+    calls its gate exempts are known, or to ``("depends", text)`` when only the
+    arguments the gate looks at are. ``open_tools`` accept arguments that are
+    not listed; ``optional`` maps a tool to the arguments a call may leave out.
     """
-    findings, explained, gated = [], {}, dict(gated or {})
+    findings, explained, gated, optional = [], {}, dict(gated or {}), dict(optional or {})
     for tool, arguments in capabilities.items():
-        explained[tool] = {arg: describe_constraint(c) for arg, c in arguments.items()}
+        may_omit = set(optional.get(tool) or ())
+        explained[tool] = {
+            arg: ("optional: " if arg in may_omit else "") + describe_constraint(c) for arg, c in arguments.items()
+        }
         for arg, c in arguments.items():
             findings += _argument_findings(tool, arg, c)
+        if tool == "*":
+            findings.append(
+                _finding(
+                    "high",
+                    tool,
+                    None,
+                    "Applies to every tool that has no entry of its own, so any tool can be called.",
+                    "Name the tools the task needs",
+                )
+            )
+        if tool in open_tools and arguments:
+            explained[tool]["(any other argument)"] = "any value"
+            findings.append(
+                _finding(
+                    "high" if kind(tool) in _HIGH_RISK else "medium",
+                    tool,
+                    None,
+                    "Arguments that are not listed are accepted with any value.",
+                    "Issue it without unknown arguments allowed, and list the ones the task needs",
+                )
+            )
         if not arguments:
             # A tool with no constrained argument accepts any arguments at all.
             explained[tool] = "any arguments (none are constrained)"
@@ -275,9 +314,12 @@ def review(capabilities, *, ttl_seconds, gated=None, delegable=False, subject=No
         if gate != "always" and (_words(tool) & _GATE_WORTHY or any(kind(a) == "money" for a in arguments)):
             if gate is None:
                 problem, fix = "Runs without approval.", "Add approvals.required with an unless: range for routine calls"
-            else:
-                problem = f"Runs without approval {gate}."
+            elif gate[0] == "exempt":
+                problem = f"Runs without approval when {gate[1]}."
                 fix = "Check that the exemption covers only routine calls"
+            else:
+                problem = f"Approval depends on {gate[1]}; a call its gate does not cover runs without approval."
+                fix = "Check the gate in the template this warrant was issued from"
             findings.append(_finding("low", tool, None, problem, fix))
     lifetime = f"{'expires in' if issued else 'valid for'} {_duration(ttl_seconds)}"
     if ttl_seconds > 3600:
@@ -295,15 +337,27 @@ def review(capabilities, *, ttl_seconds, gated=None, delegable=False, subject=No
     summary = ", ".join(f"{n} {s}" for s, n in counts.items() if n) or "no findings"
     return {
         **(subject or {}),
-        "summary": f"{len(capabilities)} tool{'s' * (len(capabilities) != 1)}, {lifetime}: {summary}",
+        "summary": f"{_scope(capabilities)}, {lifetime}: {summary}",
         "allows": explained,
         "approval_required": {
-            tool: "always" if gated[tool] == "always" else f"except {gated[tool]}"
+            tool: "always"
+            if gated[tool] == "always"
+            else f"except when {gated[tool][1]}"
+            if gated[tool][0] == "exempt"
+            else f"depends on {gated[tool][1]}"
             for tool in sorted(set(gated) & set(capabilities))
         },
         "delegation": "can delegate narrower copies" if delegable else "cannot delegate",
         "findings": findings,
     }
+
+
+def _scope(capabilities):
+    named = len(capabilities) - ("*" in capabilities)
+    count = f"{named} tool{'s' * (named != 1)}"
+    if "*" not in capabilities:
+        return count
+    return "every tool" + (f", with {count} set separately" if named else "")
 
 
 def _duration(seconds):
@@ -320,7 +374,7 @@ def review_template(template):
             gated[tool] = "always"
         else:
             exempt = "; ".join(f"{arg} is {describe_constraint(rule['exempt'])}" for arg, rule in gate.items())
-            gated[tool] = f"when {exempt}"
+            gated[tool] = ("exempt", exempt)
     return review(
         template._capabilities,
         ttl_seconds=template.ttl_seconds,
@@ -344,10 +398,13 @@ def review_chain(chain):
         if gate.kind == "whole_tool":
             gated[tool] = "always"
         else:
-            gated[tool] = "for calls its gate exempts (it depends on " + ", ".join(gate.arguments or ["arguments"]) + ")"
+            # The gate's predicates are not inspected here, so say only what it looks at.
+            gated[tool] = ("depends", ", ".join(gate.arguments or ["its arguments"]))
     delegable = not leaf.terminal and leaf.depth < leaf.max_depth
     return review(
         leaf.capabilities,
+        open_tools={tool for tool in leaf.capabilities if leaf.allows_unknown_arguments(tool)},
+        optional={tool: leaf.optional_fields(tool) for tool in leaf.capabilities},
         ttl_seconds=max(int(leaf.ttl_seconds()), 0),
         gated=gated,
         delegable=delegable,
@@ -364,7 +421,7 @@ def brief(result, source):
         lines.append(f"{f['severity']}: {_where(f)}{f['problem']}{example}")
     shown = {"summary": result["summary"], "findings": lines}
     if lines:
-        shown["details"] = f"tenuo warrant review --file {source}"
+        shown["details"] = f"tenuo warrant review --file {shlex.quote(str(source))}"
     return shown
 
 
