@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Python token budgets:** a lease service without the acquire route can
+  answer 403 as well as 404. The refusal for a 403 now also says to upgrade
+  the lease service, as the one for a 404 does.
+
 ## [0.3.9] - 2026-11-27
 
 ### Upgrade notes
@@ -14,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Remote token-budget leases:** the HTTP lease adapter requires an issuer
   that supports `POST /v1/triggers/{id}/acquire`. Upgrade the lease service
   before upgrading its SDK clients from 0.3.8. An incompatible service
-  returns 404, and model calls fail closed with `lease_unavailable`.
+  returns 404 or 403, and model calls fail closed with `lease_unavailable`.
   Local token budgets and custom `LeaseSource` implementations are unaffected.
 - TypeScript packages remain prereleases (`0.3.9-beta.0`) on the `beta` npm
   channel. Rust users of `tenuo::aat` must apply the source migration below.
@@ -102,7 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request receives, so a dropped connection no longer leaves a lease charged
   and unused. Leases are now taken through
   `POST /v1/triggers/{id}/acquire`: upgrade the lease service before the SDK. A
-  server without that route answers 404, grants nothing, and calls are
+  server without that route answers 404 or 403, grants nothing, and calls are
   refused with `lease_unavailable`. See
   [token budgets](docs/token-budgets.md#how-a-period-budget-is-handed-out).
 
