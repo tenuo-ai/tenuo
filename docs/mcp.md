@@ -363,6 +363,8 @@ tenuo mcp gateway http://internal-server:8000/mcp \
   and appended to the file. Check it with `tenuo receipt chain receipts.jsonl`.
 - Put the upstream where only the gateway can reach it (a private network or
   loopback). Otherwise callers can skip the gateway.
+- The gateway keeps the caller's warrant and proof to itself: it removes them
+  from the request it forwards, and passes other request metadata through.
 
 With a [local workspace](local-cli.md), pass `--home` instead of `--root`. The
 gateway reads trusted issuers and the signed revocation list from the workspace

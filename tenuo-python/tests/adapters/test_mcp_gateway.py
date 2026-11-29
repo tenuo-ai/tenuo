@@ -15,7 +15,7 @@ import pytest
 
 pytest.importorskip("fastmcp")
 
-from fastmcp import Client, FastMCP  # noqa: E402
+from fastmcp import Client, Context, FastMCP  # noqa: E402
 from tenuo_core import sign_meta  # noqa: E402
 
 from tenuo import SigningKey, Warrant  # noqa: E402
@@ -196,3 +196,45 @@ def test_cli_gateway_needs_a_root_or_a_workspace(capsys) -> None:
     with pytest.raises(SystemExit) as done:
         main(["mcp", "gateway", "http://127.0.0.1:1/mcp", "--home", "--root", "00"])
     assert done.value.code == 1 and "drop --root" in capsys.readouterr().out
+
+
+def _upstream_recording_meta() -> tuple[FastMCP, list]:
+    server = FastMCP("upstream")
+    seen: list = []
+
+    @server.tool
+    def echo(text: str, ctx: Context) -> str:
+        meta = ctx.request_context.meta
+        seen.append(dict(meta) if isinstance(meta, dict) else {**meta.model_dump(), **(meta.model_extra or {})})
+        return f"echo: {text}"
+
+    return server, seen
+
+
+@pytest.mark.asyncio
+async def test_the_upstream_never_receives_the_callers_warrant_or_proof(tmp_path) -> None:
+    root, agent = SigningKey.generate(), SigningKey.generate()
+    warrant = Warrant.mint_builder().holder(agent.public_key).capability("echo").ttl(600).mint(root)
+    for receipts in (None, tmp_path / "receipts.jsonl"):
+        upstream, seen = _upstream_recording_meta()
+        identity = HolderIdentity.load_or_create(tmp_path / "gateway.key") if receipts else None
+        gateway = create_gateway(upstream, trusted_roots=[root.public_key], identity=identity, receipts=receipts)
+        args = {"text": "hi"}
+        meta = {**_meta([warrant], agent, "echo", args), "trace": "t-1"}
+        async with Client(gateway) as client:
+            assert not (await _call(client, "echo", args, meta)).is_error
+        assert len(seen) == 1 and "tenuo" not in seen[0], "the warrant chain and proof stay at the gateway"
+        assert seen[0].get("trace") == "t-1", "unrelated metadata is still forwarded"
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="the local workspace needs POSIX file locking")
+@pytest.mark.asyncio
+async def test_the_upstream_never_receives_them_in_workspace_mode_either(tmp_path) -> None:
+    workspace, warrant, agent = _workspace(tmp_path)
+    upstream, seen = _upstream_recording_meta()
+    gateway = create_gateway(upstream, home=workspace.path)
+    args = {"text": "hi"}
+    meta = {**_meta([warrant], agent, "echo", args), "trace": "t-1"}
+    async with Client(gateway) as client:
+        assert not (await _call(client, "echo", args, meta)).is_error
+    assert len(seen) == 1 and "tenuo" not in seen[0] and seen[0].get("trace") == "t-1"

@@ -65,8 +65,47 @@ __all__ = ["create_gateway"]
 logger = logging.getLogger(__name__)
 
 
-class _ReceiptFileMiddleware(TenuoMiddleware):
-    """``TenuoMiddleware`` that moves each call's signed receipts to a file.
+def _request_meta(context: Any) -> Any:
+    request_context = getattr(getattr(context, "fastmcp_context", None), "request_context", None)
+    return getattr(request_context, "meta", None)
+
+
+def _has_tenuo(meta: Any) -> bool:
+    if isinstance(meta, dict):
+        return "tenuo" in meta
+    return "tenuo" in (getattr(meta, "model_extra", None) or {}) or hasattr(meta, "tenuo")
+
+
+class _GatewayMiddleware(TenuoMiddleware):
+    """``TenuoMiddleware`` that keeps the caller's authorization out of the upstream call.
+
+    The proxy forwards the inbound request's ``_meta`` to the upstream. After a
+    call is authorized, ``tenuo`` (the warrant chain and the holder's proof) is
+    removed from it; every other key is forwarded as before. If it cannot be
+    removed, the call is refused: the upstream must not receive it.
+    """
+
+    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        inbound = context
+
+        async def forward(context: Any) -> Any:
+            for candidate in (inbound, context):
+                meta = _request_meta(candidate)
+                if isinstance(meta, dict):
+                    meta.pop("tenuo", None)
+                else:
+                    extra = getattr(meta, "model_extra", None)
+                    if isinstance(extra, dict):
+                        extra.pop("tenuo", None)
+                if _has_tenuo(_request_meta(candidate)):
+                    raise RuntimeError("tenuo gateway: could not remove authorization metadata before forwarding")
+            return await call_next(context)
+
+        return await super().on_call_tool(inbound, forward)
+
+
+class _ReceiptFileMiddleware(_GatewayMiddleware):
+    """Gateway middleware that also moves each call's signed receipts to a file.
 
     The Runtime signs receipts into an in-memory outbox; this hands them to the
     sink after every call and acknowledges only what the sink accepted, so a
@@ -126,7 +165,7 @@ def create_gateway(
             raise ValueError("with home, trust and receipts come from the workspace; pass key= to sign receipts")
         local = MCPVerifier.local(path=None if home is True else home, key=key, config=config, control_plane=False)
         gateway = create_proxy(upstream, name=name)
-        gateway.add_middleware(TenuoMiddleware(local))
+        gateway.add_middleware(_GatewayMiddleware(local))
         return gateway
     if key is not None:
         raise ValueError("key names a workspace key and needs home; use identity= otherwise")
@@ -148,7 +187,7 @@ def create_gateway(
     if runtime is not None and receipts is not None:
         middleware: TenuoMiddleware = _ReceiptFileMiddleware(verifier, runtime, FileReceiptSink(receipts))
     else:
-        middleware = TenuoMiddleware(verifier)
+        middleware = _GatewayMiddleware(verifier)
 
     gateway = create_proxy(upstream, name=name)
     gateway.add_middleware(middleware)
