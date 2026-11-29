@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer 403 as well as 404. The refusal for a 403 now also says to upgrade
   the lease service, as the one for a 404 does.
 
+### Security
+
+- Updated `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620). The advisory
+  concerns the AVX-512 backend, which Tenuo's builds do not enable.
+
 ## [0.3.9] - 2026-11-27
 
 ### Upgrade notes
