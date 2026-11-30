@@ -173,6 +173,44 @@ def test_scoped_literal_conversion_preserves_allow_unknown_metadata(parent_open,
                 assert (violation is None) is child_open
 
 
+def _parent_with_an_optional_argument():
+    issuer, holder = SigningKey.generate(), SigningKey.generate()
+    warrant = (
+        Warrant.mint_builder()
+        .capability("t", x=OneOf([1, 2]), y=Range(0, 10), _optional=["y"])
+        .holder(holder.public_key)
+        .ttl(300)
+        .mint(issuer)
+    )
+    return warrant, holder
+
+
+def test_a_scoped_grant_keeps_the_parents_optional_arguments_unless_told_otherwise():
+    warrant, holder = _parent_with_an_optional_argument()
+    with warrant_scope(warrant), key_scope(holder):
+        with grant(Capability("t", x=1), ttl=60) as delegated:
+            assert delegated.optional_fields("t") == ["y"]
+            assert delegated.check_constraints("t", {"x": 1}) is None
+            assert delegated.check_constraints("t", {"x": 1, "y": 11}) is not None
+
+
+def test_a_scoped_grant_can_make_an_optional_argument_required():
+    warrant, holder = _parent_with_an_optional_argument()
+    with warrant_scope(warrant), key_scope(holder):
+        with grant(Capability("t", x=1, _optional=[]), ttl=60) as delegated:
+            assert delegated.optional_fields("t") == []
+            assert delegated.check_constraints("t", {"x": 1}) is not None, "y must now be supplied"
+            assert delegated.check_constraints("t", {"x": 1, "y": 5}) is None
+
+
+def test_a_scoped_grant_cannot_make_a_required_argument_optional():
+    warrant, holder = _parent_with_an_optional_argument()
+    with warrant_scope(warrant), key_scope(holder):
+        with pytest.raises(MonotonicityError):
+            with grant(Capability("t", x=1, _optional=["x", "y"]), ttl=60):
+                pytest.fail("x is required by the parent and cannot become optional")
+
+
 def test_scoped_grant_reports_unconvertible_values_with_their_own_error():
     from tenuo.exceptions import ValidationError
 

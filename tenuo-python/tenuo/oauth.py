@@ -896,6 +896,10 @@ def _validated(grant: Any) -> TaskGrant:
         # would allow any call to the tool.
         if not any(name not in ("_allow_unknown", "_optional") for name in copied):
             raise OAuthError("Tools must have explicit argument constraints")
+        # The names a call may leave out are a list the policy may also keep and
+        # change; freeze them with the rest. Any other type is left for the core to refuse.
+        if isinstance(copied.get("_optional"), (list, tuple, set, frozenset)):
+            copied["_optional"] = tuple(copied["_optional"])
         capabilities[tool] = MappingProxyType(copied)
     if not capabilities:
         raise OAuthError("Grant is empty")
