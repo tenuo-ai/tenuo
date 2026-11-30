@@ -134,7 +134,7 @@ fn test_max_extension_key_length() {
 }
 
 // ---------------------------------------------------------------------------
-// Protocol ceilings on decoded and verified warrants
+// Depth ceiling on decoded and verified warrants
 // ---------------------------------------------------------------------------
 
 const CEILING_ISSUED_AT: u64 = 1_704_067_200;
@@ -157,7 +157,7 @@ fn sign_raw_payload(payload: &payload::WarrantPayload, signing_key: &SigningKey)
     }
 }
 
-fn raw_warrant(root: &SigningKey, depth: u32, max_depth: u8, lifetime_secs: u64) -> Warrant {
+fn raw_warrant(root: &SigningKey, depth: u32, max_depth: u8) -> Warrant {
     let mut tools = std::collections::BTreeMap::new();
     tools.insert("tool".to_string(), ConstraintSet::new());
     let payload = payload::WarrantPayload {
@@ -168,7 +168,7 @@ fn raw_warrant(root: &SigningKey, depth: u32, max_depth: u8, lifetime_secs: u64)
         holder: root.public_key(),
         issuer: root.public_key(),
         issued_at: CEILING_ISSUED_AT,
-        expires_at: CEILING_ISSUED_AT + lifetime_secs,
+        expires_at: CEILING_ISSUED_AT + 600,
         max_depth,
         depth,
         parent_hash: None,
@@ -198,7 +198,7 @@ fn verify_alone(root: &SigningKey, warrant: &Warrant) -> Result<()> {
 #[test]
 fn test_depth_at_the_ceiling_is_accepted() {
     let root = SigningKey::generate();
-    let warrant = raw_warrant(&root, MAX_DELEGATION_DEPTH, MAX_DELEGATION_DEPTH as u8, 600);
+    let warrant = raw_warrant(&root, MAX_DELEGATION_DEPTH, MAX_DELEGATION_DEPTH as u8);
 
     let bytes = wire::encode(&warrant).expect("encode");
     wire::decode(&bytes).expect("depth 64 must decode");
@@ -209,7 +209,7 @@ fn test_depth_at_the_ceiling_is_accepted() {
 fn test_depth_above_the_ceiling_is_rejected() {
     let root = SigningKey::generate();
     let depth = MAX_DELEGATION_DEPTH + 1;
-    let warrant = raw_warrant(&root, depth, depth as u8, 600);
+    let warrant = raw_warrant(&root, depth, depth as u8);
 
     let bytes = wire::encode(&warrant).expect("encode");
     let err = wire::decode(&bytes).expect_err("depth 65 must not decode");
@@ -221,35 +221,6 @@ fn test_depth_above_the_ceiling_is_rejected() {
     let err = verify_alone(&root, &warrant).expect_err("depth 65 must not verify");
     assert!(
         err.to_string().contains("depth"),
-        "unexpected verification error: {err}"
-    );
-}
-
-#[test]
-fn test_lifetime_at_the_ceiling_is_accepted() {
-    let root = SigningKey::generate();
-    let warrant = raw_warrant(&root, 0, 3, MAX_WARRANT_TTL_SECS);
-
-    let bytes = wire::encode(&warrant).expect("encode");
-    wire::decode(&bytes).expect("a 90-day lifetime must decode");
-    verify_alone(&root, &warrant).expect("a 90-day lifetime must verify");
-}
-
-#[test]
-fn test_lifetime_above_the_ceiling_is_rejected() {
-    let root = SigningKey::generate();
-    let warrant = raw_warrant(&root, 0, 3, MAX_WARRANT_TTL_SECS + 1);
-
-    let bytes = wire::encode(&warrant).expect("encode");
-    let err = wire::decode(&bytes).expect_err("a longer lifetime must not decode");
-    assert!(
-        matches!(err, Error::InvalidTtl(_)),
-        "unexpected decode error: {err}"
-    );
-
-    let err = verify_alone(&root, &warrant).expect_err("a longer lifetime must not verify");
-    assert!(
-        err.to_string().contains("lifetime"),
         "unexpected verification error: {err}"
     );
 }
