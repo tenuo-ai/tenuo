@@ -8,7 +8,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from .files import DocumentError, publish
+from .files import DocumentError, expand, publish
 from .workspace import Workspace
 
 
@@ -19,6 +19,9 @@ class Snapshot:
     authorizer: object
     chain: list
     key: object
+    # Why the selected warrant is not valid right now (revoked, expired, issuer
+    # no longer trusted), when the caller asked for that instead of an exception.
+    refusal: object = None
 
 
 class LocalAuthority:
@@ -29,10 +32,9 @@ class LocalAuthority:
     """
 
     def __init__(self, *, path=None, warrant=None, key="agent", defer_receipts=False):
-        from pathlib import Path
 
         self.workspace = Workspace(path)
-        self.warrant = Path(warrant).expanduser() if warrant is not None else None
+        self.warrant = expand(warrant) if warrant is not None else None
         self.key_name = key
         # When set, a call leaves its receipts pending and the caller writes
         # them with flush(), for instance from a worker thread.
@@ -56,8 +58,9 @@ class LocalAuthority:
             file=sys.stderr,
         )
 
-    def snapshot(self):
+    def snapshot(self, *, raise_refusal=True):
         from tenuo import Authorizer
+        from tenuo.exceptions import TenuoError
         from .warrants import load_chain
 
         self.workspace.config
@@ -75,21 +78,30 @@ class LocalAuthority:
                 floor.set_revocation_list(candidate)
             self._last_srl = candidate
         chain = load_chain(self.warrant) if self.warrant is not None else []
+        refusal = None
         if chain:
-            authorizer.verify_chain(chain)
+            try:
+                authorizer.verify_chain(chain)
+            except TenuoError as exc:
+                if raise_refusal:
+                    raise
+                refusal = exc
         key = self.workspace.signing_key(self.key_name) if self.key_name is not None else None
         if chain and (key is None or bytes(key.public_key.to_bytes()) != bytes(chain[-1].holder_key.to_bytes())):
             raise DocumentError("selected warrant does not match the configured agent key")
-        return Snapshot(roots, candidate, authorizer, chain, key)
+        return Snapshot(roots, candidate, authorizer, chain, key, refusal)
 
     @contextmanager
-    def scope(self):
+    def scope(self, tool=None, arguments=None):
         """Bind freshly loaded authority for one call.
 
         The warrant, holder key, parent chain and runtime are set in the SDK's
         context, so an adapter's own enforcement path checks the call. The
         scope always enforces: an ambient observe mode or passthrough setting
         does not apply to a workspace-backed adapter.
+
+        With ``tool`` and ``arguments``, a call refused here because the warrant
+        is no longer valid leaves a receipt, as a call refused by the SDK does.
         """
         from dataclasses import replace
 
@@ -97,10 +109,42 @@ class LocalAuthority:
 
         token = _config_context.set(replace(get_config(), mode=EnforcementMode.ENFORCE, allow_passthrough=False))
         try:
-            with self._bound() as snapshot:
+            with self._bound(tool, arguments) as snapshot:
                 yield snapshot
         finally:
             _config_context.reset(token)
+
+    def record_refusal(self, snapshot, tool, arguments, error_type):
+        """Sign a receipt for a call this adapter stopped before the SDK recorded one.
+
+        Best effort, like every receipt: it never raises, so it cannot replace
+        the refusal the caller is about to see. The receipt is written when the
+        call's scope ends, or by the caller when the refusal came before it.
+        """
+        from types import SimpleNamespace
+
+        if snapshot.key is None or not snapshot.chain:
+            return None
+        try:
+            runtime = self._runtime_with(snapshot)
+            runtime.collect_result(
+                SimpleNamespace(
+                    tool=tool,
+                    allowed=False,
+                    observed=False,
+                    error_type=error_type,
+                    presented_chain=list(snapshot.chain),
+                    arguments=dict(arguments or {}),
+                    authorizer=snapshot.authorizer,
+                    request_id=None,
+                    chain_result=None,
+                    verified_pop=None,
+                )
+            )
+            return runtime
+        except Exception:
+            logging.getLogger(__name__).warning("Could not record a refusal receipt for %r", tool, exc_info=True)
+            return None
 
     def _runtime_with(self, snapshot):
         """This authority's Runtime, with the snapshot's revocations unless it already has newer ones."""
@@ -194,8 +238,15 @@ class LocalAuthority:
             self._persist(runtime)
 
     @contextmanager
-    def _bound(self):
-        snapshot = self.snapshot()
+    def _bound(self, tool=None, arguments=None):
+        snapshot = self.snapshot(raise_refusal=False)
+        if snapshot.refusal is not None:
+            # Revoked, expired or no longer trusted since the last call: refuse, and say so in the receipts.
+            if tool is not None:
+                runtime = self.record_refusal(snapshot, tool, arguments, getattr(snapshot.refusal, "error_code", None))
+                if runtime is not None and not self.defer_receipts:
+                    self._persist(runtime)
+            raise snapshot.refusal
         if snapshot.key is None:
             yield snapshot
             return

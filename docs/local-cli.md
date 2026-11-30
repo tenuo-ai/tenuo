@@ -196,6 +196,25 @@ tenuo discover --input audit.log --output task.yaml
 tenuo template validate --file task.yaml
 ```
 
+To record calls before the agent has a warrant for them, run it once in observe
+mode with a placeholder warrant. Every call goes through and is logged as it
+would have been decided. The workspace adapters (`TenuoTool.local` and the
+others) always enforce, so use the plain adapter for this run:
+
+```python
+from tenuo import SigningKey, Warrant, configure
+from tenuo.langchain import TenuoTool
+
+key = SigningKey.generate()
+configure(mode="observe", issuer_key=key, trusted_roots=[key.public_key], dev_mode=True)
+recording = Warrant.mint_builder().capability("recording").holder(key.public_key).ttl(3600).mint(key)
+tools = [TenuoTool(tool, bound_warrant=recording.bind(key)) for tool in my_tools]
+```
+
+```bash
+python agent.py > audit.log
+```
+
 The draft allows what was recorded: one value exactly, a few strings as a list,
 absolute paths under one directory as a `subpath`, several numbers as a range. Anything it could not
 pin is left as `any`, so read it and tighten it before issuing. An argument
@@ -329,9 +348,12 @@ writes into the workspace's own `warrants/` store. Updating files
 is an operator action: an agent must not be able to edit them.
 
 Decisions generate native signed receipts in
-the configured `receipts.jsonl` using the existing SDK receipt machinery. The
+the configured `receipts.jsonl` using the existing SDK receipt machinery. A call
+that ran, a call the warrant refused, a call held with no one to approve it and
+a call refused because the warrant was revoked or expired each leave one. The
 receipts one tool writes in a process link into one chain, which
-`tenuo receipt chain` checks. `--authorizer` takes the key that signs them as a
+`tenuo receipt chain` checks. Each tool, and each restart, starts a new chain,
+and the check says how many it found. `--authorizer` takes the key that signs them as a
 file, for example `--authorizer ~/.tenuo/keys/agent.pub`.
 
 Local adapters always enforce, whatever mode the SDK is configured with, and never read the

@@ -386,3 +386,83 @@ def test_a_slow_receipt_write_does_not_hold_up_loading_the_workspace(local, monk
         release.set()
         writer.join(10)
     assert len((workspace.path / "receipts.jsonl").read_text().splitlines()) == 1
+
+
+def _decisions(workspace):
+    import tenuo_core
+
+    lines = (workspace.path / "receipts.jsonl").read_text().splitlines()
+    payloads = [tenuo_core.verify_receipt(json.loads(line)["receipt"]) for line in lines]
+    return [(p.outcome, p.decision_code) for p in payloads]
+
+
+def test_a_call_refused_because_the_warrant_was_revoked_leaves_a_receipt(local):
+    from tenuo.cli import verify_receipt_chain
+    from tenuo.exceptions import RevokedError
+    from tenuo.local_cli.warrants import load_chain
+
+    workspace, path, _ = local
+    ran = []
+
+    @tool
+    def refund(order_id: str, amount_cents: int) -> str:
+        """Refund an order."""
+        ran.append(amount_cents)
+        return "refunded"
+
+    protected = TenuoTool.local(refund, path=workspace.path, warrant=path)
+    args = {"order_id": "A-1001", "amount_cents": 500}
+    assert protected.invoke(args) == "refunded"
+    update_revocations(workspace.path / "revocations.srl", workspace.signing_key("issuer"), [load_chain(path)[-1].id])
+    for _ in range(2):
+        with pytest.raises(RevokedError):
+            protected.invoke(args)
+    assert ran == [500]
+    assert _decisions(workspace) == [("allow", None), ("deny", "warrant-revoked"), ("deny", "warrant-revoked")]
+    # The refusals link into the same chain as the call that ran.
+    assert verify_receipt_chain(str(workspace.path / "receipts.jsonl")) is True
+
+
+def test_a_call_held_for_approval_with_no_one_to_approve_leaves_a_receipt(local, tmp_path):
+    from tenuo.approval import ApprovalRequired
+
+    workspace, path, data = local
+    data["approvals"] = {
+        "keys": [str(workspace.path / "keys" / "approver.pub")],
+        "required": {"refund": {"unless": {"amount_cents": "1..5000"}}},
+    }
+    warrant = WarrantTemplate(data).mint(workspace.signing_key("issuer"), workspace.public_key("agent"))
+    path.write_text(encode_chain([warrant]))
+    ran = []
+
+    @tool
+    def refund(order_id: str, amount_cents: int) -> str:
+        """Refund an order."""
+        ran.append(amount_cents)
+        return "refunded"
+
+    protected = TenuoTool.local(refund, path=workspace.path, warrant=path)
+    assert protected.invoke({"order_id": "A-1001", "amount_cents": 500}) == "refunded"
+    with pytest.raises(ApprovalRequired):
+        protected.invoke({"order_id": "A-1001", "amount_cents": 9000})
+    assert ran == [500]
+    assert _decisions(workspace) == [("allow", None), ("deny", "approval-required")]
+
+
+def test_the_audit_line_names_the_warrant_by_its_id(local, capsys):
+    from tenuo.local_cli.warrants import load_chain
+
+    workspace, path, _ = local
+
+    @tool
+    def refund(order_id: str, amount_cents: int) -> str:
+        """Refund an order."""
+        return "refunded"
+
+    protected = TenuoTool.local(refund, path=workspace.path, warrant=path)
+    capsys.readouterr()
+    protected.invoke({"order_id": "A-1001", "amount_cents": 500})
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    assert [event["warrant_id"] for event in events if event.get("event_type") == "authorization_success"] == [
+        str(load_chain(path)[-1].id)
+    ]

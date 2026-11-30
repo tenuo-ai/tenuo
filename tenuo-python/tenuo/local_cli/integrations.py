@@ -4,6 +4,7 @@
 def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
     from contextvars import ContextVar
 
+    from tenuo.approval import ApprovalRequired
     from tenuo.langchain import TenuoTool
     from .files import DocumentError
     from .runtime import LocalAuthority
@@ -20,18 +21,25 @@ def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
             return list(current.get().roots)
 
         def _check_authorization(self, arguments):
-            with authority.scope() as snapshot:
+            with authority.scope(self.name, arguments) as snapshot:
                 token = current.set(snapshot)
                 try:
                     super()._check_authorization(arguments)
+                except ApprovalRequired:
+                    # Held with no one to approve it: the call does not run, so record that.
+                    authority.record_refusal(snapshot, self.name, arguments, "approval_required")
+                    raise
                 finally:
                     current.reset(token)
 
         async def _acheck_authorization(self, arguments):
-            with authority.scope() as snapshot:
+            with authority.scope(self.name, arguments) as snapshot:
                 token = current.set(snapshot)
                 try:
                     await super()._acheck_authorization(arguments)
+                except ApprovalRequired:
+                    authority.record_refusal(snapshot, self.name, arguments, "approval_required")
+                    raise
                 finally:
                     current.reset(token)
 
@@ -54,7 +62,7 @@ def local_mcp_client(*, path=None, warrant, key="agent", **kwargs):
         async def call_tool(self, tool_name, arguments, warrant_context=True, inject_warrant=None, *args, **options):
             if not warrant_context or not (inject_warrant is None or inject_warrant is True or inject_warrant == "argument"):
                 raise DocumentError("local MCP calls cannot disable warrant enforcement or presentation")
-            with authority.scope():
+            with authority.scope(tool_name, arguments):
                 return await super().call_tool(tool_name, arguments, True, inject_warrant, *args, **options)
 
         def create_protected_tool(self, mcp_tool):

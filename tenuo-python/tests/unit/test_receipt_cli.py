@@ -131,7 +131,8 @@ def test_merged_streams_are_flagged_rather_than_passed_silently(receipts, tmp_pa
     path = _write(tmp_path / "r.jsonl", [receipts[0], foreign])
 
     assert verify_receipt_chain(path) is True
-    assert "separate streams" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "2 receipts have no predecessor" in out and "streams merged into one file" in out
 
 
 def test_an_empty_file_is_an_error_not_a_pass(tmp_path, capsys):
