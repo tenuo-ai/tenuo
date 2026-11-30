@@ -280,6 +280,25 @@ class TestDebuggingMethods:
         refused = capsys.readouterr().err
         assert done.value.code == 3 and "allowed: false" in refused and "ValidationError" in refused
 
+    @pytest.mark.parametrize("issuer", [False, True])
+    def test_show_does_not_call_a_wildcard_warrant_ungated_when_it_carries_gates(self, issuer, tmp_path, capsys):
+        key = SigningKey.generate()
+        builder = Warrant.mint_builder().issuable_tools(["*"]) if issuer else Warrant.mint_builder().capability("*")
+        gated = builder.approval_gates({"refund": None}).required_approvers([key.public_key]).min_approvals(1)
+        status, output = _warrant_show(gated.holder(key.public_key).ttl(3600).mint(key), tmp_path, capsys)
+        assert status == 0 and "approval_gates: {}" not in output
+        assert "approval_gates: 'present, but none for the tools listed here" in output and "wildcard" not in output
+
+        # The same holds for a warrant that names its tools and carries a gate for another one.
+        other = Warrant.mint_builder().capability("lookup").approval_gates({"refund": None})
+        other = other.required_approvers([key.public_key]).min_approvals(1).holder(key.public_key).ttl(3600).mint(key)
+        status, output = _warrant_show(other, tmp_path, capsys)
+        assert status == 0 and "approval_gates: 'present, but none for the tools listed here" in output
+
+        plain = Warrant.mint_builder().capability("*").holder(key.public_key).ttl(3600).mint(key)
+        status, output = _warrant_show(plain, tmp_path, capsys)
+        assert status == 0 and "approval_gates: {}" in output
+
     def test_show_prints_the_approval_gates_an_issuer_warrant_carries(self, tmp_path, capsys):
         key = SigningKey.generate()
         issuer = (

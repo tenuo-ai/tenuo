@@ -1951,39 +1951,22 @@ See [Local workspace](local-cli.md) for `warrant issue`, `verify`, `review`,
 
 ### `tenuo discover`
 
-Analyze audit logs and generate capability definitions. Useful for migrating existing systems to Tenuo.
+Draft a YAML warrant template from recorded tool calls. Useful for moving an existing system to Tenuo.
 
 ```bash
-tenuo discover --input <LOG_FILE> [--output FILE] [--format yaml|python|template]
+tenuo discover --input <LOG_FILE> [--output FILE] [--format template|python|yaml]
 ```
 
 **How it works:**
 
 1. Deploy your app with `mode="observe"` (logs tool calls but does not block)
 2. Run the app normally for a period
-3. Use `discover` to analyze logs and generate minimal capabilities
-4. Review and refine the generated capabilities
-5. Switch to `mode="enforce"`
-
-**Example Output (YAML):**
-
-```yaml
-capabilities:
-  search:
-    query: Pattern("*")
-  read_file:
-    path: OneOf(["/data/reports/*", "/data/docs/*"])
-  query:
-    table: OneOf(["users", "products"])
-    operation: Exact("SELECT")
-```
-
-**Warrant template (`--format template`):**
-
-`template` writes a YAML warrant template that covers the recorded calls, ready for `tenuo warrant issue`:
+3. Use `discover` to draft a template that covers the recorded calls
+4. Review and tighten the template
+5. Issue a warrant from it and switch to `mode="enforce"`
 
 ```bash
-tenuo discover --input audit.log --format template --output task.yaml
+tenuo discover --input audit.log --output task.yaml
 tenuo template validate --file task.yaml
 tenuo warrant issue --template task.yaml --holder agent
 ```
@@ -2000,7 +1983,9 @@ capabilities:
     order_id: A-1001
 ```
 
-One value is matched exactly, a few become a list, paths under one directory become a `subpath`, and numbers become a range. Only a shared absolute directory is generalised, and only when it contains every recorded path; relative paths and a shared word such as `customer-` stay an exact list. Arguments a template cannot pin are left as `any`; tighten them before issuing. An argument missing from some recorded calls is marked `optional`, so the warrant allows calls with and without it. See [Local workspace](local-cli.md).
+One value is matched exactly, a few strings become a list, paths under one directory become a `subpath`, and several numbers become a range. Only a shared absolute directory is generalised, and only when it contains every recorded path; relative paths and a shared word such as `customer-` stay an exact list. Arguments a template cannot pin are left as `any`; tighten them before issuing. An argument missing from some recorded calls is marked `optional`, so the warrant allows calls with and without it. See [Local workspace](local-cli.md).
+
+`--format python` writes the same findings as builder code. `--format yaml` writes the older capability list, which no command reads.
 
 ### `tenuo receipt verify`
 

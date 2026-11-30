@@ -337,7 +337,8 @@ def warrant_command(opts, workspace):
         wid = str(chain[-1].id)
         return {"revoked": wid, "version": revoke(workspace, [wid], key=opts.key).version}
     if opts.action == "verify":
-        reason = check(workspace, chain).get("verification_error")
+        # A workspace that cannot verify anything is an error here, not a verdict on the warrant.
+        reason = check(workspace, chain, strict=True).get("verification_error")
         if reason is not None:
             return {"valid": False, "id": str(chain[-1].id), "error": reason, "exit_code": 3}
         return {"valid": True, "id": str(chain[-1].id)}
@@ -378,8 +379,11 @@ def run(opts):
     if as_json:
         print(json.dumps(result, allow_nan=False))
     elif list(result) == ["error"]:
-        # One plain line: YAML would quote the message and wrap it.
-        print(f"error: {result['error']}", file=sys.stderr)
+        # One plain line: YAML would quote the message and wrap it. Names taken from
+        # a warrant or a path stay on that line, whatever characters they hold.
+        from tenuo.warrant_ext import _escape_diagnostic_line
+
+        print(_escape_diagnostic_line(f"error: {result['error']}"), file=sys.stderr)
     else:
         if "warrant" in result and isinstance(result["warrant"], dict):
             opaque = result["warrant"].pop("extensions_base64", {})

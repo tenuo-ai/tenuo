@@ -115,7 +115,8 @@ Revocation takes effect when a verifier receives the updated list; the CLI does
 not distribute files to other machines.
 
 Results go to stdout and errors to stderr. Every workspace command takes
-`--json` to print one JSON object and `--home PATH` to use another workspace.
+`--json` to print one JSON object and `--home PATH` to use another workspace,
+before or after the command.
 `tenuo doctor` checks the installation and, when a workspace exists, its trust,
 signed revocation data and private-key permissions, and explains development
 isolation limits. Errors return a nonzero exit status.
@@ -155,14 +156,19 @@ For a standalone request, add `kind: warrant-request` and `holder: agent` (or a
 public key path). An optional `reason` helps review. No registered policy is
 required. Requests are unsigned proposals, not warrants.
 
-Constraints support `any`, strings for exact matching, string lists for one-of,
-and numeric ranges such as `1..12000`, `..5000`, or `1..`. Explicit forms include
+Constraints support `any`, a value for exact matching, a list for one-of, and
+numeric ranges such as `1..12000`, `..5000`, or `1..`. An exact value is a
+string, a number or `true`/`false`: `count: 5` matches the number 5 and
+`count: "5"` matches the string. Only plain decimal numbers and `true`/`false`
+are read as typed values; `NO`, `0123` and `2026-01-01` stay the text you
+wrote. Explicit forms include
 `{exact: any}` for the literal string `any`, `{range: {min: 1, max: 5000}}`,
 `{subpath: /data}`, `{pattern: '*.txt'}`, `{regex: '^order-'}`, and
 `{url_pattern: 'https://api.example.com/*'}`. Wrap any of them in `optional`, as
 in `limit: {optional: 1..50}`, for an argument a call may leave out: the
-constraint applies whenever the argument is supplied. Numeric limits use ranges; booleans,
-nulls, unknown fields, duplicate keys, YAML anchors and aliases are rejected.
+constraint applies whenever the argument is supplied. Nulls, unknown fields,
+duplicate keys, YAML anchors and aliases are rejected, and an error names the
+tool and argument it is about.
 URL matching alone does not provide SSRF protection.
 
 Python code uses the same parser and native SDK builders:
@@ -186,12 +192,12 @@ audit events are JSON lines on stdout; save them while the agent does the task,
 then:
 
 ```bash
-tenuo discover --input audit.log --format template --output task.yaml
+tenuo discover --input audit.log --output task.yaml
 tenuo template validate --file task.yaml
 ```
 
-The draft allows what was recorded: one value exactly, a few as a list, absolute
-paths under one directory as a `subpath`, numbers as a range. Anything it could not
+The draft allows what was recorded: one value exactly, a few strings as a list,
+absolute paths under one directory as a `subpath`, several numbers as a range. Anything it could not
 pin is left as `any`, so read it and tighten it before issuing. An argument
 that some of the recorded calls left out is marked `optional`.
 

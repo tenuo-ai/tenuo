@@ -86,6 +86,20 @@ def test_half_a_key_pair_is_restored_not_recreated(tmp_path, tenuo, template):
     assert status == 1 and "tenuo key new agent" in err
 
 
+def test_home_and_json_are_accepted_before_or_after_the_command(issued, tenuo, tmp_path):
+    import json
+
+    home, warrant = issued
+    before = tenuo("--home", home, "--json", "key", "list")
+    after = tenuo("key", "list", "--home", home, "--json")
+    assert before[0] == 0 and before == after and len(json.loads(before[1])["keys"]) == 3
+    assert tenuo("--json", "--home", home, "warrant", "show", warrant)[1].startswith("{")
+    assert tenuo("--home", home, "doctor")[0] == 0
+    # The one given after the command wins.
+    status, _, err = tenuo("--home", home, "key", "list", "--home", tmp_path / "elsewhere")
+    assert status == 1 and "elsewhere" in err
+
+
 def test_plain_init_lists_the_commands_that_make_the_workspace_usable(tmp_path, tenuo, template):
     home = tmp_path / "my home"  # the printed commands must survive a path with a space
     status, out, _ = tenuo("init", "--home", home)
@@ -307,6 +321,43 @@ def test_check_does_not_skip_trust_when_the_configuration_is_not_a_file(issued, 
     (home / "config.yaml").mkdir()
     status, out, err = tenuo("warrant", "check", warrant, "--tool", "get_order", "--args", '{"order_id": "A-1001"}', "--home", home)
     assert status == 1 and "allowed" not in out + err and "config.yaml: not a file" in err
+
+
+def test_a_request_that_widens_its_parent_says_what_it_widened(issued, tenuo, tmp_path):
+    home, parent = issued  # allows get_order for order A-1001 only
+    tenuo("key", "new", "helper", "--home", home)
+    request = tmp_path / "wider.yaml"
+    for capabilities, said in (
+        ({"get_order": {"order_id": "any"}}, "Wildcard"),
+        ({"get_order": {"order_id": "B-2"}}, "A-1001"),
+        ({"get_order": {"order_id": "A-1001"}, "delete_all": {}}, "delete_all"),
+    ):
+        request.write_text(
+            yaml.safe_dump(
+                {"version": 2, "ttl": "10m", "kind": "warrant-request", "holder": "helper", "capabilities": capabilities}
+            )
+        )
+        status, _, err = tenuo("warrant", "issue", "--from", parent, "--key", "agent", "--request", request, "--home", home)
+        assert status == 1 and err.startswith("error: the request asks for more than the parent warrant allows: ")
+        assert said in err and "Monotonicity" not in err and err.count("\n") == 1
+
+
+def test_verify_and_check_report_a_broken_workspace_as_an_error_not_a_refusal(issued, tenuo):
+    home, warrant = issued
+    (home / "revocations.srl").unlink()
+    for command in (
+        ["verify", warrant],
+        ["check", warrant, "--tool", "get_order", "--args", '{"order_id": "A-1001"}'],
+        # A call the warrant would refuse anyway reports the workspace too.
+        ["check", warrant, "--tool", "get_order", "--args", '{"order_id": "B-2"}'],
+        ["check", warrant, "--tool", "delete_all"],
+    ):
+        status, out, err = tenuo("warrant", *command, "--home", home)
+        assert status == 1 and "no revocation list" in err and "tenuo revocations create" in err
+        assert "valid" not in out + err and "allowed" not in out + err
+    # list still works, and says the warrant could not be verified here.
+    status, out, _ = tenuo("warrant", "list", "--home", home)
+    assert status == 0 and "verified: false" in out
 
 
 def test_a_dangling_revocation_link_is_not_told_to_create(tmp_path, tenuo):

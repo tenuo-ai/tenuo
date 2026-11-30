@@ -27,13 +27,29 @@ def duration(value):
     return seconds
 
 
+def _exact_number(value):
+    """Whether this is a finite number a JSON reader holds exactly."""
+    if type(value) is int:
+        # Checked without converting: a very large int cannot become a float at all.
+        return abs(value) < 1 << 53
+    return type(value) is float and math.isfinite(value) and abs(value) < 1 << 53
+
+
 def _number(value):
-    if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > (1 << 53) - 1:
+    if not _exact_number(value):
         raise DocumentError("range bounds must be finite numbers within the exact JSON integer range")
     return value
 
 
+def _pinned(value):
+    """Whether a template can pin this value exactly: true or false, or a finite number it holds exactly."""
+    return isinstance(value, bool) or _exact_number(value)
+
+
 def expanded_constraint(value):
+    if isinstance(value, (bool, int, float)):
+        # A bare number or true/false is that exact value; "5" in quotes is the string.
+        return {"exact": value}
     if value == "any":
         return {"wildcard": True}
     if isinstance(value, str):
@@ -48,7 +64,9 @@ def expanded_constraint(value):
     if isinstance(value, list):
         return {"one_of": value}
     if not isinstance(value, dict) or len(value) != 1:
-        raise DocumentError("constraint needs a string, a string list, or one explicit typed mapping")
+        raise DocumentError(
+            "constraint needs a string, a number, true or false, a list of those, or one explicit typed mapping"
+        )
     return copy.deepcopy(value)
 
 
@@ -78,10 +96,12 @@ def _template_syntax(constraint):
         value = constraint.value
         if isinstance(value, str) and expanded_constraint(value) == {"exact": value}:
             return value
+        if _pinned(value):
+            return value
         return {"exact": value}
     if name == "OneOf":
         values = list(constraint.values)
-        return values if all(isinstance(v, str) for v in values) else {"one_of": values}
+        return values if all(isinstance(v, str) or _pinned(v) for v in values) else {"one_of": values}
     if name == "Range":
         bounds = [constraint.min, constraint.max]
         if all(b is None or float(b).is_integer() for b in bounds):
@@ -131,9 +151,13 @@ def compile_constraint(value):
             raise DocumentError("range min must not exceed max")
         return Range(low, high)
     if kind == "one_of":
-        if not isinstance(argument, list) or not argument or not all(isinstance(v, str) for v in argument):
-            raise DocumentError("one_of needs a nonempty list of strings")
+        if not isinstance(argument, list) or not argument or not all(isinstance(v, str) or _pinned(v) for v in argument):
+            raise DocumentError("one_of needs a nonempty list of strings, numbers or true/false")
         return OneOf(argument)
+    if kind == "exact" and not isinstance(argument, str):
+        if not _pinned(argument):
+            raise DocumentError("exact needs a string, true or false, or a finite number held exactly")
+        return Exact(argument)
     constructors = {"exact": Exact, "pattern": Pattern, "subpath": Subpath, "regex": Regex, "url_pattern": UrlPattern}
     if kind in constructors and isinstance(argument, str) and "\x00" not in argument:
         if kind == "subpath" and not argument.startswith("/"):
@@ -183,8 +207,12 @@ class WarrantTemplate:
             for arg, value in arguments.items():
                 if arg in RESERVED_ARGUMENTS:
                     raise DocumentError(f"capabilities.{tool}: {arg} is reserved; mark an argument with optional:")
-                omittable, inner = split_optional(value)
-                compiled[tool][arg] = compile_constraint(inner)
+                try:
+                    omittable, inner = split_optional(value)
+                    compiled[tool][arg] = compile_constraint(inner)
+                except DocumentError as exc:
+                    # Say which argument, so a long template does not have to be searched.
+                    raise DocumentError(f"capabilities.{tool}.{arg}: {exc}") from None
                 if omittable:
                     optional[tool].append(arg)
         self._capabilities = compiled
@@ -218,7 +246,12 @@ class WarrantTemplate:
                     fields(exempt, compiled[tool], where=f"approvals.required.{tool}.unless")
                     if not exempt:
                         raise DocumentError("unless must contain at least one constrained argument")
-                    self._gates[tool] = {arg: {"exempt": compile_constraint(value)} for arg, value in exempt.items()}
+                    self._gates[tool] = {}
+                    for arg, value in exempt.items():
+                        try:
+                            self._gates[tool][arg] = {"exempt": compile_constraint(value)}
+                        except DocumentError as exc:
+                            raise DocumentError(f"approvals.required.{tool}.unless.{arg}: {exc}") from None
         self._data = copy.deepcopy(data)
 
     @classmethod

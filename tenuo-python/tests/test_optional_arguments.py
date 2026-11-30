@@ -83,7 +83,7 @@ def test_a_template_marks_an_argument_optional():
     "arguments",
     [
         {"head": {"optional": {"optional": "..200"}}},
-        {"head": {"optional": 5}},
+        {"head": {"optional": None}},
         {"_optional": "any"},
         {"_allow_unknown": "any"},
     ],
