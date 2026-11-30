@@ -65,32 +65,53 @@ class Workspace:
                 raise DocumentError(f"config.{section}.{member}: expected a nonempty string")
         return data
 
-    def absent(self):
-        """Why there is no workspace here, and what would make one."""
+    def init_blocker(self):
+        """Why ``tenuo init`` cannot create this workspace, or None when it can."""
         if self.path.exists():
             # init refuses an existing directory, so it cannot repair this one.
             return (
                 f"{self.path} exists but has no config.yaml, so it is not a workspace; "
                 "restore config.yaml, or use an empty path with --home"
             )
-        return f"no workspace at {self.path}; run {self.command('init --dev')}"
+        if self.path.is_symlink():
+            return (
+                f"{self.path} is a link to a directory that is not there; "
+                "restore its target, or use another path with --home"
+            )
+        parent = next(parent for parent in self.path.parents if parent.exists())
+        if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+            return f"no workspace at {self.path}, and none can be created there: {parent} is not a writable directory"
+        return None
+
+    def absent(self):
+        """Why there is no workspace here, and what would make one."""
+        return self.init_blocker() or f"no workspace at {self.path}; run {self.command('init --dev')}"
 
     def command(self, text):
-        """A ``tenuo`` command line that acts on this workspace, wherever it is."""
+        """A ``tenuo`` command line that acts on this workspace, wherever it is.
+
+        Only ``~/.tenuo`` goes unnamed. A workspace picked by ``TENUO_HOME`` is
+        named too, because the shell the command is pasted into may not have
+        that variable.
+        """
         try:
-            default = Path(os.environ.get("TENUO_HOME", "~/.tenuo")).expanduser().absolute()
+            default = Path("~/.tenuo").expanduser().absolute()
         except RuntimeError:
             default = None
         return f"tenuo {text}" + ("" if self.path == default else f" --home {shlex.quote(str(self.path))}")
 
-    def revocation_list(self, path=None):
-        """Read a revocation list; when it is missing, name the command that creates that file."""
+    def revocation_list(self, path=None, *, key=None):
+        """Read a revocation list; when it is missing, name the command that creates that file.
+
+        ``key`` is the issuer key the failed command was given, if any.
+        """
         default = self.path / "revocations.srl"
         path = Path(path or default).expanduser()
         try:
             return read_revocation_list(path)
         except MissingFile:
             file = "" if path == default else f" --file {shlex.quote(str(path))}"
+            file += f" --key {shlex.quote(str(key))}" if key else ""
             create = self.command("revocations create" + file)
             raise MissingFile(f"{path}: no revocation list; create it with {create}") from None
 

@@ -1,6 +1,7 @@
 """The `tenuo` command on a first run: what it says when something is missing,
 and that each command reads what another one wrote."""
 
+import os
 import shlex
 import sys
 
@@ -122,10 +123,42 @@ def test_a_missing_revocation_list_says_how_to_create_one(tmp_path, tenuo):
     assert tenuo("revocations", "show", "--file", elsewhere, "--home", home)[0] == 0
 
 
-def test_recovery_commands_leave_out_home_for_the_default_workspace(tmp_path, tenuo, monkeypatch):
-    monkeypatch.setenv("TENUO_HOME", str(tmp_path / "home"))
+def test_recovery_commands_leave_out_home_only_for_the_default_workspace(tmp_path, tenuo, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("TENUO_HOME", raising=False)
     status, _, err = tenuo("key", "list")
-    assert status == 1 and err == f"error: no workspace at {tmp_path / 'home'}; run tenuo init --dev\n"
+    assert status == 1 and err == f"error: no workspace at {tmp_path / '.tenuo'}; run tenuo init --dev\n"
+
+    # The shell the command is pasted into may not have TENUO_HOME, so that workspace is named.
+    chosen = tmp_path / "chosen"
+    monkeypatch.setenv("TENUO_HOME", str(chosen))
+    status, _, err = tenuo("key", "list")
+    assert status == 1 and err == f"error: no workspace at {chosen}; run tenuo init --dev --home {chosen}\n"
+
+
+def test_init_is_not_suggested_where_it_cannot_create_a_workspace(tmp_path, tenuo):
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "gone")
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o555)
+    blocked = [link]
+    if os.geteuid() != 0:  # root can write anywhere
+        blocked.append(locked / "home")
+    for home in blocked:
+        status, _, err = tenuo("key", "list", "--home", home)
+        assert status == 1 and "tenuo init" not in err, home
+        status, out, _ = tenuo("doctor", "--home", home)
+        assert status == 1 and "tenuo init" not in out, home
+    locked.chmod(0o755)
+
+
+def test_a_missing_revocation_list_keeps_the_issuer_key_that_was_named(tmp_path, tenuo):
+    home = tmp_path / "home"
+    tenuo("init", "--dev", "--home", home)
+    tenuo("key", "new", "second", "--home", home)
+    (home / "revocations.srl").unlink()
+    status, _, err = tenuo("revocations", "add", "--id", "tnu_wrt_x", "--key", "second", "--home", home)
+    assert status == 1 and f"tenuo revocations create --key second --home {home}" in err
 
 
 def test_issue_that_cannot_write_out_leaves_no_warrant_in_the_store(tmp_path, tenuo, template):

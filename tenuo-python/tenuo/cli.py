@@ -1854,7 +1854,7 @@ def doctor(verbose: bool = False, home: Optional[str] = None) -> None:
 
     # 6. Suggestions
     print("\n💡 Suggestions:")
-    if not signing_key and not workspace.path.exists():
+    if not signing_key and not has_workspace and workspace.init_blocker() is None:
         print(f"   • Run `{workspace.command('init --dev')}` to create development keys in {workspace.path}")
     if "Shlex" in constraints_available:
         print("   • Add Shlex constraints to shell-related tools")

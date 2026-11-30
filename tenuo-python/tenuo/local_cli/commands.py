@@ -173,7 +173,7 @@ def execute(opts, workspace):
         path = opts.file or workspace.path / "revocations.srl"
         if opts.action != "create":
             # Names the command that creates this file when it is missing.
-            signed = workspace.revocation_list(path)
+            signed = workspace.revocation_list(path, key=getattr(opts, "key", None))
         if opts.action != "show":
             signed = update_revocations(
                 path,
