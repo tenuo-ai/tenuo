@@ -139,20 +139,24 @@ class _ReceiptFileMiddleware(_GatewayMiddleware):
     requests and two calls cannot write the same receipt.
     """
 
-    def __init__(self, verifier: MCPVerifier, runtime: Runtime, sink: FileReceiptSink) -> None:
+    def __init__(self, verifier: MCPVerifier, write_pending: Any) -> None:
         super().__init__(verifier)
-        self._runtime = runtime
-        self._sink = sink
-        self._writing = threading.Lock()
+        self._write_pending = write_pending
 
-    def _write_pending(self) -> None:
-        with self._writing:
-            stored = 0
-            for receipt in self._runtime.drain_receipts():
-                if not deliver(self._sink, receipt):
-                    break
-                stored += 1
-            self._runtime.acknowledge_receipts(stored)
+    @classmethod
+    def for_file(cls, verifier: MCPVerifier, runtime: Runtime, sink: FileReceiptSink) -> "_ReceiptFileMiddleware":
+        writing = threading.Lock()
+
+        def write_pending() -> None:
+            with writing:
+                stored = 0
+                for receipt in runtime.drain_receipts():
+                    if not deliver(sink, receipt):
+                        break
+                    stored += 1
+                runtime.acknowledge_receipts(stored)
+
+        return cls(verifier, write_pending)
 
     async def _flush(self) -> None:
         # Shielded: a cancelled request must not abandon a batch half acknowledged.
@@ -208,10 +212,19 @@ def create_gateway(
         if trusted_roots is not None or identity is not None or receipts is not None:
             raise ValueError("with home, trust and receipts come from the workspace; pass key= to sign receipts")
         local = MCPVerifier.local(
-            path=None if home is True else home, key=key, config=config, control_plane=False, nonce_store=nonce_store
+            path=None if home is True else home,
+            key=key,
+            config=config,
+            control_plane=False,
+            nonce_store=nonce_store,
+            # The gateway writes receipts itself, on a worker thread, before and after each call.
+            defer_receipts=key is not None,
         )
         gateway = create_proxy(upstream, name=name)
-        gateway.add_middleware(_GatewayMiddleware(local))
+        if key is not None:
+            gateway.add_middleware(_ReceiptFileMiddleware(local, local.flush_receipts))
+        else:
+            gateway.add_middleware(_GatewayMiddleware(local))
         return gateway
     if key is not None:
         raise ValueError("key names a workspace key and needs home; use identity= otherwise")
@@ -232,7 +245,7 @@ def create_gateway(
         nonce_store=nonce_store,
     )
     if runtime is not None and receipts is not None:
-        middleware: TenuoMiddleware = _ReceiptFileMiddleware(verifier, runtime, FileReceiptSink(receipts))
+        middleware: TenuoMiddleware = _ReceiptFileMiddleware.for_file(verifier, runtime, FileReceiptSink(receipts))
     else:
         middleware = _GatewayMiddleware(verifier)
 

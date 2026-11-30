@@ -342,3 +342,40 @@ async def test_a_failed_receipt_write_does_not_stop_the_call_and_is_retried(tmp_
     assert ran == ["echo", "echo"]
     assert len(receipts.read_text().splitlines()) == 2, "the unwritten receipt was retried with the next call"
     assert verify_receipt_chain(str(receipts))
+
+
+@pytest.mark.skipif(__import__("sys").platform == "win32", reason="the local workspace needs POSIX file locking")
+@pytest.mark.asyncio
+async def test_workspace_receipts_survive_a_trust_change_and_are_written_off_the_event_loop(tmp_path, monkeypatch) -> None:
+    import threading
+
+    from tenuo.local_cli.files import keygen, publish
+    from tenuo.receipts import FileReceiptSink
+
+    workspace, warrant, agent = _workspace(tmp_path)
+    keygen(workspace.path / "keys" / "gateway")
+    upstream, ran = _upstream()
+    gateway = create_gateway(upstream, home=workspace.path, key="gateway")
+    real, failing, writers = FileReceiptSink.handle, {"on": True}, []
+
+    def handle(self, receipt):
+        writers.append(threading.current_thread() is threading.main_thread())
+        if failing["on"]:
+            raise OSError("disk full")
+        return real(self, receipt)
+
+    monkeypatch.setattr(FileReceiptSink, "handle", handle)
+    receipts = workspace.path / "receipts.jsonl"
+    async with Client(gateway) as client:
+        first = {"text": "one"}
+        assert not (await _call(client, "echo", first, _meta([warrant], agent, "echo", first))).is_error
+        assert not receipts.exists() or receipts.read_text() == ""
+        # Trusting another issuer replaces the runtime; its unwritten receipt is still owed.
+        _, extra_public, _ = keygen(tmp_path / "another-issuer")
+        publish(workspace.path / "trust" / "another.pub", extra_public.read_bytes())
+        failing["on"] = False
+        second = {"text": "two"}
+        assert not (await _call(client, "echo", second, _meta([warrant], agent, "echo", second))).is_error
+    assert ran == ["echo", "echo"]
+    assert len(receipts.read_text().splitlines()) == 2, "the receipt from before the trust change was written too"
+    assert writers and not any(writers), "receipts are written on a worker thread, not the event loop"
