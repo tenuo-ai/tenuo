@@ -2486,7 +2486,9 @@ def _check_tool_defaults(
         call["constraint_args"] if call.get("constraint_args") is not None else tool_args or {}
     )
     warrant = getattr(bound, "warrant", bound)
-    applied, refusal = defaults_to_check(warrant, tool_name, {**signed, **checked}, defaults)
+    # Presence is judged by what the caller sent. The checked view can hold a
+    # value an extraction config supplied, which the tool itself never receives.
+    applied, refusal = defaults_to_check(warrant, tool_name, signed, defaults)
     if refusal is not None:
         argument, reason = refusal
         return call, {}, EnforcementResult(

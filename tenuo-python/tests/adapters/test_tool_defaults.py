@@ -654,6 +654,31 @@ def test_defaults_are_named_as_an_extraction_config_names_them():
         "max_size": COMPUTED, "row_limit": COMPUTED,
     }
     assert extracted_defaults(config, "other", defaults) == defaults
+    # A list on the way cannot be followed, and two defaults cannot share a name.
+    assert extracted_defaults(config, "read", {"query": [{"limit": 9}]}) == {"row_limit": COMPUTED}
+    assert extracted_defaults(config, "read", {"maxSize": TOO_MANY, "max_size": 50}) == {"max_size": COMPUTED}
+
+
+def test_a_value_only_the_check_holds_does_not_hide_the_tools_default(keys):
+    """An extraction config can supply a value for the check that the tool never receives."""
+    root, holder = keys
+    warrant = _read_file_warrant(keys)
+    sent = {"path": "/data/a"}
+
+    def check(defaults):
+        return enforce_tool_call(
+            "read_file",
+            sent,
+            warrant.bind(holder),
+            trusted_roots=[root.public_key],
+            pop_args=sent,
+            constraint_args={**sent, "max_size": 50},
+            defaults=defaults,
+        )
+
+    assert check({}).allowed
+    assert not check({"max_size": TOO_MANY}).allowed
+    assert check({"max_size": 1024}).allowed
 
 
 CONFIG = """
@@ -732,6 +757,12 @@ def test_fastmcp_with_an_extraction_config_checks_the_default_under_its_field(ke
     computed = pydantic.Field(default_factory=lambda: TOO_MANY)
     assert run(computed, {"path": "/data/a"}) == ("refused", [])
 
+    # A default the config supplies is handed to the tool, so the tool's own is not used.
+    with_default = CONFIG + "        default: 1024\n"
+    (tmp_path / "config.yaml").write_text(with_default)
+    config = CompiledMcpConfig.compile(McpConfig.from_file(str(tmp_path / "config.yaml")))
+    assert run(TOO_MANY, {"path": "/data/a"}) == ("ran", [("/data/a", 1024)])
+
 
 def test_the_mcp_client_names_defaults_as_its_extraction_config_does(tmp_path):
     pytest.importorskip("mcp")
@@ -772,6 +803,15 @@ def test_autogen_checks_the_parameters_after_a_payload(keys):
 
     assert run(TOO_MANY) == ("refused", [])
     assert run(50) == ("ran", [("orders", 50)])
+
+    # A payload field named like a later parameter is refused: the two cannot be told apart.
+    def export(payload: Dict[str, Any], limit: int = TOO_MANY) -> str:
+        raise AssertionError("must not run")
+
+    from tenuo.exceptions import TenuoError
+
+    with pytest.raises(TenuoError):
+        guard_tool(export, warrant.bind(holder), tool_name="export")({"table": "orders", "limit": 5})
 
 
 def test_fastapi_refuses_a_name_declared_with_two_defaults(keys):

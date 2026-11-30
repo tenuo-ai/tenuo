@@ -968,6 +968,9 @@ class MCPVerifier:
         from .._defaults import extracted_defaults, schema_defaults
 
         tool_defaults = dict(schema_defaults(input_schema, args) if defaults is None else defaults)
+        # The tool applies no default of its own to an argument it is handed,
+        # and that includes a config default written into the call.
+        tool_defaults = {k: v for k, v in tool_defaults.items() if k not in clean_arguments}
         if tool_defaults and self._config is not None:
             # The warrant names extracted fields, so each default is checked
             # under the field its argument is read into.

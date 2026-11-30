@@ -119,13 +119,25 @@ def _extract_auth_args(fn: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -
     return merged
 
 
-def _call_defaults(fn: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
+def _call_defaults(
+    fn: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any], auth_args: Dict[str, Any]
+) -> Dict[str, Any]:
     """Defaults ``fn`` applies for the parameters this call leaves out.
 
     A single payload object fills the first parameter; the ones after it
-    still take their defaults.
+    still take their defaults. A payload field with the name of such a
+    parameter is refused: the check could not tell which of the two a
+    constraint on that name is about.
     """
-    return callable_defaults(fn, kwargs, positional=len(args), skip=("self",))
+    found = callable_defaults(fn, kwargs, positional=len(args), skip=("self",))
+    for name in found:
+        if name in auth_args:
+            raise ConstraintViolation(
+                field=name,
+                reason="Argument is both a field of the payload and a parameter of the tool; pass it one way",
+                value=auth_args[name],
+            )
+    return found
 
 
 def _check_constraints(
@@ -669,7 +681,7 @@ class _Guard:
         kwargs: Dict[str, Any],
     ) -> Any:
         try:
-            self._authorize(tool_name, auth_args, defaults=_call_defaults(fn, args, kwargs))
+            self._authorize(tool_name, auth_args, defaults=_call_defaults(fn, args, kwargs, auth_args))
         except (
             AuthorizationDenied,
             ConstraintViolation,
@@ -687,7 +699,7 @@ class _Guard:
         kwargs: Dict[str, Any],
     ) -> Any:
         try:
-            await self._authorize_async(tool_name, auth_args, defaults=_call_defaults(fn, args, kwargs))
+            await self._authorize_async(tool_name, auth_args, defaults=_call_defaults(fn, args, kwargs, auth_args))
         except (
             AuthorizationDenied,
             ConstraintViolation,

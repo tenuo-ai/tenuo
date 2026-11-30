@@ -167,7 +167,9 @@ def extracted_defaults(config: Any, tool: str, defaults: Mapping[str, Any]) -> D
 
     With an extraction config the warrant names extracted fields, so a default
     is checked under the field its argument is read into. A default no rule
-    reads keeps its own name.
+    reads keeps its own name. A default that cannot be followed along a rule's
+    path (a list on the way), and a name two defaults end up sharing, are
+    reported as :data:`COMPUTED`, so the call must send a value.
     """
     tool_rules = getattr(config, "tool_rules", None)
     rules = tool_rules(tool) if callable(tool_rules) else None
@@ -187,11 +189,11 @@ def extracted_defaults(config: Any, tool: str, defaults: Mapping[str, Any]) -> D
         for segment in path[1:]:
             if value is COMPUTED or value is None:
                 break
-            value = value.get(segment) if isinstance(value, dict) else None
-        found[field] = value
+            value = value.get(segment) if isinstance(value, dict) else COMPUTED
+        found[field] = COMPUTED if field in found else value
     for name, value in defaults.items():
         if name not in read:
-            found[name] = value
+            found[name] = COMPUTED if name in found else value
     return found
 
 
@@ -214,8 +216,9 @@ def defaults_to_check(
 ) -> Tuple[Dict[str, Any], Optional[Tuple[str, str]]]:
     """Pick the defaults the warrant decides for this call.
 
-    Returns ``(values, refusal)``. ``values`` holds the default of each
-    optional argument the call left out. ``refusal`` is ``(argument, reason)``
+    ``sent`` holds the arguments the tool is handed, and ``defaults`` the
+    values it will use for the rest. Returns ``(values, refusal)``. ``values``
+    holds the default of each optional argument the call left out. ``refusal`` is ``(argument, reason)``
     when such a default cannot be read. A required argument needs no entry:
     leaving it out is refused whatever the tool's default is.
     """
