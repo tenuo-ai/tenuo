@@ -50,7 +50,7 @@ def test_commands_before_init_say_how_to_create_the_workspace(tmp_path, tenuo):
     for command in (["key", "list"], ["warrant", "list"], ["trust", "list"], ["revocations", "show"]):
         status, out, err = tenuo(*command, "--home", home)
         assert status == 1 and out == ""
-        assert err == f"error: no workspace at {home}; run tenuo init --dev\n"
+        assert err == f"error: no workspace at {home}; run tenuo init --dev --home {home}\n"
 
 
 def test_plain_init_lists_the_commands_that_make_the_workspace_usable(tmp_path, tenuo, template):
@@ -62,9 +62,10 @@ def test_plain_init_lists_the_commands_that_make_the_workspace_usable(tmp_path, 
     # Until then each failure names the one thing that is missing.
     issue = ("warrant", "issue", "--template", template, "--holder", "agent", "--home", home)
     status, _, err = tenuo(*issue)
-    assert status == 1 and "no key named agent" in err and "tenuo key new agent" in err
+    # The suggested command names this workspace, not the default one.
+    assert status == 1 and "no key named agent" in err and f"tenuo key new agent --home '{home}'" in err
     status, out, _ = tenuo("doctor", "--home", home)
-    assert status == 1 and "no trusted issuers" in out
+    assert status == 1 and "no trusted issuers" in out and f"tenuo key new issuer --home '{home}'" in out
 
     for command in result["next"]:
         words = shlex.split(command)
@@ -78,8 +79,21 @@ def test_a_missing_revocation_list_says_how_to_create_one(tmp_path, tenuo):
     tenuo("init", "--dev", "--home", home)
     (home / "revocations.srl").unlink()
     status, _, err = tenuo("revocations", "show", "--home", home)
-    assert status == 1 and "no revocation list" in err and "tenuo revocations create" in err
+    assert status == 1 and "no revocation list" in err and f"tenuo revocations create --home {home}" in err
     assert "Errno" not in err
+    # A list kept elsewhere is created where the command was looking for it.
+    elsewhere = tmp_path / "shared.srl"
+    for action in (["show"], ["add", "--id", "tnu_wrt_x"]):
+        status, _, err = tenuo("revocations", *action, "--file", elsewhere, "--home", home)
+        assert status == 1 and f"tenuo revocations create --file {elsewhere} --home {home}" in err
+    assert tenuo("revocations", "create", "--file", elsewhere, "--home", home)[0] == 0
+    assert tenuo("revocations", "show", "--file", elsewhere, "--home", home)[0] == 0
+
+
+def test_recovery_commands_leave_out_home_for_the_default_workspace(tmp_path, tenuo, monkeypatch):
+    monkeypatch.setenv("TENUO_HOME", str(tmp_path / "home"))
+    status, _, err = tenuo("key", "list")
+    assert status == 1 and err == f"error: no workspace at {tmp_path / 'home'}; run tenuo init --dev\n"
 
 
 def test_issue_that_cannot_write_out_leaves_no_warrant_in_the_store(tmp_path, tenuo, template):
@@ -116,6 +130,17 @@ def test_validate_and_decode_read_a_wrapped_or_pem_warrant(issued, tenuo):
         status, out, _ = tenuo("validate", source, "--tool", "get_order", "--args", '{"order_id": "A-1001"}')
         assert status == 0 and "AUTHORIZED" in out
         assert tenuo("decode", source)[0] == 0
+
+
+def test_a_warrant_or_receipt_file_that_cannot_be_read_is_not_called_missing(tmp_path, tenuo):
+    binary = tmp_path / "binary.warrant"
+    binary.write_bytes(b"\xff\xfe\x00\x80" * 64)
+    status, out, _ = tenuo("validate", binary, "--tool", "get_order")
+    assert status == 1 and "not a text file" in out and "no such file" not in out
+    status, _, err = tenuo("decode", binary)
+    assert status == 1 and "not a text file" in err
+    status, out, _ = tenuo("receipt", "verify", binary)
+    assert status == 1 and "not a text file" in out and "no such file" not in out
 
 
 def test_validate_and_decode_fail_on_a_file_that_is_not_there(tmp_path, tenuo):

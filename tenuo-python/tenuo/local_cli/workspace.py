@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 from copy import deepcopy
 from pathlib import Path
 
@@ -42,7 +43,7 @@ class Workspace:
         try:
             data = load_yaml(self.path / "config.yaml")
         except FileNotFoundError:
-            raise MissingFile(f"no workspace at {self.path}; run tenuo init --dev") from None
+            raise MissingFile(f"no workspace at {self.path}; run {self.command('init --dev')}") from None
         fields(data, DEFAULT_CONFIG, DEFAULT_CONFIG, "config")
         if type(data["version"]) is not int or data["version"] != 1:
             raise DocumentError("config: version must be 1")
@@ -58,6 +59,22 @@ class Workspace:
             if not isinstance(data[section][member], str) or not data[section][member]:
                 raise DocumentError(f"config.{section}.{member}: expected a nonempty string")
         return data
+
+    def command(self, text):
+        """A ``tenuo`` command line that acts on this workspace, wherever it is."""
+        default = Path(os.environ.get("TENUO_HOME", "~/.tenuo")).expanduser().absolute()
+        return f"tenuo {text}" + ("" if self.path == default else f" --home {shlex.quote(str(self.path))}")
+
+    def revocation_list(self, path=None):
+        """Read a revocation list; when it is missing, name the command that creates that file."""
+        default = self.path / "revocations.srl"
+        path = Path(path or default).expanduser()
+        try:
+            return read_revocation_list(path)
+        except MissingFile:
+            file = "" if path == default else f" --file {shlex.quote(str(path))}"
+            create = self.command("revocations create" + file)
+            raise MissingFile(f"{path}: no revocation list; create it with {create}") from None
 
     def initialize(self, *, dev=False):
         # Refusing existing directories also prevents accidentally rotating identities.
@@ -95,7 +112,7 @@ class Workspace:
             if path.parent != self.path / "keys":
                 raise MissingFile(f"{path}: no such key file") from None
             raise MissingFile(
-                f"no key named {path.stem} in {path.parent}; create it with tenuo key new {path.stem}"
+                f"no key named {path.stem} in {path.parent}; create it with {self.command('key new ' + path.stem)}"
             ) from None
 
     def trusted_roots(self):
@@ -110,7 +127,7 @@ class Workspace:
         self.config
         authorizer = Authorizer(trusted_roots=self.trusted_roots())
         authorizer.set_clock_tolerance(0)
-        authorizer.set_revocation_list(read_revocation_list(self.path / "revocations.srl"))
+        authorizer.set_revocation_list(self.revocation_list())
         return authorizer
 
     def diagnostics(self):

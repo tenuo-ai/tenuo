@@ -462,6 +462,26 @@ def _meant_as_path(text: str) -> bool:
     return len(text) < 128 or re.search(r"[^A-Za-z0-9+/=_-]", text) is not None
 
 
+def _read_if_file(value: str) -> Optional[str]:
+    """The text of the file ``value`` names, or None when it names no file.
+
+    A file that exists but cannot be read is an error, never an inline value.
+    """
+    try:
+        candidate = Path(value).expanduser()
+        if not candidate.is_file():
+            return None
+    except (OSError, ValueError):
+        # Too long or not valid as a path: an inline warrant or receipt.
+        return None
+    try:
+        return candidate.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{value}: not a text file") from None
+    except OSError as exc:
+        raise ValueError(f"{value}: {exc.strerror or 'cannot be read'}") from None
+
+
 def _load_warrant_arg(value: str) -> list:
     """A warrant given inline or as a path to a warrant file. Returns its chain, root first.
 
@@ -471,19 +491,12 @@ def _load_warrant_arg(value: str) -> list:
     from .local_cli.warrants import decode_chain
 
     text = value.strip()
-    is_file = False
+    content = _read_if_file(text)
     try:
-        candidate = Path(text).expanduser()
-        if candidate.is_file():
-            text, is_file = candidate.read_text(encoding="utf-8"), True
-    except (OSError, ValueError):
-        # Too long or not valid as a path: it is the warrant itself.
-        pass
-    try:
-        return decode_chain(text)
+        return decode_chain(text if content is None else content)
     except ValueError:
         # A wrapped or PEM warrant decodes above; what is left may be a mistyped path.
-        if not is_file and _meant_as_path(text):
+        if content is None and _meant_as_path(text):
             raise ValueError(f"{value}: no such file, and not a warrant") from None
         raise
 
@@ -800,13 +813,10 @@ def _load_receipt_arg(value: str) -> str:
     "not a path".
     """
     text = value.strip()
-    is_file = False
-    try:
-        candidate = Path(text).expanduser()
-        if candidate.is_file():
-            text, is_file = candidate.read_text(encoding="utf-8").strip(), True
-    except (OSError, ValueError):
-        pass
+    content = _read_if_file(text)
+    is_file = content is not None
+    if content is not None:
+        text = content.strip()
     if not is_file and not text.startswith("{") and _meant_as_path(text):
         raise ValueError(f"{value}: no such file, and not a hex or base64 receipt")
     count = sum(1 for line in text.splitlines() if line.strip())
@@ -1773,7 +1783,7 @@ def doctor(verbose: bool = False, home: Optional[str] = None) -> None:
     elif workspace_keys:
         print(f"  ✅ Signing keys: {', '.join(workspace_keys)} (workspace {workspace.path})")
     elif has_workspace:
-        print(f"  ⚠️  No signing key in the workspace {workspace.path} (run `tenuo key new issuer`)")
+        print(f"  ⚠️  No signing key in the workspace {workspace.path} (run `{workspace.command('key new issuer')}`)")
         warnings.append("No signing key in the workspace")
     else:
         print("  ⚠️  No signing key (set TENUO_SIGNING_KEY or TENUO_ROOT_KEY)")
@@ -1828,7 +1838,7 @@ def doctor(verbose: bool = False, home: Optional[str] = None) -> None:
     # 6. Suggestions
     print("\n💡 Suggestions:")
     if not signing_key and not has_workspace:
-        print("   • Run `tenuo init --dev` to create development keys in ~/.tenuo")
+        print(f"   • Run `{workspace.command('init --dev')}` to create development keys in {workspace.path}")
     if "Shlex" in constraints_available:
         print("   • Add Shlex constraints to shell-related tools")
     print("   • Use `tenuo validate WARRANT_FILE --tool TOOL --args '{}'` to check a call against a warrant")
@@ -2111,7 +2121,7 @@ def doctor_workspace(home: Optional[str] = None) -> bool:
     workspace = Workspace(home)
     if not (workspace.path / "config.yaml").exists():
         if home is not None:
-            print(f"❌ No workspace at {workspace.path}. Run `tenuo init --home {workspace.path}`.")
+            print(f"❌ No workspace at {workspace.path}. Run `{workspace.command('init')}`.")
             return False
         return True
     print(f"📁 Workspace: {workspace.path}")

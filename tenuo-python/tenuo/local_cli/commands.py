@@ -16,7 +16,6 @@ from .files import (
     load_public_key,
     name,
     publish,
-    read_revocation_list,
     update_revocations,
 )
 from .workspace import Workspace
@@ -139,15 +138,15 @@ def execute(opts, workspace):
         # Without --dev there is nothing to sign or verify with yet, so say what to add.
         import shlex
 
-        home = f" --home {shlex.quote(str(workspace.path))}" if getattr(opts, "home", None) else ""
+        issuer_pub = shlex.quote(str(workspace.path / "keys" / "issuer.pub"))
         return {
             "home": str(workspace.path),
             "message": "Empty workspace: no keys or trusted issuers yet. Run the next commands to add them.",
             "next": [
-                f"tenuo key new issuer{home}",
-                f"tenuo trust add --name issuer --file {shlex.quote(str(workspace.path / 'keys' / 'issuer.pub'))}{home}",
-                f"tenuo revocations create{home}",
-                f"tenuo key new agent{home}",
+                workspace.command("key new issuer"),
+                workspace.command(f"trust add --name issuer --file {issuer_pub}"),
+                workspace.command("revocations create"),
+                workspace.command("key new agent"),
             ],
             "development": False,
         }
@@ -172,9 +171,10 @@ def execute(opts, workspace):
         return {"file": str(destination), "fingerprint": fingerprint(key)}
     if opts.command == "revocations":
         path = opts.file or workspace.path / "revocations.srl"
-        if opts.action == "show":
-            signed = read_revocation_list(path)
-        else:
+        if opts.action != "create":
+            # Names the command that creates this file when it is missing.
+            signed = workspace.revocation_list(path)
+        if opts.action != "show":
             signed = update_revocations(
                 path,
                 workspace.signing_key(opts.key or workspace.config["issuer"]),

@@ -182,9 +182,7 @@ def read_revocation_list(path):
     try:
         raw = read_bytes(path)
     except FileNotFoundError:
-        raise MissingFile(
-            f"{path}: no revocation list; run tenuo revocations create, or copy the issuer's list to this path"
-        ) from None
+        raise MissingFile(f"{path}: no revocation list") from None
     try:
         return SignedRevocationList.from_bytes(raw)
     except Exception:
