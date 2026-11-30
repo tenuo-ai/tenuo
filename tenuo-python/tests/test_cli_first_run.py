@@ -300,6 +300,15 @@ def test_check_does_not_skip_trust_for_a_workspace_it_may_not_read(issued, tenuo
     assert status == 1 and "allowed" not in out + err and "Permission denied" in err
 
 
+def test_check_does_not_skip_trust_when_the_configuration_is_not_a_file(issued, tenuo):
+    home, warrant = issued
+    assert tenuo("warrant", "revoke", warrant, "--home", home)[0] == 0
+    (home / "config.yaml").unlink()
+    (home / "config.yaml").mkdir()
+    status, out, err = tenuo("warrant", "check", warrant, "--tool", "get_order", "--args", '{"order_id": "A-1001"}', "--home", home)
+    assert status == 1 and "allowed" not in out + err and "config.yaml: not a file" in err
+
+
 def test_a_dangling_revocation_link_is_not_told_to_create(tmp_path, tenuo):
     home = tmp_path / "home"
     tenuo("init", "--dev", "--home", home)

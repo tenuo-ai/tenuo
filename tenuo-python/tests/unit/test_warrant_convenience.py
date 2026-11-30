@@ -228,6 +228,58 @@ class TestDebuggingMethods:
         assert status == 0 and "warrant_type: issuer" in output
         assert "constraint_bounds: 'unavailable: a constraint type" in output
 
+    def test_show_and_check_handle_a_gate_this_version_cannot_read(self, tmp_path, capsys):
+        from tenuo.cli import main
+
+        key = SigningKey.generate()
+        warrant = (
+            Warrant.mint_builder()
+            .capability("read")
+            .approval_gates({"read": {"path": {"exempt": Exact("future-value")}}})
+            .required_approvers([key.public_key])
+            .min_approvals(1)
+            .holder(key.public_key)
+            .ttl(3600)
+            .mint(key)
+        )
+        # The gate map is an extension, stored as an array of byte values: change its constraint type id.
+        newer = _replace_signed_payload(
+            warrant, key, bytes.fromhex("188201 18a1 1865"), bytes.fromhex("188217 18a1 1865")
+        )
+        status, output = _warrant_show(newer, tmp_path, capsys)
+        assert status == 0 and "approval_gates: 'unavailable: approval gates" in output
+        assert "read: {}" in output and str(newer.id) in output
+
+        with pytest.raises(SystemExit) as done:
+            main(["warrant", "check", newer.to_base64(), "--tool", "read", "--home", str(tmp_path / "none")])
+        refused = capsys.readouterr().err
+        assert done.value.code == 3 and "allowed: false" in refused and "approval gate cannot be evaluated" in refused
+
+    def test_check_refuses_when_the_gate_cannot_be_evaluated_for_the_arguments(self, tmp_path, capsys):
+        from tenuo import Cidr
+        from tenuo.cli import main
+
+        key = SigningKey.generate()
+        warrant = (
+            Warrant.mint_builder()
+            .capability("connect")
+            .approval_gates({"connect": {"host": {"exempt": Cidr("10.0.0.0/8")}}})
+            .required_approvers([key.public_key])
+            .min_approvals(1)
+            .holder(key.public_key)
+            .ttl(3600)
+            .mint(key)
+        )
+        call = ["warrant", "check", warrant.to_base64(), "--tool", "connect", "--home", str(tmp_path / "none"), "--args"]
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as done:
+            main([*call, '{"host": "10.1.2.3"}'])
+        assert done.value.code == 0 and "approval" not in capsys.readouterr().out
+        with pytest.raises(SystemExit) as done:
+            main([*call, '{"host": "not-an-ip"}'])
+        refused = capsys.readouterr().err
+        assert done.value.code == 3 and "allowed: false" in refused and "ValidationError" in refused
+
     def test_show_prints_the_approval_gates_an_issuer_warrant_carries(self, tmp_path, capsys):
         key = SigningKey.generate()
         issuer = (

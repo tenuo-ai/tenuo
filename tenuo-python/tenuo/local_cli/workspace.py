@@ -74,10 +74,15 @@ class Workspace:
         """
         import stat
 
+        config = self.path / "config.yaml"
         try:
-            return stat.S_ISREG(os.stat(self.path / "config.yaml").st_mode)
+            mode = os.stat(config).st_mode
         except (FileNotFoundError, NotADirectoryError):
             return False
+        if not stat.S_ISREG(mode):
+            # Present but unusable is a broken workspace, not a missing one.
+            raise DocumentError(f"{config}: not a file")
+        return True
 
     def init_blocker(self):
         """Why ``tenuo init`` cannot create this workspace, or None when it can."""

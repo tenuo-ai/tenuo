@@ -80,7 +80,7 @@ def _shown(constraint, optional):
 
 
 def describe(chain):
-    from tenuo.exceptions import ValidationError
+    from tenuo.exceptions import TenuoError, ValidationError
 
     leaf = chain[-1]
     # Signed by a newer issuer with a constraint type this version does not know:
@@ -100,11 +100,14 @@ def describe(chain):
     except ValidationError:
         bounds = unknown
     gates = {}
-    # An issuer warrant's gates are on the tools it may issue; the warrants it issues inherit them.
-    for tool in capabilities or leaf.issuable_tools or []:
-        inspection = leaf.inspect_approval_gate(tool)
-        if inspection.is_gated():
-            gates[tool] = {"kind": inspection.kind, "arguments": inspection.arguments, "message": inspection.message}
+    try:
+        # An issuer warrant's gates are on the tools it may issue; the warrants it issues inherit them.
+        for tool in capabilities or leaf.issuable_tools or []:
+            inspection = leaf.inspect_approval_gate(tool)
+            if inspection.is_gated():
+                gates[tool] = {"kind": inspection.kind, "arguments": inspection.arguments, "message": inspection.message}
+    except TenuoError:
+        gates = "unavailable: approval gates this version of tenuo cannot read"
     return {
         "id": str(leaf.id),
         "holder": fingerprint(leaf.holder_key),
@@ -157,6 +160,7 @@ def check_call(workspace, chain, tool, args):
     workspace, trust and revocations. It does not check proof of possession:
     the answer is about the warrant, not about who presents it.
     """
+    from tenuo.exceptions import TenuoError
     from tenuo_core import evaluate_approval_gates
 
     leaf = chain[-1]
@@ -168,7 +172,13 @@ def check_call(workspace, chain, tool, args):
         refusal = check(workspace, chain).get("verification_error")
     if refusal is not None:
         return {**result, "allowed": False, "error": refusal, "exit_code": 3}
-    if evaluate_approval_gates(leaf, tool, args):
+    try:
+        gated = evaluate_approval_gates(leaf, tool, args)
+    except TenuoError as exc:
+        # The authorizer cannot decide this call either, so it does not go through.
+        refusal = f"the approval gate cannot be evaluated for this call ({type(exc).__name__})"
+        return {**result, "allowed": False, "error": refusal, "exit_code": 3}
+    if gated:
         if not leaf.required_approvers():
             # No approval can be given, so the call can never go through.
             refusal = "this call needs an approval, but the warrant names no approvers"
