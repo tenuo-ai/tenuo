@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 from contextlib import contextmanager
@@ -38,6 +39,9 @@ class LocalAuthority:
         self.defer_receipts = defer_receipts
         # Runtimes that were replaced while they still held unwritten receipts.
         self._retired = []
+        # Serialises receipt writing. It is separate from _lock so that a slow
+        # write never holds up a call that is loading the workspace.
+        self._writing = threading.Lock()
         self._last_srl = None
         self._lock = threading.Lock()
         # One Runtime per holder key and trust set, so this process's receipts
@@ -134,9 +138,11 @@ class LocalAuthority:
                 runtime.apply_revocation_list(snapshot.srl)
         return runtime
 
-    def _persist(self, runtime, sink):
+    def _persist(self, runtime):
         """Write pending receipts in order and acknowledge exactly those written.
 
+        Best effort, as for every receipt sink: a failure here is logged and
+        never raised, so it cannot stop an authorized call or hide its result.
         A receipt that could not be written stays in its Runtime's outbox and is
         retried with the next call; the ones before it are not written twice. A
         Runtime replaced after a trust or key change is drained first, so its
@@ -144,12 +150,21 @@ class LocalAuthority:
         """
         from tenuo.receipts import deliver
 
-        with self._lock:
-            for pending in [*self._retired, runtime]:
+        with self._writing:
+            with self._lock:
+                owed = [*self._retired, runtime]
+            if not any(pending.peek_receipts() for pending in owed):
+                return
+            try:
+                sink = self._sink()
+            except OSError:
+                logging.getLogger(__name__).warning(
+                    "Local receipt file unavailable; receipts stay pending and are retried", exc_info=True
+                )
+                return
+            for pending in owed:
                 stored, complete = 0, True
                 for receipt in pending.drain_receipts():
-                    # Never turn a completed effect into a retry because audit I/O
-                    # failed, or mask an original authorization/tool exception.
                     if not deliver(sink, receipt):
                         complete = False
                         break
@@ -157,7 +172,8 @@ class LocalAuthority:
                 pending.acknowledge_receipts(stored)
                 if not complete:
                     break
-            self._retired = [old for old in self._retired if old.peek_receipts()]
+            with self._lock:
+                self._retired = [old for old in self._retired if old.peek_receipts()]
 
     def _sink(self):
         from tenuo.receipts import FileReceiptSink
@@ -175,7 +191,7 @@ class LocalAuthority:
         with self._lock:
             runtime = self._runtime
         if runtime is not None:
-            self._persist(runtime, self._sink())
+            self._persist(runtime)
 
     @contextmanager
     def _bound(self):
@@ -184,7 +200,6 @@ class LocalAuthority:
             yield snapshot
             return
         runtime = self._runtime_with(snapshot)
-        sink = None if self.defer_receipts else self._sink()
         try:
             if snapshot.chain:
                 with runtime.session_scope(runtime.session_from_wire(snapshot.chain)):
@@ -193,5 +208,5 @@ class LocalAuthority:
                 with runtime.bind():
                     yield snapshot
         finally:
-            if sink is not None:
-                self._persist(runtime, sink)
+            if not self.defer_receipts:
+                self._persist(runtime)

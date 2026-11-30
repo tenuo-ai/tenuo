@@ -160,7 +160,11 @@ class _ReceiptFileMiddleware(_GatewayMiddleware):
 
     async def _flush(self) -> None:
         # Shielded: a cancelled request must not abandon a batch half acknowledged.
-        await asyncio.shield(asyncio.to_thread(self._write_pending))
+        try:
+            await asyncio.shield(asyncio.to_thread(self._write_pending))
+        except Exception:
+            # Best effort: a failed write must not stop an authorized call or hide its result.
+            logger.warning("gateway receipt write failed; receipts stay pending", exc_info=True)
 
     async def _before_forward(self) -> None:
         await self._flush()

@@ -264,6 +264,9 @@ def test_only_written_receipts_are_acknowledged(local):
         def __init__(self):
             self.pending, self.acknowledged = ["r1", "r2", "r3"], None
 
+        def peek_receipts(self):
+            return list(self.pending)
+
         def drain_receipts(self):
             return list(self.pending)
 
@@ -280,7 +283,8 @@ def test_only_written_receipts_are_acknowledged(local):
             self.written.append(receipt)
 
     outbox, sink = Outbox(), FailsOnSecond()
-    authority._persist(outbox, sink)
+    authority._sink = lambda: sink
+    authority._persist(outbox)
     assert sink.written == ["r1"] and outbox.acknowledged == 1
 
 
@@ -307,3 +311,78 @@ def test_concurrent_calls_still_write_one_verifiable_chain(local):
     assert sum(payload.prev_receipt_hash is None for payload in payloads) == 1
     agent = bytes(workspace.public_key("agent").to_bytes()).hex()
     assert verify_receipt_chain(str(log), authorizers=[agent])
+
+
+def test_a_receipt_file_that_cannot_be_opened_does_not_stop_the_call(local, monkeypatch):
+    from tenuo.local_cli.runtime import LocalAuthority
+
+    workspace, path, _ = local
+
+    @tool
+    def refund(order_id: str, amount_cents: int) -> str:
+        """Refund an order."""
+        return "refunded"
+
+    real, failing = LocalAuthority._sink, {"on": True}
+
+    def sink(self):
+        if failing["on"]:
+            raise OSError("no space left on device")
+        return real(self)
+
+    monkeypatch.setattr(LocalAuthority, "_sink", sink)
+    protected = TenuoTool.local(refund, path=workspace.path, warrant=path)
+    assert protected.invoke({"order_id": "A-1001", "amount_cents": 1}) == "refunded"
+    log = workspace.path / "receipts.jsonl"
+    assert not log.exists() or log.read_text() == ""
+    failing["on"] = False
+    assert protected.invoke({"order_id": "A-1001", "amount_cents": 2}) == "refunded"
+    assert len(log.read_text().splitlines()) == 2, "the receipt that could not be written was retried"
+
+
+def test_a_slow_receipt_write_does_not_hold_up_loading_the_workspace(local, monkeypatch):
+    import threading
+
+    from tenuo.local_cli.runtime import LocalAuthority
+    from tenuo.receipts import FileReceiptSink
+
+    workspace, path, _ = local
+
+    @tool
+    def refund(order_id: str, amount_cents: int) -> str:
+        """Refund an order."""
+        return "refunded"
+
+    authority_holder = {}
+    real_init = LocalAuthority.__init__
+
+    def init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        authority_holder["authority"] = self
+
+    monkeypatch.setattr(LocalAuthority, "__init__", init)
+    protected = TenuoTool.local(refund, path=workspace.path, warrant=path)
+    authority = authority_holder["authority"]
+    authority.defer_receipts = True
+    assert protected.invoke({"order_id": "A-1001", "amount_cents": 1}) == "refunded"
+
+    writing, release, real_handle = threading.Event(), threading.Event(), FileReceiptSink.handle
+
+    def slow(self, receipt):
+        writing.set()
+        assert release.wait(10)
+        return real_handle(self, receipt)
+
+    monkeypatch.setattr(FileReceiptSink, "handle", slow)
+    writer = threading.Thread(target=authority.flush)
+    writer.start()
+    try:
+        assert writing.wait(10), "the write started"
+        loaded = threading.Thread(target=authority.snapshot)
+        loaded.start()
+        loaded.join(5)
+        assert not loaded.is_alive(), "loading the workspace did not wait for the receipt write"
+    finally:
+        release.set()
+        writer.join(10)
+    assert len((workspace.path / "receipts.jsonl").read_text().splitlines()) == 1
