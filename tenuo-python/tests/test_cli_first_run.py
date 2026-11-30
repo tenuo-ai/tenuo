@@ -98,7 +98,8 @@ def test_plain_init_lists_the_commands_that_make_the_workspace_usable(tmp_path, 
     # The suggested command names this workspace, not the default one.
     assert status == 1 and "no key named agent" in err and f"tenuo key new agent --home '{home}'" in err
     status, out, _ = tenuo("doctor", "--home", home)
-    assert status == 1 and "no trusted issuers" in out and f"tenuo key new issuer --home '{home}'" in out
+    assert status == 1 and f"tenuo trust add --file ISSUER.pub --home '{home}'" in out
+    assert f"tenuo key new issuer --home '{home}'" in out
 
     for command in result["next"]:
         words = shlex.split(command)
@@ -206,6 +207,40 @@ def test_a_warrant_or_receipt_file_that_cannot_be_read_is_not_called_missing(tmp
     assert status == 1 and "not a text file" in err
     status, out, _ = tenuo("receipt", "verify", binary)
     assert status == 1 and "not a text file" in out and "no such file" not in out
+
+
+@pytest.mark.skipif(os.geteuid() == 0 if hasattr(os, "geteuid") else True, reason="root reads everything")
+def test_a_path_this_user_may_not_look_at_is_reported_as_such(issued, tenuo, tmp_path):
+    home, warrant = issued
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (closed / "a.warrant").write_text(warrant.read_text())
+    (closed / "k.pub").write_text((home / "keys" / "issuer.pub").read_text())
+    closed.chmod(0)
+    try:
+        for command in (
+            ["validate", closed / "a.warrant", "--tool", "get_order"],
+            ["decode", closed / "a.warrant"],
+            ["receipt", "verify", closed / "r.json"],
+            ["receipt", "verify", "00" * 100, "--root", closed / "k.pub"],
+            ["receipt", "chain", closed / "r.jsonl"],
+            ["doctor", "--home", closed / "ws"],
+        ):
+            status, out, err = tenuo(*command)
+            said = out + err
+            assert status == 1 and "no such file" not in said and "not a hex or base64" not in said, command
+            assert "tenuo init" not in said and "Traceback" not in said, command
+    finally:
+        closed.chmod(0o755)
+
+
+def test_a_dangling_revocation_link_is_not_told_to_create(tmp_path, tenuo):
+    home = tmp_path / "home"
+    tenuo("init", "--dev", "--home", home)
+    (home / "revocations.srl").unlink()
+    (home / "revocations.srl").symlink_to(tmp_path / "gone.srl")
+    status, _, err = tenuo("revocations", "show", "--home", home)
+    assert status == 1 and "is a link to a file that is not there" in err and "revocations create" not in err
 
 
 def test_a_path_under_an_unknown_users_home_is_an_error_not_a_traceback(issued, tenuo):

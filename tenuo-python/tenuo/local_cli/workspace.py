@@ -111,6 +111,9 @@ class Workspace:
         try:
             return read_revocation_list(path)
         except MissingFile:
+            if path.is_symlink():
+                # revocations create cannot write through a link to nowhere.
+                raise MissingFile(f"{path} is a link to a file that is not there; restore its target") from None
             file = "" if path == default else f" --file {shlex.quote(str(path))}"
             file += f" --key {shlex.quote(str(key))}" if key else ""
             create = self.command("revocations create" + file)
@@ -167,7 +170,8 @@ class Workspace:
     def trusted_roots(self):
         paths = sorted((self.path / "trust").glob("*.pub"))
         if not paths:
-            raise DocumentError(f"{self.path}/trust: no trusted issuers; run tenuo trust add --file ISSUER.pub")
+            add = self.command("trust add --file ISSUER.pub")
+            raise DocumentError(f"{self.path}/trust: no trusted issuers; run {add}")
         return [load_public_key(path) for path in paths]
 
     def authorizer(self):

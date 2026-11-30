@@ -462,20 +462,36 @@ def _meant_as_path(text: str) -> bool:
     return len(text) < 128 or re.search(r"[^A-Za-z0-9+/=_-]", text) is not None
 
 
+def _names_a_file(value: str) -> bool:
+    """Whether ``value`` is the path of a file.
+
+    A path this user may not look at is an error, never an inline value or a
+    missing file.
+    """
+    import os
+    import stat
+
+    try:
+        mode = os.stat(os.path.expanduser(value)).st_mode
+    except PermissionError as exc:
+        raise ValueError(f"{value}: {exc.strerror}") from None
+    except (OSError, ValueError):
+        # Not there, or too long or not valid as a path: an inline value.
+        return False
+    return stat.S_ISREG(mode)
+
+
 def _read_if_file(value: str) -> Optional[str]:
     """The text of the file ``value`` names, or None when it names no file.
 
     A file that exists but cannot be read is an error, never an inline value.
     """
-    try:
-        candidate = Path(value).expanduser()
-        if not candidate.is_file():
-            return None
-    except (OSError, ValueError, RuntimeError):
-        # Too long or not valid as a path, or "~user" for no such user: not a file.
+    import os
+
+    if not _names_a_file(value):
         return None
     try:
-        return candidate.read_text(encoding="utf-8")
+        return Path(os.path.expanduser(value)).read_text(encoding="utf-8")
     except UnicodeDecodeError:
         raise ValueError(f"{value}: not a text file") from None
     except OSError as exc:
@@ -1238,11 +1254,7 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
 def _public_key_hex(value: str) -> str:
     """A public key given as hex, base64 or a path to a .pub file, as lowercase hex."""
     text = value.strip()
-    try:
-        is_file = Path(text).expanduser().is_file()
-    except (OSError, ValueError, RuntimeError):
-        is_file = False
-    if is_file:
+    if _names_a_file(text):
         from .local_cli.files import load_public_key
 
         try:
@@ -1712,6 +1724,10 @@ def main(argv=None):
                 healthy = doctor_workspace(args.home)
             except DocumentError as exc:
                 print(f"❌ {exc}")
+                healthy = False
+            except OSError as exc:
+                # A workspace this user may not look into.
+                print(f"❌ {exc.filename}: {exc.strerror}" if exc.filename and exc.strerror else f"❌ {exc}")
                 healthy = False
             if not healthy:
                 sys.exit(1)
