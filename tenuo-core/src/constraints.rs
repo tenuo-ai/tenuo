@@ -941,9 +941,9 @@ impl Constraint {
             }
             // Range can narrow to Exact if value is within range
             (Constraint::Range(parent), Constraint::Exact(child_exact)) => {
-                // Get numeric value from Exact
+                // Checked as the value is held, so a large integer is not rounded into range.
                 match child_exact.value.as_number() {
-                    Some(n) if parent.contains_value(n) => Ok(()),
+                    Some(_) if parent.matches(&child_exact.value)? => Ok(()),
                     Some(n) => Err(Error::ValueNotInRange {
                         value: n,
                         min: parent.min,
@@ -2031,29 +2031,37 @@ impl Range {
     ///
     /// Returns `Ok(false)` for non-numeric values or NaN.
     pub fn matches(&self, value: &ConstraintValue) -> Result<bool> {
-        let n = match value.as_number() {
-            Some(n) => n,
-            None => return Ok(false),
-        };
+        Ok(match value {
+            // An integer is compared as an integer: converting it to a float first
+            // would round one above 2^53 onto its neighbour.
+            ConstraintValue::Integer(i) => self.within(|bound| compare_integer_to_float(*i, bound)),
+            // NaN never matches any range (its comparisons have no ordering)
+            ConstraintValue::Float(f) => self.within(|bound| f.partial_cmp(&bound)),
+            _ => false,
+        })
+    }
 
-        // NaN never matches any range (NaN comparisons always return false)
-        if n.is_nan() {
-            return Ok(false);
-        }
+    /// Whether a value lies within the bounds, given how it orders against a bound.
+    fn within(&self, order: impl Fn(f64) -> Option<std::cmp::Ordering>) -> bool {
+        use std::cmp::Ordering::{Equal, Greater, Less};
 
         let min_ok = match self.min {
             None => true,
-            Some(min) if self.min_inclusive => n >= min,
-            Some(min) => n > min,
+            Some(min) => match order(min) {
+                Some(Greater) => true,
+                Some(Equal) => self.min_inclusive,
+                _ => false,
+            },
         };
-
         let max_ok = match self.max {
             None => true,
-            Some(max) if self.max_inclusive => n <= max,
-            Some(max) => n < max,
+            Some(max) => match order(max) {
+                Some(Less) => true,
+                Some(Equal) => self.max_inclusive,
+                _ => false,
+            },
         };
-
-        Ok(min_ok && max_ok)
+        min_ok && max_ok
     }
 
     /// Validate that `child` is a valid attenuation (subset of parent range).
@@ -2133,24 +2141,34 @@ impl Range {
     ///
     /// Used for Range -> Exact attenuation validation.
     pub fn contains_value(&self, value: f64) -> bool {
-        if value.is_nan() {
-            return false;
-        }
-
-        let min_ok = match self.min {
-            None => true,
-            Some(min) if self.min_inclusive => value >= min,
-            Some(min) => value > min,
-        };
-
-        let max_ok = match self.max {
-            None => true,
-            Some(max) if self.max_inclusive => value <= max,
-            Some(max) => value < max,
-        };
-
-        min_ok && max_ok
+        self.within(|bound| value.partial_cmp(&bound))
     }
+}
+
+/// Order an integer against a float exactly, without converting the integer.
+///
+/// `None` when the float is NaN.
+fn compare_integer_to_float(integer: i64, float: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    if float.is_nan() {
+        return None;
+    }
+    // 2^63: every i64 is below it, and every i64 is at or above its negative.
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if float >= LIMIT {
+        return Some(Less);
+    }
+    if float < -LIMIT {
+        return Some(Greater);
+    }
+    // In range, so the whole part converts exactly; the fraction breaks a tie.
+    let whole = float.trunc();
+    Some(match integer.cmp(&(whole as i64)) {
+        Equal if float > whole => Less,
+        Equal if float < whole => Greater,
+        ordering => ordering,
+    })
 }
 
 impl From<Range> for Constraint {
@@ -2664,33 +2682,29 @@ impl UrlPattern {
     }
 
     /// Check if child_path is a subset of parent_path.
+    ///
+    /// Decided with the matcher that enforces the path, so a child is accepted
+    /// only when every path it matches is one the parent matches.
     fn is_path_subset(parent: &str, child: &str) -> bool {
         if parent == "*" || parent == "/*" {
             return true; // Parent allows any path
         }
-
-        // If parent ends with /*, child must start with parent's prefix
-        if parent.ends_with("/*") {
-            let parent_prefix = &parent[..parent.len() - 1]; // Remove trailing *
-            if child.starts_with(parent_prefix) {
-                return true;
-            }
-            // Also check if child is more specific wildcard
-            if child.ends_with("/*") {
-                let child_prefix = &child[..child.len() - 1];
-                return child_prefix.starts_with(parent_prefix);
-            }
-            return false;
-        }
-
-        // Exact path match or child is more specific
         if parent == child {
             return true;
         }
 
-        // Child has wildcard under parent's exact path
-        if child.starts_with(parent) && child[parent.len()..].starts_with('/') {
-            return true;
+        // A child with no wildcard matches one path: it is inside the parent
+        // exactly when the parent matches that path. A parent with no wildcard
+        // therefore admits only itself.
+        let has_wildcard = |pattern: &str| pattern.contains(['*', '?', '[', ']']);
+        if !has_wildcard(child) {
+            return Self::matches_path_pattern(parent, child);
+        }
+
+        // A wildcard child is inside a "prefix/*" parent when it keeps that prefix.
+        if parent.ends_with("/*") {
+            let parent_prefix = &parent[..parent.len() - 1]; // Remove trailing *
+            return child.starts_with(parent_prefix);
         }
 
         false

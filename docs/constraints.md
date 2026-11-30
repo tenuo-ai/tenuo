@@ -374,7 +374,7 @@ Range.min_value(10)
 ```
 
 > [!WARNING]
-> **Precision Limit**: Bounds are stored as 64-bit floats. Integers larger than 2^53 (9,007,199,254,740,992) will lose precision.
+> **Precision Limit**: Bounds are stored as 64-bit floats, so a bound larger than 2^53 (9,007,199,254,740,992) may not be exactly the number you wrote. An integer argument is compared with the stored bound exactly, without rounding.
 >
 > **For Snowflake IDs or large 64-bit integers**, use `Exact` or `Pattern` constraints on their string representation instead. Do not use `Range` for values > 2^53.
 
@@ -508,7 +508,7 @@ warrant = (Warrant.mint_builder()
 - **Scheme**: Can narrow (any -> https) but not widen (https -> http)
 - **Host**: Can narrow (*.example.com -> api.example.com) but not widen
 - **Port**: Can add restriction but not remove
-- **Path**: Can narrow (/api/* -> /api/v1/*) but not widen
+- **Path**: Can narrow (/api/* -> /api/v1/*) but not widen. A path with no wildcard matches only itself, so it narrows only to itself (/api does not narrow to /api/v1)
 
 ```python
 # Parent: any subdomain, any path

@@ -48,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Delegation checks are stricter for URL paths, large integers in ranges and
+  the depth an issuer warrant allows.** The builder and the verifier apply the
+  same rules. A URL path with no wildcard narrows only to itself. A `Range`
+  compares an integer argument exactly, including above 2^53. A warrant issued
+  under an issuer warrant has a `max_depth` no greater than that warrant's
+  `max_issue_depth`, and a child issuer warrant keeps or lowers the limit.
+  Chains that follow these rules verify as before.
 - Updated `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620). The advisory
   concerns the AVX-512 backend, which Tenuo's builds do not enable.
 
