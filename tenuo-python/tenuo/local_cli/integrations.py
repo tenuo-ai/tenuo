@@ -70,14 +70,14 @@ def local_mcp_client(*, path=None, warrant, key="agent", **kwargs):
     return LocalClient(**kwargs)
 
 
-def local_mcp_verifier(*, path=None, key=None, **kwargs):
+def local_mcp_verifier(*, path=None, key=None, defer_receipts=False, **kwargs):
     from tenuo.mcp.server import MCPVerificationResult, MCPVerifier
     from .files import DocumentError
     from .runtime import LocalAuthority
 
     if kwargs.get("require_warrant", True) is not True or "authorizer" in kwargs or "runtime" in kwargs:
         raise DocumentError("local MCP verification requires warrants and independently loaded trust")
-    authority = LocalAuthority(path=path, key=key)
+    authority = LocalAuthority(path=path, key=key, defer_receipts=defer_receipts)
 
     class LocalVerifier(MCPVerifier):
         """MCPVerifier that rebuilds its authorizer from the workspace before each call."""
@@ -98,4 +98,7 @@ def local_mcp_verifier(*, path=None, key=None, **kwargs):
                     error_type="configuration_error",
                 )
 
-    return LocalVerifier(authorizer=authority.snapshot().authorizer, **kwargs)
+    verifier = LocalVerifier(authorizer=authority.snapshot().authorizer, **kwargs)
+    # With defer_receipts, the caller writes pending receipts with this (it is thread-safe).
+    verifier.flush_receipts = authority.flush
+    return verifier
