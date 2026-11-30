@@ -372,19 +372,17 @@ def _format_as_template(tool_calls: Dict[str, List[Dict[str, Any]]]) -> str:
     if not tool_calls:
         raise ValueError("no authorization events with a tool name were found in the log")
     capabilities: Dict[str, Dict[str, Any]] = {}
-    sometimes: List[str] = []
     for tool, calls in sorted(tool_calls.items()):
         seen: Dict[str, List[Any]] = defaultdict(list)
         for call in calls:
             for field, value in (call or {}).items():
                 seen[field].append(value)
-        capabilities[tool] = {field: _template_constraint(values) for field, values in sorted(seen.items())}
-        sometimes += [
-            # JSON-quoted, so a name from the log cannot break out of the comment line.
-            f"{json.dumps(f'{tool}.{field}')} (in {len(values)} of {len(calls)} calls)"
-            for field, values in sorted(seen.items())
-            if len(values) < len(calls)
-        ]
+        capabilities[tool] = {}
+        for field, values in sorted(seen.items()):
+            constraint = _template_constraint(values)
+            # An argument some calls left out is optional: a call may omit it, and
+            # the constraint applies whenever it is supplied.
+            capabilities[tool][field] = {"optional": constraint} if len(values) < len(calls) else constraint
     document = {"version": 2, "name": "discovered", "ttl": "30m", "capabilities": capabilities}
     WarrantTemplate(document)  # refuse to print a template that would not load
     total = sum(len(calls) for calls in tool_calls.values())
@@ -395,14 +393,6 @@ def _format_as_template(tool_calls: Dict[str, List[Dict[str, Any]]]) -> str:
         "#   tenuo template validate --file THIS_FILE\n"
         "#   tenuo warrant issue --template THIS_FILE --holder agent\n"
     )
-    if sometimes:
-        # A warrant requires every listed argument, so this cannot be drafted away.
-        header += (
-            "#\n"
-            "# These arguments were missing from some recorded calls. A warrant requires\n"
-            "# every argument it lists, so those calls would be refused by this draft:\n"
-            + "".join(f"#   {entry}\n" for entry in sometimes)
-        )
     return header + yaml.safe_dump(document, sort_keys=False)
 
 

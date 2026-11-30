@@ -154,7 +154,9 @@ Constraints support `any`, strings for exact matching, string lists for one-of,
 and numeric ranges such as `1..12000`, `..5000`, or `1..`. Explicit forms include
 `{exact: any}` for the literal string `any`, `{range: {min: 1, max: 5000}}`,
 `{subpath: /data}`, `{pattern: '*.txt'}`, `{regex: '^order-'}`, and
-`{url_pattern: 'https://api.example.com/*'}`. Numeric limits use ranges; booleans,
+`{url_pattern: 'https://api.example.com/*'}`. Wrap any of them in `optional`, as
+in `limit: {optional: 1..50}`, for an argument a call may leave out: the
+constraint applies whenever the argument is supplied. Numeric limits use ranges; booleans,
 nulls, unknown fields, duplicate keys, YAML anchors and aliases are rejected.
 URL matching alone does not provide SSRF protection.
 
@@ -185,9 +187,8 @@ tenuo template validate --file task.yaml
 
 The draft allows what was recorded: one value exactly, a few as a list, absolute
 paths under one directory as a `subpath`, numbers as a range. Anything it could not
-pin is left as `any`, so read it and tighten it before issuing. A warrant
-requires every argument it lists, so the draft names any argument that was
-missing from some of the recorded calls.
+pin is left as `any`, so read it and tighten it before issuing. An argument
+that some of the recorded calls left out is marked `optional`.
 
 ## Issue, inspect and replace warrants
 

@@ -118,7 +118,9 @@ def test_recorded_calls_become_a_warrant_that_allows_them_and_little_else(tmp_pa
             protected.invoke(outside)
 
 
-def test_nulls_and_arguments_missing_from_some_calls_are_not_drafted_away():
+def test_nulls_stay_any_and_arguments_missing_from_some_calls_become_optional():
+    from tenuo import SigningKey
+
     lines = [
         event("list", cursor=None, query="docs"),
         event("list", cursor="next", query="docs"),
@@ -128,10 +130,19 @@ def test_nulls_and_arguments_missing_from_some_calls_are_not_drafted_away():
     text = discover_capabilities(log_lines=lines, output_format="template")
     document = yaml.safe_load(text)
     assert document["capabilities"]["list"] == {"cursor": "any", "query": "docs"}
-    assert document["capabilities"]["search"] == {"limit": "10..10", "query": "docs"}
-    assert '"search.limit" (in 1 of 2 calls)' in text and "would be refused by this draft" in text
-    assert "list.cursor" not in text.split("capabilities:")[0]
-    WarrantTemplate(document)
+    assert document["capabilities"]["search"] == {"limit": {"optional": "10..10"}, "query": "docs"}
+    # The warrant drafted from the log allows every recorded call, and little else.
+    warrant = WarrantTemplate(document).mint(SigningKey.generate(), SigningKey.generate().public_key)
+    assert warrant.optional_fields("search") == ["limit"]
+    for tool, arguments in (
+        ("list", {"cursor": None, "query": "docs"}),
+        ("list", {"cursor": "next", "query": "docs"}),
+        ("search", {"query": "docs", "limit": 10}),
+        ("search", {"query": "docs"}),
+    ):
+        assert warrant.check_constraints(tool, arguments) is None, (tool, arguments)
+    assert warrant.check_constraints("search", {"query": "docs", "limit": 11}) is not None
+    assert warrant.check_constraints("search", {"limit": 10}) is not None, "query is still required"
 
 
 def test_a_name_with_a_line_break_cannot_escape_the_comment():
@@ -139,7 +150,7 @@ def test_a_name_with_a_line_break_cannot_escape_the_comment():
     text = discover_capabilities(log_lines=lines, output_format="template")
     header = text.split("version: 2")[0]
     assert all(line.startswith("#") for line in header.splitlines())
-    assert yaml.safe_load(text)["capabilities"]["search"] == {"a\nb": "1..1", "query": "docs"}
+    assert yaml.safe_load(text)["capabilities"]["search"] == {"a\nb": {"optional": "1..1"}, "query": "docs"}
 
 
 def test_a_value_the_template_reader_refuses_does_not_stop_the_draft(tmp_path):
