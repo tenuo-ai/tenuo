@@ -112,8 +112,10 @@ def test_a_default_outside_the_constraint_is_refused(mode, keys):
 
     assert _check(mode, keys, warrant, sent, {"limit": 50}).allowed
     assert _check(mode, keys, warrant, {"table": "orders", "limit": 5}, {}).allowed
-    # The default does not apply to a call that sends the argument.
-    assert _check(mode, keys, warrant, {"table": "orders", "limit": 5}, {"limit": TOO_MANY}).allowed
+    # A default is passed only for an argument the call left out. One under a
+    # name the call also sent belongs to another argument, and is refused.
+    clash = _check(mode, keys, warrant, {"table": "orders", "limit": 5}, {"limit": 50})
+    assert not clash.allowed and clash.constraint_violated == "limit"
     assert not _check(mode, keys, warrant, {"table": "orders", "limit": 500}, {"limit": 50}).allowed
 
 
@@ -136,7 +138,7 @@ def test_a_default_computed_at_call_time_needs_a_sent_value(mode, keys):
     assert not refused.allowed
     assert refused.constraint_violated == "limit"
     assert "Send a value" in refused.denial_reason
-    assert _check(mode, keys, warrant, {"table": "orders", "limit": 5}, {"limit": COMPUTED}).allowed
+    assert _check(mode, keys, warrant, {"table": "orders", "limit": 5}, {}).allowed
     assert _check(mode, keys, warrant, {"table": "orders"}, {"verbose": COMPUTED}).allowed
 
 
@@ -537,8 +539,6 @@ def test_openai_checks_the_schema_default(keys):
 
 
 def test_google_adk_checks_the_function_default(keys):
-    pytest.importorskip("google.adk")
-
     from tenuo.google_adk import TenuoGuard
 
     root, holder = keys
@@ -996,3 +996,84 @@ def test_openai_reads_a_parsed_call_from_the_model_it_was_validated_into(keys):
     schema = {"properties": {"limit": {"default": 50}}}
     assert _tool_call_defaults(plain, {"export": schema}, "export", {"table": "orders"}) == {"limit": 50}
     assert _tool_call_defaults(None, None, "export", {"table": "orders"}) == {}
+
+
+def test_fastapi_refuses_a_path_value_and_a_query_default_under_one_name(keys):
+    pytest.importorskip("fastapi")
+    from fastapi import Depends, FastAPI, Query
+    from fastapi.testclient import TestClient
+
+    from tenuo.fastapi import SecurityContext, TenuoGuard, configure_tenuo
+
+    root, holder = keys
+    warrant = (
+        Warrant.mint_builder().capability("export", limit=Range(1, 200), _optional=["limit"])
+        .holder(holder.public_key).ttl(600).mint(root)
+    )
+    ran: List[Any] = []
+    app = FastAPI()
+    configure_tenuo(app, trusted_issuers=[root.public_key])
+
+    def page(size: int = Query(TOO_MANY, alias="limit")) -> int:
+        return size
+
+    @app.get("/export/{limit}")
+    def export(limit: int, size: int = Depends(page), ctx: SecurityContext = Depends(TenuoGuard("export"))):
+        ran.append((limit, size))
+        return {}
+
+    def get(url, signed):
+        return TestClient(app).get(
+            url,
+            headers={
+                "X-Tenuo-Warrant": warrant.to_base64(),
+                "X-Tenuo-PoP": base64.b64encode(_proof(warrant, holder, signed)).decode(),
+            },
+        )
+
+    # The path gives 5, but the dependency would run with its own default.
+    assert get("/export/5", {"limit": 5}).status_code != 200
+    assert ran == []
+
+
+def _adk_guard(keys, warrant, **options):
+    from tenuo.google_adk import TenuoGuard
+
+    root, holder = keys
+    return TenuoGuard(warrant=warrant, signing_key=holder, trusted_roots=[root.public_key], **options)
+
+
+def test_google_adk_names_the_refused_default_in_its_denial(keys):
+    warrant = _warrant(keys)
+
+    def export(table: str, limit: int = TOO_MANY) -> str:
+        return "ok"
+
+    denied = _adk_guard(keys, warrant).before_tool(
+        SimpleNamespace(name="export", func=export), {"table": "orders"}, SimpleNamespace(state={})
+    )
+    assert denied is not None
+    assert "limit" in str(denied) and str(TOO_MANY) in str(denied)
+
+
+def test_google_adk_checks_a_default_under_the_name_its_map_gives_it(keys):
+    warrant = _warrant(keys)
+    context = SimpleNamespace(state={})
+    guard = _adk_guard(keys, warrant, arg_map={"export": {"maxRows": "limit"}})
+
+    def export(table: str, maxRows: int = TOO_MANY) -> str:  # noqa: N803
+        return "ok"
+
+    def within(table: str, maxRows: int = 50) -> str:  # noqa: N803
+        return "ok"
+
+    def twice(table: str, maxRows: int = TOO_MANY, limit: int = 50) -> str:  # noqa: N803
+        return "ok"
+
+    sent = {"table": "orders"}
+    assert guard.before_tool(SimpleNamespace(name="export", func=export), dict(sent), context) is not None
+    assert guard.before_tool(SimpleNamespace(name="export", func=within), dict(sent), context) is None
+    # Two defaults under one name cannot both be checked.
+    assert guard.before_tool(SimpleNamespace(name="export", func=twice), dict(sent), context) is not None
+    # Nor can a sent value and a default that is checked under its name.
+    assert guard.before_tool(SimpleNamespace(name="export", func=export), {**sent, "limit": 5}, context) is not None

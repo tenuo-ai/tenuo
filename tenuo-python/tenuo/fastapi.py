@@ -966,7 +966,10 @@ def _handler_defaults(request: Request, sent: Dict[str, Any]) -> Dict[str, Any]:
     found: Dict[str, Any] = {}
     for field in _declared_params(dependant, "query_params"):
         key = field.alias
-        if key in sent or key in request.query_params or key in request.path_params:
+        # Only a value in the query string stops FastAPI from using the
+        # default. The same name from the path or from an extractor is another
+        # value, and the shared check refuses the two under one name.
+        if key in request.query_params:
             continue
         if getattr(field, "required", False):
             continue

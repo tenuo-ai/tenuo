@@ -217,7 +217,7 @@ def defaults_to_check(
     """Pick the defaults the warrant decides for this call.
 
     ``sent`` holds the arguments the tool is handed, and ``defaults`` the
-    values it will use for the rest. Returns ``(values, refusal)``. ``values``
+    values it will use for the rest, so the two share no argument. Returns ``(values, refusal)``. ``values``
     holds the default of each optional argument the call left out. ``refusal`` is ``(argument, reason)``
     when such a default cannot be read. A required argument needs no entry:
     leaving it out is refused whatever the tool's default is.
@@ -227,8 +227,17 @@ def defaults_to_check(
     named = _optional(warrant, tool)
     values: Dict[str, Any] = {}
     for name, value in defaults.items():
-        if value is None or name not in named or name in sent:
+        if value is None or name not in named:
             continue
+        if name in sent:
+            # A default arrives here only for an argument the call left out, so
+            # this one comes from another argument that is checked under the
+            # same name. The sent value and the default cannot both be checked.
+            return {}, (
+                name,
+                f"'{name}' was sent, and the tool also uses a default that is checked under that "
+                "name. Send every argument for that name explicitly.",
+            )
         if value is COMPUTED:
             return {}, (
                 name,
