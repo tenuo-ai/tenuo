@@ -4163,8 +4163,11 @@ impl<'a> IssuanceBuilder<'a> {
             }
         }
 
-        // Validate depth doesn't exceed max_issue_depth
+        // Validate depth doesn't exceed the protocol ceiling or max_issue_depth
         let new_depth = self.issuer.depth() + 1;
+        if new_depth > MAX_DELEGATION_DEPTH {
+            return Err(Error::DepthExceeded(new_depth, MAX_DELEGATION_DEPTH));
+        }
         if let Some(max_issue_depth) = self.issuer.payload.max_issue_depth {
             if new_depth > max_issue_depth {
                 return Err(Error::IssueDepthExceeded {

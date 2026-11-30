@@ -224,3 +224,65 @@ fn test_depth_above_the_ceiling_is_rejected() {
         "unexpected verification error: {err}"
     );
 }
+
+/// A hand-built issuer warrant at `depth`, valid now, so the issuance builder
+/// accepts it as a parent.
+fn raw_issuer(root: &SigningKey, depth: u32) -> Warrant {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_secs();
+    let payload = payload::WarrantPayload {
+        version: 1,
+        warrant_type: warrant::WarrantType::Issuer,
+        id: warrant::WarrantId::from_bytes([8u8; 16]),
+        tools: std::collections::BTreeMap::new(),
+        holder: root.public_key(),
+        issuer: root.public_key(),
+        issued_at: now,
+        expires_at: now + 600,
+        max_depth: MAX_DELEGATION_DEPTH as u8,
+        depth,
+        parent_hash: None,
+        extensions: std::collections::BTreeMap::new(),
+        issuable_tools: Some(vec!["tool".to_string()]),
+        max_issue_depth: None,
+        constraint_bounds: None,
+        clearance: None,
+        session_id: None,
+        agent_id: None,
+        required_approvers: None,
+        min_approvals: None,
+    };
+    sign_raw_payload(&payload, root)
+}
+
+#[test]
+fn test_issuance_stays_within_the_depth_ceiling() {
+    let root = SigningKey::generate();
+    let worker = SigningKey::generate();
+    let issue = |issuer: &Warrant| {
+        issuer
+            .issue_execution_warrant()
+            .expect("issuer warrant")
+            .tool("tool", ConstraintSet::new())
+            .ttl(Duration::from_secs(60))
+            .holder(worker.public_key())
+            .build(&root)
+    };
+
+    // One below the ceiling: the issued warrant sits at depth 64 and decodes.
+    let at_ceiling = issue(&raw_issuer(&root, MAX_DELEGATION_DEPTH - 1)).expect("depth 64 issues");
+    assert_eq!(at_ceiling.depth(), MAX_DELEGATION_DEPTH);
+    let bytes = wire::encode(&at_ceiling).expect("encode");
+    wire::decode(&bytes).expect("an issued depth-64 warrant must decode");
+
+    // At the ceiling: the builder refuses, so it never signs a warrant that
+    // would not decode.
+    let err = issue(&raw_issuer(&root, MAX_DELEGATION_DEPTH)).expect_err("depth 65 must not issue");
+    assert!(
+        matches!(err, Error::DepthExceeded(d, max)
+            if d == MAX_DELEGATION_DEPTH + 1 && max == MAX_DELEGATION_DEPTH),
+        "unexpected issuance error: {err}"
+    );
+}
