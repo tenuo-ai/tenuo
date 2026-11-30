@@ -26,7 +26,6 @@ jobs:
     timeout-minutes: 10
     env:
       PYTHON_DOTENV_DISABLED: '1'
-      TENUO_MAF_SAMPLE: ${{ runner.temp }}/task_scoped_authority_middleware.py
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,8 +40,12 @@ jobs:
           "${RUNNER_TEMP}/sample-venv/bin/python" -m pip check
           "${RUNNER_TEMP}/sample-venv/bin/python" -m pip freeze
       - name: Fetch and verify pinned upstream sample
+        env:
+          TENUO_MAF_SAMPLE: ${{ runner.temp }}/task_scoped_authority_middleware.py
         run: python tests/compatibility/microsoft-agent-framework/fetch_sample.py "$TENUO_MAF_SAMPLE"
       - name: Check authorization and tool execution without model credentials
+        env:
+          TENUO_MAF_SAMPLE: ${{ runner.temp }}/task_scoped_authority_middleware.py
         run: |
           "${RUNNER_TEMP}/sample-venv/bin/python" -I -m pytest tests/compatibility/microsoft-agent-framework/test_sample.py -v --tb=short --junitxml=sample-results.xml
       - name: Upload test results
