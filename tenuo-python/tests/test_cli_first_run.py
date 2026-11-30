@@ -70,6 +70,20 @@ def test_half_a_key_pair_is_restored_not_recreated(tmp_path, tenuo, template):
     assert status == 1 and "agent.pub is missing" in err and "agent.key is there" in err
     assert "key new" not in err
 
+    # A link whose target is gone still blocks key new, on either side of the pair.
+    issue = ("warrant", "issue", "--template", template, "--holder", "agent", "--home", home)
+    (home / "keys" / "agent.key").unlink()
+    (home / "keys" / "agent.key").symlink_to(tmp_path / "gone.key")
+    status, _, err = tenuo(*issue)
+    assert status == 1 and "agent.pub is missing" in err and "key new" not in err
+    (home / "keys" / "agent.key").unlink()
+    (home / "keys" / "agent.pub").symlink_to(tmp_path / "gone.pub")
+    status, _, err = tenuo(*issue)
+    assert status == 1 and "is a link to a file that is not there" in err and "key new" not in err
+    (home / "keys" / "agent.pub").unlink()
+    status, _, err = tenuo(*issue)
+    assert status == 1 and "tenuo key new agent" in err
+
 
 def test_plain_init_lists_the_commands_that_make_the_workspace_usable(tmp_path, tenuo, template):
     home = tmp_path / "my home"  # the printed commands must survive a path with a space

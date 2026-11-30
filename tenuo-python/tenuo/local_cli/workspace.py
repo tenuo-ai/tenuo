@@ -129,9 +129,11 @@ class Workspace:
         except FileNotFoundError:
             if path.parent != self.path / "keys":
                 raise MissingFile(f"{path}: no such key file") from None
+            if path.is_symlink():
+                raise MissingFile(f"{path} is a link to a file that is not there; restore its target") from None
             other = path.with_suffix(".pub" if path.suffix == ".key" else ".key")
-            if other.exists():
-                # key new refuses to overwrite the half that is there.
+            if other.exists() or other.is_symlink():
+                # key new refuses to overwrite the half that is there, a dangling link included.
                 raise MissingFile(
                     f"{path.name} is missing from {path.parent} but {other.name} is there; "
                     f"restore {path.name} to keep this identity"
