@@ -1372,15 +1372,15 @@ class A2AServer:
             # why_denied() nor the Authorizer above can see them.
             skill_def = self._skills.get(skill_id)
             if skill_def:
-                _run_with = {
-                    **{k: v for k, v in _skill_defaults.items() if v is not None and v is not COMPUTED},
-                    **_sent,
-                }
+                _run_with = {**{k: v for k, v in _skill_defaults.items() if v is not None}, **_sent}
                 for param, server_constraint in skill_def.constraints.items():
                     if param in _run_with:
                         value = _run_with[param]
                         try:
-                            constraint_satisfied = self._check_constraint(server_constraint, value, param)
+                            # A default the skill computes when it runs cannot be checked: refuse it.
+                            constraint_satisfied = value is not COMPUTED and self._check_constraint(
+                                server_constraint, value, param
+                            )
                         except Exception as exc:
                             # Core constraints use ValidationError for malformed input
                             # (for example, a non-IP value passed to Cidr). That is an
@@ -1416,7 +1416,7 @@ class A2AServer:
                             raise ConstraintViolationError(
                                 param=param,
                                 constraint_type=type(server_constraint).__name__,
-                                value=value,
+                                value="<default>" if value is COMPUTED else value,
                                 reason="Value does not satisfy server constraint",
                             )
 

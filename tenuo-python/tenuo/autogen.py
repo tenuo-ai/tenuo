@@ -120,11 +120,11 @@ def _extract_auth_args(fn: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -
 
 
 def _call_defaults(fn: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> Dict[str, Any]:
-    """Defaults ``fn`` applies for the parameters this call leaves out."""
-    if len(args) == 1 and not kwargs:
-        payload = args[0]
-        if isinstance(payload, dict) or callable(getattr(payload, "model_dump", None)) or hasattr(payload, "__dict__"):
-            return {}  # One payload object: its fields are the arguments.
+    """Defaults ``fn`` applies for the parameters this call leaves out.
+
+    A single payload object fills the first parameter; the ones after it
+    still take their defaults.
+    """
     return callable_defaults(fn, kwargs, positional=len(args), skip=("self",))
 
 

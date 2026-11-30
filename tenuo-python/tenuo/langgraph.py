@@ -229,10 +229,9 @@ def _observe_unresolved(
 
 def _tool_defaults(request: Any, tool_args: Any) -> Dict[str, Any]:
     """Values the tool will use for arguments this call leaves out."""
-    from ._arg_types import tool_input_schema
-    from ._defaults import schema_defaults
+    from ._defaults import tool_defaults
 
-    return schema_defaults(tool_input_schema(getattr(request, "tool", None)), tool_args or {})
+    return tool_defaults(getattr(request, "tool", None), tool_args or {})
 
 
 def _argument_type_denial(

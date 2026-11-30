@@ -965,17 +965,13 @@ class MCPVerifier:
 
         # Values the tool will use for arguments the call leaves out. The warrant
         # checks the ones it marks optional as if the caller had sent them.
-        from .._defaults import COMPUTED, schema_defaults
+        from .._defaults import extracted_defaults, schema_defaults
 
         tool_defaults = dict(schema_defaults(input_schema, args) if defaults is None else defaults)
         if tool_defaults and self._config is not None:
-            # The warrant names extracted fields, so read the defaults the same way.
-            plain = {k: v for k, v in tool_defaults.items() if v is not None and v is not COMPUTED}
-            try:
-                with_defaults = dict(self._config.extract_constraints(tool_name, {**plain, **args}).constraints)
-                tool_defaults = {k: v for k, v in with_defaults.items() if k not in constraints}
-            except Exception:
-                pass
+            # The warrant names extracted fields, so each default is checked
+            # under the field its argument is read into.
+            tool_defaults = extracted_defaults(self._config, tool_name, tool_defaults)
 
         # ------------------------------------------------------------------
         # Step 2: handle missing warrant

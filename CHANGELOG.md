@@ -70,8 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own default for it, that default is checked against the argument's
   constraint, and the call is refused when it does not fit. This covers FastAPI
   query parameters, FastMCP, the MCP client, A2A skills and their own
-  constraints, Temporal activities, AutoGen, LangGraph, CrewAI, OpenAI and
-  Google ADK; `@guard` and LangChain already checked defaults. A default of
+  constraints, Temporal activities, AutoGen, LangChain, LangGraph, CrewAI,
+  OpenAI and Google ADK; `@guard` already checked every default. A default of
   `None` counts as left out.
 - **`tenuo-control`** does not print an enrollment token given in
   `TENUO_ENROLLMENT_TOKEN`, and release builds require that variable. The

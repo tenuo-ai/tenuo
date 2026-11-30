@@ -606,3 +606,353 @@ def test_an_a2a_skill_constraint_applies_to_the_default_too(keys):
     assert ran == []
     assert "error" not in asyncio.run(send({"table": "orders", "limit": 5}))
     assert ran == [("orders", 5)]
+
+
+# --------------------------------------------------------------------------- less common shapes
+
+
+def test_a_default_holding_nulls_is_still_a_plain_value():
+    def tool(options={"cursor": None}, items=(None, 1)):  # noqa: B006
+        return options, items
+
+    assert callable_defaults(tool, ()) == {"options": {"cursor": None}, "items": [None, 1]}
+
+
+def test_defaults_are_read_from_a_pydantic_model():
+    pydantic = pytest.importorskip("pydantic")
+
+    from tenuo._defaults import model_defaults, tool_defaults
+
+    class Args(pydantic.BaseModel):
+        table: str
+        limit: int = 50
+        stamp: int = pydantic.Field(default_factory=lambda: TOO_MANY)
+        note: Optional[str] = None
+
+    assert model_defaults(Args, {"table"}) == {"limit": 50, "stamp": COMPUTED, "note": None}
+    # A validated instance holds the values in use, including what a factory produced.
+    assert model_defaults(Args(table="orders"), {"table"}) == {"limit": 50, "stamp": TOO_MANY, "note": None}
+    assert model_defaults(Args, {"table", "stamp"}) == {"limit": 50, "note": None}
+    # The schema of a tool does not show a factory's value; the model does.
+    assert tool_defaults(SimpleNamespace(args_schema=Args), {"table"})["stamp"] is COMPUTED
+
+
+def test_defaults_are_named_as_an_extraction_config_names_them():
+    from tenuo._defaults import extracted_defaults
+
+    rules = [
+        {"field": "max_size", "source": "body", "path": "maxSize"},
+        {"field": "row_limit", "source": "body", "path": "query.limit"},
+        {"field": "tenant", "source": "header", "path": "x-tenant"},
+    ]
+    config = SimpleNamespace(tool_rules=lambda tool: rules if tool == "read" else None)
+    defaults = {"maxSize": TOO_MANY, "query": {"limit": 9}, "verbose": True, "x-tenant": "a"}
+    assert extracted_defaults(config, "read", defaults) == {
+        "max_size": TOO_MANY, "row_limit": 9, "verbose": True, "x-tenant": "a",
+    }
+    assert extracted_defaults(config, "read", {"maxSize": COMPUTED, "query": COMPUTED}) == {
+        "max_size": COMPUTED, "row_limit": COMPUTED,
+    }
+    assert extracted_defaults(config, "other", defaults) == defaults
+
+
+CONFIG = """
+version: "1"
+tools:
+  read_file:
+    description: "read_file"
+    constraints:
+      path:
+        from: body
+        path: "path"
+        required: true
+      max_size:
+        from: body
+        path: "maxSize"
+        type: integer
+"""
+
+
+def _read_file_warrant(keys):
+    from tenuo import Subpath
+
+    root, holder = keys
+    return (
+        Warrant.mint_builder()
+        .capability("read_file", path=Subpath("/data"), max_size=Range(0, 2048), _optional=["max_size"])
+        .holder(holder.public_key)
+        .ttl(600)
+        .mint(root)
+    )
+
+
+def test_fastmcp_with_an_extraction_config_checks_the_default_under_its_field(keys, tmp_path):
+    fastmcp = pytest.importorskip("fastmcp")
+    pydantic = pytest.importorskip("pydantic")
+    from fastmcp.exceptions import ToolError
+
+    from tenuo import CompiledMcpConfig, McpConfig
+    from tenuo.mcp import MCPVerifier, TenuoMiddleware
+
+    root, holder = keys
+    warrant = _read_file_warrant(keys)
+    (tmp_path / "config.yaml").write_text(CONFIG)
+    config = CompiledMcpConfig.compile(McpConfig.from_file(str(tmp_path / "config.yaml")))
+
+    def run(default, arguments):
+        ran: List[Any] = []
+        verifier = MCPVerifier(
+            authorizer=Authorizer(trusted_roots=[root.public_key]), config=config, control_plane=False
+        )
+        server = fastmcp.FastMCP("files", middleware=[TenuoMiddleware(verifier)])
+
+        @server.tool()
+        def read_file(path: str, maxSize: int = default) -> str:  # noqa: N803
+            ran.append((path, maxSize))
+            return "ok"
+
+        carrier = {
+            "warrant": warrant.to_base64(),
+            "signature": base64.b64encode(_proof(warrant, holder, arguments, "read_file")).decode(),
+        }
+
+        async def call():
+            async with fastmcp.Client(server) as client:
+                await client.call_tool("read_file", {**arguments, "_tenuo": carrier})
+
+        try:
+            asyncio.run(call())
+        except ToolError:
+            return "refused", ran
+        return "ran", ran
+
+    assert run(TOO_MANY, {"path": "/data/a"}) == ("refused", [])
+    assert run(1024, {"path": "/data/a"}) == ("ran", [("/data/a", 1024)])
+    assert run(TOO_MANY, {"path": "/data/a", "maxSize": 5}) == ("ran", [("/data/a", 5)])
+    computed = pydantic.Field(default_factory=lambda: TOO_MANY)
+    assert run(computed, {"path": "/data/a"}) == ("refused", [])
+
+
+def test_the_mcp_client_names_defaults_as_its_extraction_config_does(tmp_path):
+    pytest.importorskip("mcp")
+    from tenuo import CompiledMcpConfig, McpConfig
+    from tenuo.mcp import SecureMCPClient
+
+    (tmp_path / "config.yaml").write_text(CONFIG)
+    client = SecureMCPClient("python", [])
+    schema = {"properties": {"path": {"type": "string"}, "maxSize": {"type": "integer", "default": TOO_MANY}}}
+    client._tools = [SimpleNamespace(name="read_file", inputSchema=schema, input_schema=schema)]
+    assert client._tool_defaults("read_file", {"path": "/data/a"}) == {"maxSize": TOO_MANY}
+    client.compiled_config = CompiledMcpConfig.compile(McpConfig.from_file(str(tmp_path / "config.yaml")))
+    assert client._tool_defaults("read_file", {"path": "/data/a"}) == {"max_size": TOO_MANY}
+    assert client._checked_names("read_file", {"maxSize": COMPUTED}) == {"max_size": COMPUTED}
+
+
+def test_autogen_checks_the_parameters_after_a_payload(keys):
+    from tenuo import configure
+    from tenuo.autogen import guard_tool
+    from tenuo.exceptions import AuthorizationDenied
+
+    root, holder = keys
+    warrant = _warrant(keys)
+    configure(issuer_key=root, trusted_roots=[root.public_key])
+
+    def run(default):
+        ran: List[Any] = []
+
+        def export(payload: Dict[str, Any], limit: int = default) -> str:
+            ran.append((payload["table"], limit))
+            return "ok"
+
+        try:
+            guard_tool(export, warrant.bind(holder), tool_name="export")({"table": "orders"})
+        except AuthorizationDenied:
+            return "refused", ran
+        return "ran", ran
+
+    assert run(TOO_MANY) == ("refused", [])
+    assert run(50) == ("ran", [("orders", 50)])
+
+
+def test_fastapi_refuses_a_name_declared_with_two_defaults(keys):
+    pytest.importorskip("fastapi")
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+
+    from tenuo.fastapi import SecurityContext, TenuoGuard, configure_tenuo
+
+    root, holder = keys
+    warrant = _warrant(keys)
+    ran: List[Any] = []
+    app = FastAPI()
+    configure_tenuo(app, trusted_issuers=[root.public_key])
+
+    def page(limit: int = 50) -> int:
+        return limit
+
+    @app.get("/export")
+    def export(
+        table: str,
+        limit: int = TOO_MANY,
+        size: int = Depends(page),
+        ctx: SecurityContext = Depends(TenuoGuard("export")),
+    ):
+        ran.append((table, limit, size))
+        return {}
+
+    def get(arguments):
+        return TestClient(app).get(
+            "/export",
+            params=arguments,
+            headers={
+                "X-Tenuo-Warrant": warrant.to_base64(),
+                "X-Tenuo-PoP": base64.b64encode(_proof(warrant, holder, arguments)).decode(),
+            },
+        )
+
+    assert get({"table": "orders"}).status_code != 200
+    assert ran == []
+    assert get({"table": "orders", "limit": 5}).status_code == 200
+    assert ran == [("orders", 5, 5)]
+
+
+def test_an_a2a_skill_constraint_refuses_a_default_it_cannot_read(keys):
+    pytest.importorskip("starlette")
+    import httpx
+
+    from tenuo.a2a import A2AServer
+
+    root, holder = keys
+    warrant = Warrant.mint_builder().capability("export", table=Exact("orders")).holder(holder.public_key).ttl(600).mint(root)
+    ran: List[Any] = []
+    server = A2AServer(
+        name="agent",
+        url="https://agent.example.com",
+        public_key=SigningKey.generate().public_key,
+        trusted_issuers=[root.public_key],
+        audit_log=io.StringIO(),
+        require_audience=False,
+    )
+
+    @server.skill("export", constraints={"limit": Range(1, 200)})
+    async def export(table: str, limit: Any = object()):  # noqa: B008
+        ran.append(table)
+        return "ok"
+
+    async def send(arguments):
+        transport = httpx.ASGITransport(app=server.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+            response = await client.post(
+                "/a2a",
+                json={
+                    "jsonrpc": "2.0",
+                    "method": "task/send",
+                    "params": {"task": {"skill": "export", "arguments": arguments}},
+                    "id": 1,
+                },
+                headers={
+                    "X-Tenuo-Warrant": warrant.to_base64(),
+                    "X-Tenuo-PoP": base64.urlsafe_b64encode(_proof(warrant, holder, arguments)).decode(),
+                },
+            )
+        return response.json()
+
+    assert "error" in asyncio.run(send({"table": "orders"}))
+    assert ran == []
+
+
+def test_langgraph_refuses_a_default_factory_it_cannot_read(keys):
+    pytest.importorskip("langgraph")
+    tools = pytest.importorskip("langchain_core.tools")
+    pydantic = pytest.importorskip("pydantic")
+
+    from tenuo.langgraph import _authorize_tool_request
+
+    root, holder = keys
+    warrant = _warrant(keys)
+    ran: List[Any] = []
+
+    class ExportArgs(pydantic.BaseModel):
+        table: str
+        limit: int = pydantic.Field(default_factory=lambda: TOO_MANY)
+
+    def export(table: str, limit: int = 0) -> str:
+        """Export rows."""
+        ran.append((table, limit))
+        return "ok"
+
+    tool = tools.StructuredTool.from_function(export, args_schema=ExportArgs)
+
+    def run(arguments):
+        request = SimpleNamespace(tool=tool, tool_call={"name": "export", "args": arguments, "id": "call-1"})
+        message = _authorize_tool_request(
+            request,
+            lambda req: tool.invoke(req.tool_call["args"]),
+            bw_factory=lambda req: warrant.bind(holder),
+            trusted_roots=[root.public_key],
+        )
+        return "refused" if getattr(message, "status", None) == "error" else "ran"
+
+    assert run({"table": "orders"}) == "refused"
+    assert ran == []
+    assert run({"table": "orders", "limit": 5}) == "ran"
+    assert ran == [("orders", 5)]
+
+
+def _chat_response(arguments):
+    import json
+
+    call = SimpleNamespace(
+        id="call_0", type="function", function=SimpleNamespace(name="export", arguments=json.dumps(arguments))
+    )
+    message = SimpleNamespace(role="assistant", content=None, tool_calls=[call], function_call=None)
+    return SimpleNamespace(id="r", model="m", choices=[SimpleNamespace(index=0, message=message, finish_reason="tool_calls")])
+
+
+def test_openai_reads_defaults_from_the_tools_the_request_declares(keys):
+    pytest.importorskip("openai")
+    from unittest.mock import MagicMock as Mock
+
+    from tenuo.openai import WarrantDenied, guard
+
+    root, holder = keys
+    warrant = _warrant(keys)
+
+    def run(default, arguments, shape):
+        parameters = {"type": "object", "properties": {"table": {"type": "string"}, "limit": {"type": "integer", "default": default}}}
+        offered = {
+            "chat": {"tools": [{"type": "function", "function": {"name": "export", "parameters": parameters}}]},
+            "responses": {"tools": [{"type": "function", "name": "export", "parameters": parameters}]},
+            "legacy": {"functions": [{"name": "export", "parameters": parameters}]},
+        }[shape]
+        raw = Mock()
+        raw.chat.completions.create.return_value = _chat_response(arguments)
+        client = guard(raw, warrant=warrant, signing_key=holder, trusted_roots=[root.public_key])
+        try:
+            client.chat.completions.create(model="m", messages=[], **offered)
+        except WarrantDenied:
+            return "refused"
+        return "ran"
+
+    for shape in ("chat", "responses", "legacy"):
+        assert run(TOO_MANY, {"table": "orders"}, shape) == "refused", shape
+        assert run(50, {"table": "orders"}, shape) == "ran", shape
+        assert run(TOO_MANY, {"table": "orders", "limit": 5}, shape) == "ran", shape
+
+
+def test_openai_reads_a_parsed_call_from_the_model_it_was_validated_into(keys):
+    pytest.importorskip("openai")
+    pydantic = pytest.importorskip("pydantic")
+
+    from tenuo.openai import _tool_call_defaults
+
+    class Export(pydantic.BaseModel):
+        table: str
+        limit: int = pydantic.Field(default_factory=lambda: TOO_MANY)
+
+    call = SimpleNamespace(function=SimpleNamespace(name="export", parsed_arguments=Export(table="orders")))
+    assert _tool_call_defaults(call, None, "export", {"table": "orders"}) == {"limit": TOO_MANY}
+    plain = SimpleNamespace(function=SimpleNamespace(name="export", arguments="{}"))
+    schema = {"properties": {"limit": {"default": 50}}}
+    assert _tool_call_defaults(plain, {"export": schema}, "export", {"table": "orders"}) == {"limit": 50}
+    assert _tool_call_defaults(None, None, "export", {"table": "orders"}) == {}

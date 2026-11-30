@@ -269,11 +269,9 @@ def _is_agent_adapter(agent: Any) -> bool:
 
 def _hook_tool_defaults(context: Any, args: Any) -> Dict[str, Any]:
     """Values the tool will use for arguments the model left out."""
-    from ._arg_types import tool_input_schema
-    from ._defaults import schema_defaults
+    from ._defaults import tool_defaults
 
-    sent = args if isinstance(args, dict) else {}
-    return schema_defaults(tool_input_schema(getattr(context, "tool", None)), sent)
+    return tool_defaults(getattr(context, "tool", None), args if isinstance(args, dict) else {})
 
 
 def _hook_argument_type_mismatches(context: Any, args: Any) -> List[str]:

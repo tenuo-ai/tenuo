@@ -971,12 +971,17 @@ def _handler_defaults(request: Request, sent: Dict[str, Any]) -> Dict[str, Any]:
         if getattr(field, "required", False):
             continue
         if getattr(getattr(field, "field_info", None), "default_factory", None) is not None:
-            found[key] = COMPUTED
-            continue
-        try:
-            found[key] = readable_default(field.get_default())
-        except Exception:
-            found[key] = COMPUTED
+            value: Any = COMPUTED
+        else:
+            try:
+                value = readable_default(field.get_default())
+            except Exception:
+                value = COMPUTED
+        # The endpoint and a dependency can declare the same name with different
+        # defaults; each receives its own, so no single value can be checked.
+        if key in found and not (found[key] is not COMPUTED and _same_argument_view(found[key], value)):
+            value = COMPUTED
+        found[key] = value
     return found
 
 

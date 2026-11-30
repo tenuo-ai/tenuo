@@ -32,7 +32,7 @@ _PLAIN = (bool, int, float, str)
 
 def _plain(value: Any) -> bool:
     """True for a value a caller could have sent as JSON."""
-    if type(value) in _PLAIN:
+    if value is None or type(value) in _PLAIN:
         return True
     if type(value) in (list, tuple):
         return all(_plain(item) for item in value)
@@ -106,6 +106,95 @@ def schema_defaults(schema: Any, sent: Collection[str], *, fn: Any = None) -> Di
     return found
 
 
+def model_defaults(model: Any, sent: Collection[str]) -> Dict[str, Any]:
+    """Defaults of a pydantic model for the fields a call leaves out.
+
+    Given the model class, a field with a default factory is reported as
+    :data:`COMPUTED`. Given a validated instance, each left-out field is
+    reported with the value the instance holds, which is the value in use.
+    """
+    cls = model if isinstance(model, type) else type(model)
+    fields = getattr(cls, "model_fields", None)
+    if not isinstance(fields, Mapping):
+        fields = getattr(cls, "__fields__", None)  # pydantic 1
+    if not isinstance(fields, Mapping):
+        return {}
+    found: Dict[str, Any] = {}
+    for name, field in fields.items():
+        key = getattr(field, "alias", None) or name
+        if key in sent or name in sent:
+            continue
+        if model is not cls:
+            found[key] = readable_default(getattr(model, name, None))
+            continue
+        if getattr(field, "default_factory", None) is not None:
+            found[key] = COMPUTED
+            continue
+        required = getattr(field, "is_required", None)
+        if required() if callable(required) else getattr(field, "required", False):
+            continue
+        found[key] = readable_default(getattr(field, "default", None))
+    return found
+
+
+def tool_defaults(tool: Any, sent: Collection[str]) -> Dict[str, Any]:
+    """Defaults a framework tool object applies for the arguments a call leaves out.
+
+    Reads the tool's JSON Schema, then its pydantic ``args_schema`` and its
+    function, so a default the schema does not show is still reported.
+    """
+    from ._arg_types import tool_input_schema
+
+    found = schema_defaults(tool_input_schema(tool), sent)
+    args_schema = getattr(tool, "args_schema", None)
+    if isinstance(args_schema, type):
+        for name, value in model_defaults(args_schema, sent).items():
+            if value is COMPUTED:
+                found[name] = COMPUTED
+            else:
+                found.setdefault(name, value)
+    for attribute in ("func", "coroutine", "fn"):
+        function = getattr(tool, attribute, None)
+        if callable(function):
+            for name, value in callable_defaults(function, sent).items():
+                found.setdefault(name, value)
+            break
+    return found
+
+
+def extracted_defaults(config: Any, tool: str, defaults: Mapping[str, Any]) -> Dict[str, Any]:
+    """Rename defaults from a tool's argument names to the names a config extracts.
+
+    With an extraction config the warrant names extracted fields, so a default
+    is checked under the field its argument is read into. A default no rule
+    reads keeps its own name.
+    """
+    tool_rules = getattr(config, "tool_rules", None)
+    rules = tool_rules(tool) if callable(tool_rules) else None
+    if not isinstance(rules, list):
+        return dict(defaults)
+    found: Dict[str, Any] = {}
+    read = set()
+    for rule in rules:
+        if not isinstance(rule, Mapping) or rule.get("source") != "body":
+            continue
+        path = str(rule.get("path", "")).split(".")
+        field = str(rule.get("field", ""))
+        if not field or path[0] not in defaults:
+            continue
+        read.add(path[0])
+        value = defaults[path[0]]
+        for segment in path[1:]:
+            if value is COMPUTED or value is None:
+                break
+            value = value.get(segment) if isinstance(value, dict) else None
+        found[field] = value
+    for name, value in defaults.items():
+        if name not in read:
+            found[name] = value
+    return found
+
+
 def _optional(warrant: Any, tool: str) -> Collection[str]:
     """Arguments the warrant lets a call leave out."""
     optional_fields = getattr(warrant, "optional_fields", None)
@@ -167,6 +256,9 @@ __all__ = [
     "readable_default",
     "callable_defaults",
     "schema_defaults",
+    "model_defaults",
+    "tool_defaults",
+    "extracted_defaults",
     "positional_defaults",
     "defaults_to_check",
     "default_note",
