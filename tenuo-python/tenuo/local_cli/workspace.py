@@ -65,6 +65,14 @@ class Workspace:
                 raise DocumentError(f"config.{section}.{member}: expected a nonempty string")
         return data
 
+    @property
+    def initialized(self):
+        """Whether there is a workspace here."""
+        try:
+            return (self.path / "config.yaml").is_file()
+        except OSError:
+            return False
+
     def init_blocker(self):
         """Why ``tenuo init`` cannot create this workspace, or None when it can."""
         if self.path.exists():

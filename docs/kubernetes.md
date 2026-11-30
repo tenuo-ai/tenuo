@@ -424,9 +424,9 @@ X-Tenuo-Deny-Reason: constraint_violation: path=/etc/passwd not in Pattern(/data
 
 ```bash
 # Decode and inspect warrant contents
-tenuo decode $WARRANT
+tenuo warrant show "$WARRANT"
 
-# Output shows: ID, issuer, holder, tools, TTL, constraints
+# Output shows: ID, issuer, holder, expiry, tools and argument limits
 ```
 
 ---

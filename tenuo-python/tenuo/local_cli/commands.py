@@ -66,7 +66,7 @@ def add_commands(commands, *, doctor=False):
         template.add_argument("--file", required=True)
         if action == "show":
             template.add_argument("--expanded", action="store_true")
-    warrants = group("warrant", "Issue, show, verify, reissue or list warrants")
+    warrants = group("warrant", "Issue, show, check, verify, revoke, reissue or list warrants")
     issue = leaf(warrants, "issue")
     source = issue.add_mutually_exclusive_group(required=True)
     source.add_argument("--template")
@@ -74,12 +74,25 @@ def add_commands(commands, *, doctor=False):
     issue.add_argument("--holder")
     issue.add_argument("--from", dest="parent")
     issue.add_argument("--key")
-    for action in ("show", "verify", "reissue", "review"):
-        text = "Explain what a warrant or YAML template allows, and what gets through" if action == "review" else None
+    texts = {
+        "show": "Print what a warrant or YAML template says",
+        "check": "Say whether a warrant allows one tool call, without running it",
+        "verify": "Check a warrant against this workspace's trust, expiry and revocations",
+        "revoke": "Add a warrant to the signed revocation list",
+        "reissue": "Issue a fresh copy of a root warrant with a new lifetime",
+        "review": "Explain what a warrant or YAML template allows, and what gets through",
+    }
+    for action, text in texts.items():
         sub = leaf(warrants, action, help=text)
         source = sub.add_mutually_exclusive_group(required=True)
-        source.add_argument("--file")
-        source.add_argument("--id", type=name)
+        source.add_argument("warrant", nargs="?", help="Warrant as base64, or a path to a warrant file")
+        source.add_argument("--file", help="Path to a warrant file, or - for standard input")
+        source.add_argument("--id", type=name, help="ID of a warrant in the workspace")
+        if action == "check":
+            sub.add_argument("--tool", "-t", required=True, help="Tool name to check")
+            sub.add_argument("--args", "-a", default="{}", help="Tool arguments as JSON (default: {})")
+        if action == "revoke":
+            sub.add_argument("--key", help="Issuer key name or path")
         if action == "reissue":
             sub.add_argument("--ttl", required=True)
             sub.add_argument("--holder")
@@ -170,18 +183,10 @@ def execute(opts, workspace):
         publish(destination, base64.b64encode(bytes(key.to_bytes())) + b"\n")
         return {"file": str(destination), "fingerprint": fingerprint(key)}
     if opts.command == "revocations":
-        path = opts.file or workspace.path / "revocations.srl"
-        if opts.action != "create":
-            # Names the command that creates this file when it is missing.
-            signed = workspace.revocation_list(path, key=getattr(opts, "key", None))
-        if opts.action != "show":
-            signed = update_revocations(
-                path,
-                workspace.signing_key(opts.key or workspace.config["issuer"]),
-                getattr(opts, "id", []),
-                create=opts.action == "create",
-                trusted_roots=workspace.trusted_roots() if opts.action != "create" else None,
-            )
+        if opts.action == "show":
+            signed = workspace.revocation_list(opts.file)
+        else:
+            signed = revoke(workspace, getattr(opts, "id", []), key=opts.key, path=opts.file, create=opts.action == "create")
         return {
             "version": signed.version,
             "issuer": fingerprint(signed.issuer),
@@ -190,6 +195,21 @@ def execute(opts, workspace):
     if opts.command == "doctor":
         return {"checks": workspace.diagnostics()}
     raise DocumentError("unknown command")
+
+
+def revoke(workspace, ids, *, key=None, path=None, create=False):
+    """Sign a revocation list that also revokes ``ids``; ``create`` starts a new one."""
+    path = path or workspace.path / "revocations.srl"
+    if not create:
+        # Names the command that creates this file when it is missing.
+        workspace.revocation_list(path, key=key)
+    return update_revocations(
+        path,
+        workspace.signing_key(key or workspace.config["issuer"]),
+        ids,
+        create=create,
+        trusted_roots=None if create else workspace.trusted_roots(),
+    )
 
 
 def refuse_workspace_secret(workspace, path, key):
@@ -211,9 +231,10 @@ def warrant_command(opts, workspace):
     from pathlib import Path
     from tenuo.warrant_template import WarrantTemplate, duration
     from .review import brief, review_chain, review_template
-    from .warrants import check, decode_chain, describe, issue, load_chain, reissue, save
+    from .files import meant_as_path, names_a_file
+    from .warrants import check, check_call, decode_chain, describe, issue, load_chain, reissue, save
 
-    if opts.action not in ("show", "review"):
+    if opts.action not in ("show", "review", "check"):
         workspace.config
 
     if opts.action == "issue":
@@ -254,12 +275,37 @@ def warrant_command(opts, workspace):
             except Exception:
                 errors.append({"file": str(path), "error": "Could not decode warrant"})
         return {"warrants": entries, "errors": errors}
-    path = getattr(opts, "file", None) or workspace.path / "warrants" / (opts.id + ".warrant")
-    if str(path) == "-":
+    if opts.action == "revoke" and opts.id:
+        # An ID is enough to revoke: the warrant need not be in this workspace's store.
+        return {"revoked": opts.id, "version": revoke(workspace, [opts.id], key=opts.key).version}
+    given, chain = getattr(opts, "warrant", None), None
+    if given is not None:
+        if not given.strip():
+            raise DocumentError("expected a warrant as base64, or a path to a warrant file")
+        # A value that is itself a warrant is that warrant; anything else is read as a path.
+        try:
+            chain = decode_chain(given)
+        except DocumentError:
+            if not names_a_file(given) and not meant_as_path(given.strip()):
+                raise DocumentError("expected a warrant as base64, or a path to a warrant file") from None
+    path = getattr(opts, "file", None) or given or workspace.path / "warrants" / (opts.id + ".warrant")
+    if chain is None and str(path) != "-":
+        try:
+            Path(path).expanduser()
+        except RuntimeError:
+            # "~user" for a user this machine does not have.
+            raise DocumentError(f"{path}: no such home directory") from None
+    if chain is not None:
+        pass
+    elif str(path) == "-":
         chain = decode_chain(sys.stdin.read(4 * 1024 * 1024 + 1))
     else:
         try:
             chain = load_chain(path)
+        except FileNotFoundError:
+            if not opts.id:
+                raise
+            raise DocumentError(f"no warrant {opts.id} in {workspace.path / 'warrants'}") from None
         except (DocumentError, UnicodeDecodeError):
             # show and review also take a YAML template, whatever the file is called.
             if opts.action not in ("show", "review"):
@@ -277,16 +323,23 @@ def warrant_command(opts, workspace):
         return {"warrant": describe(chain)}
     if opts.action == "review":
         return {"review": review_chain(chain)}
-    if opts.action == "verify":
+    if opts.action == "check":
+        from tenuo.arguments import parse_strict_json
+
         try:
-            workspace.authorizer().verify_chain(chain)
-        except Exception:
-            return {
-                "valid": False,
-                "id": str(chain[-1].id),
-                "error": "Warrant verification failed. Check trust, full chain, expiry and revocations.",
-                "exit_code": 3,
-            }
+            call = parse_strict_json(opts.args)
+        except ValueError:
+            call = None
+        if not isinstance(call, dict):
+            raise DocumentError("--args: expected a JSON object, for example '{\"order_id\": \"A-1001\"}'")
+        return check_call(workspace, chain, opts.tool, call)
+    if opts.action == "revoke":
+        wid = str(chain[-1].id)
+        return {"revoked": wid, "version": revoke(workspace, [wid], key=opts.key).version}
+    if opts.action == "verify":
+        reason = check(workspace, chain).get("verification_error")
+        if reason is not None:
+            return {"valid": False, "id": str(chain[-1].id), "error": reason, "exit_code": 3}
         return {"valid": True, "id": str(chain[-1].id)}
     from .files import operator_lock
 

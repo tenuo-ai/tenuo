@@ -33,6 +33,19 @@ from tenuo import (
 from tenuo.testing import allow_all, deterministic_headers
 
 
+def _warrant_show(warrant, tmp_path, capsys):
+    """Run `tenuo warrant show` on a warrant given as base64; returns (exit status, stdout)."""
+    from tenuo.cli import main
+
+    capsys.readouterr()
+    try:
+        main(["warrant", "show", warrant.to_base64(), "--home", str(tmp_path / "no-workspace")])
+        status = 0
+    except SystemExit as done:
+        status = done.code or 0
+    return status, capsys.readouterr().out
+
+
 def _replace_signed_payload(warrant, key, old, new):
     """Model a Rust/newer issuer without adding a CBOR test dependency."""
     raw = bytes(warrant.to_bytes())
@@ -167,7 +180,7 @@ class TestDebuggingMethods:
             assert "(...)" not in text
 
     @pytest.mark.parametrize("nested", [False, True])
-    def test_explain_preserves_metadata_for_unknown_constraint(self, nested, monkeypatch, capsys):
+    def test_explain_preserves_metadata_for_unknown_constraint(self, nested, tmp_path, capsys):
         from tenuo.exceptions import ValidationError
 
         key = SigningKey.generate()
@@ -190,13 +203,8 @@ class TestDebuggingMethods:
             assert "Constraints: unavailable" in text
             assert "no argument constraints" not in text
 
-        from tenuo import cli
-
-        monkeypatch.setattr(cli, "print_rich_warrant", lambda warrant: False)
-        cli.inspect_warrant(decoded.to_base64())
-        output = capsys.readouterr().out
-        assert "Constraints: unavailable" in output
-        assert "Error inspecting warrant" not in output
+        status, output = _warrant_show(decoded, tmp_path, capsys)
+        assert status == 0 and "read: 'unavailable: a constraint type" in output
 
     @pytest.mark.parametrize("allow_unknown", [False, True])
     @pytest.mark.parametrize("optional", [False, True])
@@ -238,9 +246,7 @@ class TestDebuggingMethods:
         for text in (warrant.explain(), warrant.inspect()):
             assert f"{endpoint}_inclusive=false" in text
 
-    def test_explain_escapes_control_characters(self, monkeypatch, capsys):
-        from tenuo import cli
-
+    def test_explain_escapes_control_characters(self, tmp_path, capsys):
         key = SigningKey.generate()
         tool, field = "read\nFORGED", "path\tFIELD"
         warrant = (
@@ -257,10 +263,8 @@ class TestDebuggingMethods:
             assert "\nFORGED" not in text
             assert "\x1b" not in text
             assert "\t" not in text
-        monkeypatch.setattr(cli, "print_rich_warrant", lambda warrant: False)
-        cli.inspect_warrant(warrant.to_base64())
-        output = capsys.readouterr().out
-        assert "Error inspecting warrant" not in output
+        status, output = _warrant_show(warrant, tmp_path, capsys)
+        assert status == 0 and "FORGED" in output
         assert "\nFORGED" not in output
         assert "\x1b" not in output
 

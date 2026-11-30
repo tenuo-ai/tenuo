@@ -1902,58 +1902,52 @@ $ tenuo warrant issue --template orders.yaml --holder agent
 
 See [Local workspace](local-cli.md) for `key`, `trust`, `revocations`, `template` and `warrant`.
 
-### `tenuo mint`
+### `tenuo warrant show`
 
-Create a test warrant. Uses `TENUO_ROOT_KEY` from the environment. To issue from a YAML template with workspace keys, use `tenuo warrant issue`.
-
-```bash
-tenuo mint --tool <TOOL> [--tool <TOOL>...] [--ttl <TTL>]
-```
-
-| Flag | Description |
-|------|-------------|
-| `--tool`, `-t` | Tool to authorize (repeatable, required) |
-| `--ttl` | Time-to-live (default: `1h`). Examples: `1h`, `30m`, `300s` |
-
-### `tenuo decode`
-
-Decode and inspect a warrant or warrant stack. Auto-detects whether the input is a single warrant or a multi-warrant chain.
+Print what a warrant says: holder, issuer, expiry, tools and argument limits.
 
 ```bash
-tenuo decode <warrant-or-path>
+tenuo warrant show <warrant-or-path>
 ```
 
-The warrant is given as base64 or as a path to a warrant file, such as one
-`tenuo warrant issue --out` wrote. Exit codes: `0` = decoded, `1` = error.
+The warrant is given as a path to a warrant file, as base64, or as `--id ID`
+for one stored in the workspace. Add `--json` for one JSON object.
 
-**Output:**
-```
-Warrant ID: wrt_abc123
-Issuer: pk_xyz...
-Holder: pk_abc...
-Tools: ["search", "read_file"]
-TTL: 3600s (59m remaining)
-Constraints:
-  read_file.path: Pattern("/data/*")
-```
+### `tenuo warrant check`
 
-### `tenuo validate`
-
-Check if a tool call would be authorized by a warrant.
+Say whether a warrant allows one tool call, without running the tool.
 
 ```bash
-tenuo validate <warrant-or-path> --tool <TOOL> [--args <JSON>]
+tenuo warrant check <warrant-or-path> --tool <TOOL> [--args <JSON>]
 ```
-
-The warrant is given as base64 or as a path to a warrant file. A chain is
-checked against its last warrant.
 
 | Flag | Description |
 |------|-------------|
 | `--tool`, `-t` | Tool name to check (required) |
-| `--args`, `-a` | Tool arguments as JSON (default: `{}`) |
+| `--args`, `-a` | Tool arguments as a JSON object (default: `{}`) |
 
-Exit codes: `0` = authorized, `1` = denied or error.
+It checks expiry, the tool and its argument limits and, when a workspace
+exists, trust and revocations. A call that would need an approval is reported
+as `approval: required`. A chain is checked against its last warrant. Proof of
+possession is not checked.
+
+Exit codes: `0` = allowed, `3` = refused (the reason is printed), `1` = error.
+
+### `tenuo warrant revoke`
+
+Add a warrant to the workspace's signed revocation list.
+
+```bash
+tenuo warrant revoke <warrant-or-path>
+tenuo warrant revoke --id <ID>
+```
+
+See [Local workspace](local-cli.md) for `warrant issue`, `verify`, `review`,
+`reissue` and `list`.
+
+> `tenuo decode` and `tenuo validate` still run, as `tenuo warrant show` and
+> `tenuo warrant check`. `tenuo mint`, `tenuo constrain` and `tenuo helper` were
+> removed: issue from a YAML template with `tenuo warrant issue`.
 
 ### `tenuo discover`
 

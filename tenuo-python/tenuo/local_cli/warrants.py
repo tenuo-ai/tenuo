@@ -5,7 +5,16 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-from .files import DocumentError, check_public_material, fingerprint, name, publish, read_bytes
+from .files import (
+    DocumentError,
+    check_public_material,
+    fingerprint,
+    meant_as_path,
+    name,
+    publish,
+    read_bytes,
+    read_if_file,
+)
 
 
 def decode_chain(text):
@@ -25,7 +34,29 @@ def decode_chain(text):
 
 
 def load_chain(path):
-    return decode_chain(read_bytes(path).decode())
+    try:
+        text = read_bytes(path).decode()
+    except UnicodeDecodeError:
+        raise DocumentError(f"{path}: not a text file") from None
+    return decode_chain(text)
+
+
+def read_chain(value):
+    """A warrant given as base64 or as a path to a warrant file. Returns its chain, root first.
+
+    A value that is itself a warrant is that warrant; only a value that is not
+    one is read as a path.
+    """
+    text = value.strip()
+    try:
+        return decode_chain(text)
+    except DocumentError as not_inline:
+        content = read_if_file(text)
+        if content is not None:
+            return decode_chain(content)
+        if meant_as_path(text):
+            raise DocumentError(f"{value}: no such file, and not a warrant") from None
+        raise not_inline from None
 
 
 def encode_chain(chain):
@@ -49,9 +80,20 @@ def _shown(constraint, optional):
 
 
 def describe(chain):
+    from tenuo.exceptions import ValidationError
+
     leaf = chain[-1]
+    try:
+        capabilities = {
+            tool: {arg: _shown(c, arg in leaf.optional_fields(tool)) for arg, c in args.items()}
+            for tool, args in leaf.capabilities.items()
+        }
+    except ValidationError:
+        # Signed by a newer issuer with a constraint type this version does not know.
+        # Say so, and still show everything else.
+        capabilities = {tool: "unavailable: a constraint type this version of tenuo does not know" for tool in leaf.tools}
     gates = {}
-    for tool in leaf.capabilities:
+    for tool in capabilities:
         inspection = leaf.inspect_approval_gate(tool)
         if inspection.is_gated():
             gates[tool] = {"kind": inspection.kind, "arguments": inspection.arguments, "message": inspection.message}
@@ -62,10 +104,7 @@ def describe(chain):
         "expires_at": leaf.expires_at(),
         "expired": leaf.is_expired(),
         "chain": [str(w.id) for w in chain],
-        "capabilities": {
-            tool: {arg: _shown(c, arg in leaf.optional_fields(tool)) for arg, c in args.items()}
-            for tool, args in leaf.capabilities.items()
-        },
+        "capabilities": capabilities,
         "approval_gates": gates,
         "approvers": [fingerprint(k) for k in (leaf.required_approvers() or [])],
         "required_signatures": leaf.approval_threshold(),
@@ -101,6 +140,29 @@ def check(workspace, chain):
     except Exception:
         return {"verified": False, "verification_error": "not valid against local trust, expiry or revocations"}
     return {"verified": True}
+
+
+def check_call(workspace, chain, tool, args):
+    """Whether the warrant allows this call, without running anything.
+
+    Checks expiry, the tool and its argument limits, and, when there is a
+    workspace, trust and revocations. It does not check proof of possession:
+    the answer is about the warrant, not about who presents it.
+    """
+    from tenuo_core import evaluate_approval_gates
+
+    leaf = chain[-1]
+    result = {"allowed": True, "tool": tool, "id": str(leaf.id)}
+    refusal = "expired" if leaf.is_expired() else leaf.check_constraints(tool, args)
+    if refusal is None and workspace.initialized:
+        refusal = check(workspace, chain).get("verification_error")
+    if refusal is not None:
+        return {**result, "allowed": False, "error": refusal, "exit_code": 3}
+    if evaluate_approval_gates(leaf, tool, args):
+        result["approval"] = "required"
+    if not workspace.initialized:
+        result["trust"] = "not checked: no workspace"
+    return result
 
 
 def issue(workspace, template, holder, *, issuer=None, parent=None):
