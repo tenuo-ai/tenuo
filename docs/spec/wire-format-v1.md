@@ -249,7 +249,7 @@ An issuer MUST NOT sign a warrant whose lifetime (`expires_at - issued_at`) is a
 **Rationale:** Authority cannot outlive its source. Prevents time-based privilege escalation.
 
 **Enforcement points:**
-1. **Builder**: Cap child TTL at parent's remaining time; refuse a lifetime above 90 days
+1. **Builder**: Refuse a root warrant lifetime above 90 days; keep a child's expiry within its parent's
 2. **Verifier**: Check expiration doesn't exceed parent; MAY apply a lifetime ceiling set by the deployment
 
 #### I4: Capability Monotonicity
