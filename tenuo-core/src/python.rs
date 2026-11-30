@@ -325,6 +325,13 @@ pub(crate) fn to_py_err(e: crate::error::Error) -> PyErr {
                     ["value", &format!("{:?}-{:?}", min, max), &value.to_string()],
                 ),
             ),
+            crate::error::Error::IntegerNotInRange { value, min, max } => (
+                "ValueNotInRange",
+                PyTuple::new(
+                    py,
+                    ["value", &format!("{:?}-{:?}", min, max), &value.to_string()],
+                ),
+            ),
 
             // CIDR errors
             crate::error::Error::InvalidCidr { cidr, reason } => (

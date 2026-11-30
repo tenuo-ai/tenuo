@@ -647,6 +647,39 @@ impl Warrant {
         self.payload.max_issue_depth
     }
 
+    /// Check that `child` stays within this issuer warrant's `max_issue_depth`.
+    ///
+    /// The limit bounds the `max_depth` of every warrant issued under it. A
+    /// child issuer warrant may keep or lower the limit, never raise or drop it.
+    /// A warrant with no limit accepts any child.
+    pub(crate) fn validate_issue_depth(&self, child: &Warrant) -> Result<()> {
+        let Some(limit) = self.payload.max_issue_depth else {
+            return Ok(());
+        };
+        match child.payload.warrant_type {
+            WarrantType::Issuer => match child.payload.max_issue_depth {
+                Some(child_limit) if child_limit <= limit => Ok(()),
+                Some(child_limit) => Err(Error::IssueDepthExceeded {
+                    depth: child_limit,
+                    max: limit,
+                }),
+                None => Err(Error::MonotonicityViolation(
+                    "child issuer warrant drops the parent's max_issue_depth".to_string(),
+                )),
+            },
+            WarrantType::Execution => {
+                let child_max = child.effective_max_depth();
+                if child_max > limit {
+                    return Err(Error::IssueDepthExceeded {
+                        depth: child_max,
+                        max: limit,
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Get constraint bounds (None for execution warrants).
     pub fn constraint_bounds(&self) -> Option<&ConstraintSet> {
         self.payload.constraint_bounds.as_ref()
@@ -4333,12 +4366,13 @@ impl<'a> IssuanceBuilder<'a> {
             }
             configured as u8
         } else {
-            // Inherit from parent? Or default?
-            // Since this is issuance (creation of EXECUTION warrant), typically we set strict limits.
-            // If parent has a max_depth (u8), we should probably use that or less.
-            // self.issuer.payload.max_depth is the limit of the ISSUER warrant itself.
-            // That limit applies to the DELEGATION chain length.
-            self.issuer.payload.max_depth
+            // Not set: inherit the issuer's own limit, held to its max_issue_depth,
+            // which bounds the max_depth of every warrant it issues.
+            let inherited = self.issuer.payload.max_depth;
+            match self.issuer.payload.max_issue_depth {
+                Some(limit) => inherited.min(u8::try_from(limit).unwrap_or(u8::MAX)),
+                None => inherited,
+            }
         };
 
         let payload = WarrantPayload {

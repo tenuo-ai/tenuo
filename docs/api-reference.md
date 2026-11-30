@@ -971,7 +971,7 @@ Exact("production")       # Only matches "production"
 Constrains numeric values to a range.
 
 > [!WARNING]
-> **Precision Limit**: Range uses 64-bit floats. Integers larger than 2^53 (9,007,199,254,740,992) will lose precision. Use strings for Snowflake IDs.
+> **Precision Limit**: Range stores its bounds as 64-bit floats, so a bound larger than 2^53 (9,007,199,254,740,992) may not be exactly the number you wrote. An integer argument is compared with the stored bound exactly. Use strings for Snowflake IDs.
 
 ```python
 Range(min=0, max=100)     # 0 <= value <= 100
