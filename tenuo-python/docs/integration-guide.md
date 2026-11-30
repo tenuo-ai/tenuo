@@ -1066,3 +1066,9 @@ Study these for patterns and best practices:
 
 - Review [protocol spec](../../docs/spec/protocol-spec-v1.md) for wire format details
 - Ask in [GitHub Discussions](https://github.com/tenuo-ai/tenuo/discussions)
+
+## Microsoft Agent Framework sample
+
+See the [upstream sample compatibility check](../../docs/microsoft-agent-framework.md)
+for Microsoft's task-scoped authority middleware example, pinned package versions,
+CI results, and a reproduction command using the published Tenuo 0.3.9 wheel.
