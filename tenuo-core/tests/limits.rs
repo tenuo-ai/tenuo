@@ -286,3 +286,23 @@ fn test_issuance_stays_within_the_depth_ceiling() {
         "unexpected issuance error: {err}"
     );
 }
+
+#[test]
+fn test_issuance_from_an_issuer_at_the_largest_depth_is_refused() {
+    let root = SigningKey::generate();
+    let worker = SigningKey::generate();
+    let issuer = raw_issuer(&root, u32::MAX);
+
+    let err = issuer
+        .issue_execution_warrant()
+        .expect("issuer warrant")
+        .tool("tool", ConstraintSet::new())
+        .ttl(Duration::from_secs(60))
+        .holder(worker.public_key())
+        .build(&root)
+        .expect_err("must not issue");
+    assert!(
+        matches!(err, Error::DepthExceeded(_, max) if max == MAX_DELEGATION_DEPTH),
+        "unexpected issuance error: {err}"
+    );
+}

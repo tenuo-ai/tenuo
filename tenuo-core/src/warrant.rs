@@ -1641,6 +1641,16 @@ impl Warrant {
     }
 }
 
+/// The depth of a warrant issued under a parent at `parent_depth`.
+///
+/// A warrant built in-process can carry any `u32` depth, so the increment is
+/// checked rather than assumed to fit.
+fn next_depth(parent_depth: u32) -> Result<u32> {
+    parent_depth
+        .checked_add(1)
+        .ok_or(Error::DepthExceeded(parent_depth, MAX_DELEGATION_DEPTH))
+}
+
 /// Count distinct approvers in `approvers`.
 ///
 /// Hash-set based: lists arrive from untrusted wire payloads before the
@@ -2554,7 +2564,7 @@ impl<'a> AttenuationBuilder<'a> {
             approvers.dedup();
         }
 
-        let new_depth = self.parent.depth() + 1;
+        let new_depth = next_depth(self.parent.depth())?;
         if new_depth > MAX_DELEGATION_DEPTH {
             return Err(Error::DepthExceeded(new_depth, MAX_DELEGATION_DEPTH));
         }
@@ -2795,7 +2805,7 @@ impl<'a> AttenuationBuilder<'a> {
             max_depth: effective_max
                 .map(|d| d as u8)
                 .unwrap_or(MAX_DELEGATION_DEPTH as u8),
-            depth: self.parent.depth() + 1, // Increment depth from parent
+            depth: new_depth, // Incremented from parent
             session_id: self.session_id,
             agent_id: self.agent_id,
             issuer: self.parent.authorized_holder().clone(),
@@ -3203,13 +3213,13 @@ impl OwnedAttenuationBuilder {
 
     /// Make this warrant terminal (cannot be delegated further).
     pub fn terminal(mut self) -> Self {
-        self.max_depth = Some(self.parent.depth() + 1);
+        self.max_depth = Some(self.parent.depth().saturating_add(1));
         self
     }
 
     /// Make this warrant terminal (mutable version for FFI).
     pub fn set_terminal(&mut self) {
-        self.max_depth = Some(self.parent.depth() + 1);
+        self.max_depth = Some(self.parent.depth().saturating_add(1));
     }
 
     /// Set or change the agent ID.
@@ -3420,7 +3430,7 @@ impl OwnedAttenuationBuilder {
         // Depth
         let depth = DepthDiff::new(
             self.parent.depth(),
-            self.parent.depth() + 1,
+            self.parent.depth().saturating_add(1),
             self.parent.max_depth(),
         );
 
@@ -3533,7 +3543,7 @@ impl OwnedAttenuationBuilder {
             });
         }
 
-        let new_depth = self.parent.depth() + 1;
+        let new_depth = next_depth(self.parent.depth())?;
 
         let parent_max = self.parent.payload.max_depth as u32;
         let effective_max = match self.max_depth {
@@ -3770,7 +3780,7 @@ impl OwnedAttenuationBuilder {
             issued_at: now_sec,
             expires_at,
             max_depth: effective_max.unwrap_or(MAX_DELEGATION_DEPTH) as u8,
-            depth: self.parent.depth() + 1, // Increment depth from parent
+            depth: new_depth, // Incremented from parent
             session_id: self.session_id,
             agent_id: self.agent_id,
             issuer: signing_key.public_key(),
@@ -4164,7 +4174,7 @@ impl<'a> IssuanceBuilder<'a> {
         }
 
         // Validate depth doesn't exceed the protocol ceiling or max_issue_depth
-        let new_depth = self.issuer.depth() + 1;
+        let new_depth = next_depth(self.issuer.depth())?;
         if new_depth > MAX_DELEGATION_DEPTH {
             return Err(Error::DepthExceeded(new_depth, MAX_DELEGATION_DEPTH));
         }
@@ -4375,7 +4385,7 @@ impl<'a> IssuanceBuilder<'a> {
             issued_at: now_sec,
             expires_at,
             max_depth: effective_max_u8,
-            depth: self.issuer.depth() + 1, // Increment depth from issuer
+            depth: new_depth, // Incremented from issuer
             session_id: self.session_id,
             agent_id: self.agent_id,
             issuer: signing_key.public_key(),
@@ -4585,13 +4595,13 @@ impl OwnedIssuanceBuilder {
 
     /// Make this warrant terminal (cannot be delegated further).
     pub fn terminal(mut self) -> Self {
-        self.max_depth = Some(self.issuer.depth() + 1);
+        self.max_depth = Some(self.issuer.depth().saturating_add(1));
         self
     }
 
     /// Make this warrant terminal (mutable version for FFI).
     pub fn set_terminal(&mut self) {
-        self.max_depth = Some(self.issuer.depth() + 1);
+        self.max_depth = Some(self.issuer.depth().saturating_add(1));
     }
 
     /// Set the session ID (mutable version for FFI).
