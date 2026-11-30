@@ -73,6 +73,9 @@ static_resources:
               transport_api_version: V3
               # If the authorizer is down or slow, deny.
               failure_mode_allow: false
+              # Send a repeated header as separate headers, as the backend receives
+              # it, so the authorizer can refuse one it checks.
+              encode_raw_headers: true
               # Send the JSON body, so the authorizer can read the arguments from it.
               with_request_body:
                 max_request_bytes: 65536

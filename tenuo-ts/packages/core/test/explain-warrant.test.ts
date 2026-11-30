@@ -254,18 +254,19 @@ describe("diagnostic/enforcement boundary", () => {
     await expect(checker.verify(presented, "merge_pr", args)).resolves.toEqual(args);
   });
 
-  it("uses normalized constraints but hashes the original arguments", async () => {
+  it("checks the same arguments it hashes, nulls included", async () => {
     const { checker, tokens, author, authorSession, reviewerKey } = setup();
     const wireArgs = { ...args, omitted: null };
-    // Null unmentioned fields are removed only from the constraint view.
+    // A field the warrant does not name is not dropped for being null: the
+    // diagnostic and the decision are over the call the handler would receive.
     const approval = T.signApproval(author.approvalRequest(authorSession, "merge_pr", wireArgs), reviewerKey, { externalId: "r" });
     const report = checker.explainWarrant(tokens, "merge_pr", wireArgs, { approvals: [approval] });
-    expect(report.constraints.status).toBe("satisfied");
-    expect(report.approvals.status).toBe("satisfied");
-    const presented = author.present(authorSession, "merge_pr", wireArgs, { approvals: [approval] });
-    await expect(checker.verify(presented, "merge_pr", wireArgs)).resolves.toEqual(wireArgs);
-    // Removing null changes the signed request even though constraints still match.
-    expect(checker.explainWarrant(tokens, "merge_pr", args, { approvals: [approval] }).approvals.status).toBe("required");
+    expect(report.constraints.status).toBe("unsatisfied");
+    expect(() => author.present(authorSession, "merge_pr", wireArgs, { approvals: [approval] })).toThrow(/omitted/);
+    // Without the null it is a different request, so that approval does not cover it.
+    const plain = checker.explainWarrant(tokens, "merge_pr", args, { approvals: [approval] });
+    expect(plain.constraints.status).toBe("satisfied");
+    expect(plain.approvals.status).toBe("required");
   });
 
   it("rejects expired approvals even while the warrant remains valid", async () => {
