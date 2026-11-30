@@ -502,19 +502,21 @@ def _load_warrant_arg(value: str) -> list:
     """A warrant given inline or as a path to a warrant file. Returns its chain, root first.
 
     Accepts what ``tenuo warrant issue`` writes (a warrant stack) and a single
-    base64 warrant.
+    base64 warrant. A value that is itself a warrant is that warrant; only a
+    value that is not one is read as a path.
     """
     from .local_cli.warrants import decode_chain
 
     text = value.strip()
-    content = _read_if_file(text)
     try:
-        return decode_chain(text if content is None else content)
-    except ValueError:
-        # A wrapped or PEM warrant decodes above; what is left may be a mistyped path.
-        if content is None and _meant_as_path(text):
+        return decode_chain(text)
+    except ValueError as not_inline:
+        content = _read_if_file(text)
+        if content is not None:
+            return decode_chain(content)
+        if _meant_as_path(text):
             raise ValueError(f"{value}: no such file, and not a warrant") from None
-        raise
+        raise not_inline from None
 
 
 def verify_warrant(warrant_str: str, tool: str, args: Dict[str, Any]) -> bool:
@@ -826,9 +828,17 @@ def _load_receipt_arg(value: str) -> str:
     Also accepts one line of a receipts file (``{"receipt": "..."}``), inline or
     in a file. A receipt is longer than any filename the OS will accept, so
     probing it as a path raises rather than returning False. Treat that as
-    "not a path".
+    "not a path". A value that is itself a receipt is that receipt; only a
+    value that is not one is read as a path.
     """
     text = value.strip()
+    try:
+        import tenuo_core
+
+        tenuo_core.verify_receipt(text)
+        return text
+    except Exception:  # noqa: BLE001
+        pass
     content = _read_if_file(text)
     is_file = content is not None
     if content is not None:
@@ -1252,26 +1262,26 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
 
 
 def _public_key_hex(value: str) -> str:
-    """A public key given as hex, base64 or a path to a .pub file, as lowercase hex."""
-    text = value.strip()
-    if _names_a_file(text):
-        from .local_cli.files import load_public_key
+    """A public key given as hex, base64 or a path to a .pub file, as lowercase hex.
 
+    A value that is itself a key is that key, whatever files the current
+    directory holds; only a value that is not a key is read as a path.
+    """
+    text = value.strip()
+    # Base64 can begin with 0x too, so the prefix comes off only when the value as given is not a key.
+    for candidate in (text, text[2:]) if text[:2].lower() == "0x" else (text,):
         try:
-            key = load_public_key(text)
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ValueError(f"{text}: {getattr(exc, 'strerror', None) or 'not a public key file'}") from None
-    else:
-        try:
-            key = _parse_public_key(text)
-        except ValueError as as_given:
-            # Base64 can begin with 0x too, so the prefix comes off only when the value as given is not a key.
-            if text[:2].lower() != "0x":
-                raise
-            try:
-                key = _parse_public_key(text[2:])
-            except ValueError:
-                raise as_given from None
+            return bytes(_parse_public_key(candidate).to_bytes()).hex()
+        except ValueError:
+            continue
+    if not _names_a_file(text):
+        raise ValueError(f"not a hex or base64 public key, or a public key file: {value!r}")
+    from .local_cli.files import load_public_key
+
+    try:
+        key = load_public_key(text)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{text}: {getattr(exc, 'strerror', None) or 'not a public key file'}") from None
     return bytes(key.to_bytes()).hex()
 
 

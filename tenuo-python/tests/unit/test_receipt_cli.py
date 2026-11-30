@@ -343,7 +343,7 @@ def test_keys_are_accepted_as_hex_base64_or_a_public_key_file(bundle, receipts, 
         assert status == 0 and "embedded chain verifies to your root" in out, form
 
     status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", "zz")
-    assert status == 1 and "not a hex or base64 public key" in out
+    assert status == 1 and "not a hex or base64 public key" in out and "'zz'" in out
 
     # Base64 may begin with 0x; that is the key, not a hex prefix.
     from tenuo.cli import _public_key_hex
@@ -358,6 +358,15 @@ def test_keys_are_accepted_as_hex_base64_or_a_public_key_file(bundle, receipts, 
     tricky = next(raw for raw in (bytes.fromhex("d31d") + bytes([i]) + bytes(29) for i in range(256)) if is_key(raw))
     assert base64.b64encode(tricky).decode().startswith("0x")
     assert _public_key_hex(base64.b64encode(tricky).decode()) == tricky.hex()
+
+    # A value that is a key is that key, even when a file of the same name holds another one.
+    other = SigningKey.generate().public_key
+    (tmp_path / root.hex()).write_text(other.to_pem())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(tmp_path)
+        assert _public_key_hex(root.hex()) == root.hex()
+        status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", root.hex())
+        assert status == 0 and "embedded chain verifies to your root" in out
 
     # A key file that cannot be read is an error message, not a traceback.
     unreadable = tmp_path / "binary.pub"
