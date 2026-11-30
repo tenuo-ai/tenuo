@@ -67,10 +67,16 @@ class Workspace:
 
     @property
     def initialized(self):
-        """Whether there is a workspace here."""
+        """Whether there is a workspace here.
+
+        Only a workspace that is not there counts as absent. One this user may
+        not look into is an error, so a caller never mistakes it for none.
+        """
+        import stat
+
         try:
-            return (self.path / "config.yaml").is_file()
-        except OSError:
+            return stat.S_ISREG(os.stat(self.path / "config.yaml").st_mode)
+        except (FileNotFoundError, NotADirectoryError):
             return False
 
     def init_blocker(self):

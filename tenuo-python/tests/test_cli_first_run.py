@@ -287,6 +287,19 @@ def test_a_path_this_user_may_not_look_at_is_reported_as_such(issued, tenuo, tmp
         closed.chmod(0o755)
 
 
+@pytest.mark.skipif(os.geteuid() == 0 if hasattr(os, "geteuid") else True, reason="root reads everything")
+def test_check_does_not_skip_trust_for_a_workspace_it_may_not_read(issued, tenuo):
+    home, warrant = issued
+    assert tenuo("warrant", "revoke", warrant, "--home", home)[0] == 0
+    home.chmod(0)
+    try:
+        status, out, err = tenuo("warrant", "check", warrant, "--tool", "get_order", "--args", '{"order_id": "A-1001"}', "--home", home)
+    finally:
+        home.chmod(0o700)
+    # Not "allowed, trust not checked": the workspace is there and would refuse this warrant.
+    assert status == 1 and "allowed" not in out + err and "Permission denied" in err
+
+
 def test_a_dangling_revocation_link_is_not_told_to_create(tmp_path, tenuo):
     home = tmp_path / "home"
     tenuo("init", "--dev", "--home", home)

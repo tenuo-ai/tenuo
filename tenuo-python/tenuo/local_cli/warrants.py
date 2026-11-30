@@ -83,15 +83,22 @@ def describe(chain):
     from tenuo.exceptions import ValidationError
 
     leaf = chain[-1]
+    # Signed by a newer issuer with a constraint type this version does not know:
+    # say so, and still show everything else.
+    unknown = "unavailable: a constraint type this version of tenuo does not know"
     try:
+        # An issuer warrant has no capabilities of its own; its authority is in the issuer fields below.
         capabilities = {
             tool: {arg: _shown(c, arg in leaf.optional_fields(tool)) for arg, c in args.items()}
-            for tool, args in leaf.capabilities.items()
+            for tool, args in (leaf.capabilities or {}).items()
         }
     except ValidationError:
-        # Signed by a newer issuer with a constraint type this version does not know.
-        # Say so, and still show everything else.
-        capabilities = {tool: "unavailable: a constraint type this version of tenuo does not know" for tool in leaf.tools}
+        capabilities = {tool: unknown for tool in leaf.tools or []}
+    try:
+        bounds = leaf.constraint_bounds_dict()
+        bounds = repr(bounds) if bounds is not None else None
+    except ValidationError:
+        bounds = unknown
     gates = {}
     for tool in capabilities:
         inspection = leaf.inspect_approval_gate(tool)
@@ -117,7 +124,7 @@ def describe(chain):
         "agent_id": leaf.agent_id(),
         "issuable_tools": leaf.issuable_tools,
         "max_issue_depth": leaf.max_issue_depth,
-        "constraint_bounds": repr(leaf.constraint_bounds_dict()) if leaf.constraint_bounds_dict() is not None else None,
+        "constraint_bounds": bounds,
     }
 
 
@@ -153,14 +160,16 @@ def check_call(workspace, chain, tool, args):
 
     leaf = chain[-1]
     result = {"allowed": True, "tool": tool, "id": str(leaf.id)}
+    # A workspace that cannot be examined raises here; it is never treated as absent.
+    in_workspace = workspace.initialized
     refusal = "expired" if leaf.is_expired() else leaf.check_constraints(tool, args)
-    if refusal is None and workspace.initialized:
+    if refusal is None and in_workspace:
         refusal = check(workspace, chain).get("verification_error")
     if refusal is not None:
         return {**result, "allowed": False, "error": refusal, "exit_code": 3}
     if evaluate_approval_gates(leaf, tool, args):
         result["approval"] = "required"
-    if not workspace.initialized:
+    if not in_workspace:
         result["trust"] = "not checked: no workspace"
     return result
 

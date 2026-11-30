@@ -206,6 +206,28 @@ class TestDebuggingMethods:
         status, output = _warrant_show(decoded, tmp_path, capsys)
         assert status == 0 and "read: 'unavailable: a constraint type" in output
 
+    def test_show_prints_an_issuer_warrant_even_with_unknown_bounds(self, tmp_path, capsys):
+        key = SigningKey.generate()
+        issuer = (
+            Warrant.mint_builder()
+            .issuable_tools(["read"])
+            .constraint_bound("path", Exact("future-value"))
+            .holder(key.public_key)
+            .ttl(3600)
+            .mint(key)
+        )
+        # An issuer warrant has no capabilities of its own.
+        assert issuer.capabilities is None
+        status, output = _warrant_show(issuer, tmp_path, capsys)
+        assert status == 0 and "warrant_type: issuer" in output and "capabilities: {}" in output
+        assert "future-value" in output and "unavailable" not in output
+
+        exact = b"\x82\x01\xa1\x65value\x6cfuture-value"
+        newer = _replace_signed_payload(issuer, key, exact, b"\x82\x17" + exact[2:])
+        status, output = _warrant_show(newer, tmp_path, capsys)
+        assert status == 0 and "warrant_type: issuer" in output
+        assert "constraint_bounds: 'unavailable: a constraint type" in output
+
     @pytest.mark.parametrize("allow_unknown", [False, True])
     @pytest.mark.parametrize("optional", [False, True])
     def test_explain_distinguishes_argument_policy(self, allow_unknown, optional):
