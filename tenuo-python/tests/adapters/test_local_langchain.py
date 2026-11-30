@@ -466,3 +466,17 @@ def test_the_audit_line_names_the_warrant_by_its_id(local, capsys):
     assert [event["warrant_id"] for event in events if event.get("event_type") == "authorization_success"] == [
         str(load_chain(path)[-1].id)
     ]
+
+
+def test_a_refusal_recorded_in_a_scope_is_written_when_that_scope_ends(local):
+    from tenuo.local_cli.runtime import LocalAuthority
+
+    workspace, path, _ = local
+    authority = LocalAuthority(path=workspace.path, warrant=path)
+    args = {"order_id": "A-1001", "amount_cents": 9000}
+    with authority.scope("refund", args) as snapshot:
+        # Another call reloaded a different trust set meanwhile, so the authority's
+        # current runtime is no longer the one this scope bound.
+        authority._runtime_for = ("another trust set",)
+        authority.record_refusal(snapshot, "refund", args, "approval_required")
+    assert _decisions(workspace) == [("deny", "approval-required")]

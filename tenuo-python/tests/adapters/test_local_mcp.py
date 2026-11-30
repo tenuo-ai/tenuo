@@ -170,8 +170,10 @@ async def test_a_client_call_that_is_held_or_revoked_leaves_a_receipt(local_mcp,
     ) as client:
         await client.call_tool("refund", {"order_id": "A-1001", "amount_cents": 500})
         # Gated, with no approvals and no approval handler: it does not reach the server.
-        with pytest.raises(ApprovalRequired):
-            await client.call_tool("refund", {"order_id": "A-1001", "amount_cents": 9000})
+        # A whole-number float is normalised before it is signed; the receipt must commit
+        # to the same arguments as the approval request, or the two cannot be matched.
+        with pytest.raises(ApprovalRequired) as held:
+            await client.call_tool("refund", {"order_id": "A-1001", "amount_cents": 9000.0})
         update_revocations(workspace.path / "revocations.srl", workspace.signing_key("issuer"), [warrant.id])
         with pytest.raises(RevokedError):
             await client.call_tool("refund", {"order_id": "A-1001", "amount_cents": 500})
@@ -184,3 +186,6 @@ async def test_a_client_call_that_is_held_or_revoked_leaves_a_receipt(local_mcp,
         ("deny", "approval-required"),
         ("deny", "warrant-revoked"),
     ]
+    committed, requested = payloads[1].request_hash, held.value.request.request_hash
+    as_hex = lambda value: value if isinstance(value, str) else bytes(value).hex()  # noqa: E731
+    assert as_hex(committed) == as_hex(requested)

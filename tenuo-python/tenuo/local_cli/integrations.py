@@ -1,6 +1,17 @@
 """Optional framework factories; imports happen only for the selected adapter."""
 
 
+def _requested(held, arguments):
+    """The arguments an approval request was made for.
+
+    The SDK may normalise them before hashing the request (a whole-number float
+    becomes an integer). A receipt for the held call commits to these, so it
+    carries the same request hash as the approval request it belongs to.
+    """
+    requested = getattr(getattr(held, "request", None), "arguments", None)
+    return requested if isinstance(requested, dict) else arguments
+
+
 def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
     from contextvars import ContextVar
 
@@ -25,9 +36,9 @@ def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
                 token = current.set(snapshot)
                 try:
                     super()._check_authorization(arguments)
-                except ApprovalRequired:
+                except ApprovalRequired as held:
                     # Held with no one to approve it: the call does not run, so record that.
-                    authority.record_refusal(snapshot, self.name, arguments, "approval_required")
+                    authority.record_refusal(snapshot, self.name, _requested(held, arguments), "approval_required")
                     raise
                 finally:
                     current.reset(token)
@@ -37,8 +48,8 @@ def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
                 token = current.set(snapshot)
                 try:
                     await super()._acheck_authorization(arguments)
-                except ApprovalRequired:
-                    authority.record_refusal(snapshot, self.name, arguments, "approval_required")
+                except ApprovalRequired as held:
+                    authority.record_refusal(snapshot, self.name, _requested(held, arguments), "approval_required")
                     raise
                 finally:
                     current.reset(token)
@@ -66,9 +77,9 @@ def local_mcp_client(*, path=None, warrant, key="agent", **kwargs):
             with authority.scope(tool_name, arguments) as snapshot:
                 try:
                     return await super().call_tool(tool_name, arguments, True, inject_warrant, *args, **options)
-                except ApprovalRequired:
+                except ApprovalRequired as held:
                     # Held with no one to approve it: the call was not sent, so record that.
-                    authority.record_refusal(snapshot, tool_name, arguments, "approval_required")
+                    authority.record_refusal(snapshot, tool_name, _requested(held, arguments), "approval_required")
                     raise
 
         def create_protected_tool(self, mcp_tool):

@@ -22,6 +22,8 @@ class Snapshot:
     # Why the selected warrant is not valid right now (revoked, expired, issuer
     # no longer trusted), when the caller asked for that instead of an exception.
     refusal: object = None
+    # The Runtime this snapshot's call is bound to, once a scope has bound one.
+    runtime: object = None
 
 
 class LocalAuthority:
@@ -126,7 +128,10 @@ class LocalAuthority:
         if snapshot.key is None or not snapshot.chain:
             return None
         try:
-            runtime = self._runtime_with(snapshot)
+            # The scope's own runtime, so the receipt is written when that scope ends
+            # even if another call replaced the authority's runtime meanwhile. One is
+            # selected here only for a refusal that comes before a scope is bound.
+            runtime = snapshot.runtime or self._runtime_with(snapshot)
             runtime.collect_result(
                 SimpleNamespace(
                     tool=tool,
@@ -250,7 +255,7 @@ class LocalAuthority:
         if snapshot.key is None:
             yield snapshot
             return
-        runtime = self._runtime_with(snapshot)
+        runtime = snapshot.runtime = self._runtime_with(snapshot)
         try:
             if snapshot.chain:
                 with runtime.session_scope(runtime.session_from_wire(snapshot.chain)):
