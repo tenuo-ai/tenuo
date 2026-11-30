@@ -261,7 +261,7 @@ Constraints form a partial order. Attenuation moves toward more restrictive type
 
 Constraints are CBOR arrays: `[type_id, value]`
 
-The `value` is a map of the type's members. The exceptions are `Cidr` and `UrlPattern`, whose value is a text string, and `Wildcard`, whose value is `null`. Every member of a type is present; an unset bound or list is `null`. wire-format-v1.md §6 lists every shape.
+The `value` is a map of the type's members. The exceptions are `Cidr` and `UrlPattern`, whose value is a text string, and `Wildcard`, whose value is `null`. Encoders write every member of a type, with `null` for an unset bound or list. The one exception is `Cel`, which omits `parent_expression` when it is unset. wire-format-v1.md §6 lists every shape.
 
 ```
 Exact(1):       [1, {"value": "/data/q3.pdf"}]
@@ -376,14 +376,16 @@ Every child warrant is cryptographically bound to its parent via hash of the par
 |--------|-------|--------|--------|
 | Execution | Execution | ALLOWED | `tools` attenuation (I4), clearance |
 | Issuer | Issuer | ALLOWED | `issuable_tools` subset, `constraint_bounds` attenuation, clearance |
-| Issuer | Execution | ALLOWED | Issuance rules (§2.4), clearance, no self-issuance (§5.4) |
+| Issuer | Execution | ALLOWED | Issuance rules (§2.4), clearance, holder separation (below) |
 | Execution | Issuer | REJECTED | An execution warrant cannot grant issuing authority |
+
+**Holder separation:** For Issuer → Execution, the child's `holder` MUST differ from the parent's `holder` and from the parent's `issuer`.
 
 For `tools`, a child entry is checked against the parent entry of the same name, or against the parent's `*` entry when the parent has no entry of that name. A child `*` entry MUST also be a valid attenuation of every parent entry for a tool the child does not name.
 
 ### 4.8 Approvals
 
-A child MUST NOT remove or weaken an approval gate (§6.2) that applies to a tool the child retains. A child that carries gates MUST keep every key in the parent's `required_approvers`, and its threshold MUST be at least the parent's threshold plus the number of approvers it adds.
+A child MUST NOT remove or weaken an approval gate (§6.2) that applies to a tool the child retains. A child that carries gates MUST keep every key in the parent's `required_approvers`, and its threshold MUST be at least the parent's threshold plus the number of approvers it adds. When the parent names no approvers, a child that retains one of the parent's gates MUST NOT name any.
 
 ---
 
@@ -437,6 +439,8 @@ def verify_chain(stack, trusted_roots, now, revoked_ids=frozenset(), clock_toler
         if w.issued_at() > now + clock_tolerance:
             raise IssuedInFuture(w.id())
         assert w.expires_at() > w.issued_at()
+        if w.depth() > MAX_DELEGATION_DEPTH:  # 64 (§9)
+            raise DepthExceeded(w.id())
 
     # Verify each link
     for i in range(1, len(stack)):
@@ -490,7 +494,7 @@ if chain[0].issuer() not in verifier.trusted_roots:
 | Same warrant ID twice | BLOCKED (cycle detection) |
 | Holder A->B->A (different warrants) | ALLOWED (monotonicity makes it safe) |
 | Self-delegation (Execution-->Execution) | ALLOWED (holder can narrow their own capabilities) |
-| Self-issuance (Issuer-->Execution) | BLOCKED (enforces separation between planners who delegate and workers who execute) |
+| Self-issuance (Issuer-->Execution) | BLOCKED: the execution warrant's holder is neither the issuer warrant's holder nor its issuer (enforces separation between planners who delegate and workers who execute) |
 
 ---
 

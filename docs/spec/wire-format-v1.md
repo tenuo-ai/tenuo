@@ -237,7 +237,7 @@ Child3: depth=3, max_depth=3  → TERMINAL: Can use, cannot delegate (3 >= 3)
 
 **Enforcement points:**
 1. **Builder**: Verify `parent.depth < parent.max_depth` (delegation allowed), increment depth, ensure `≤ 64`
-2. **Verifier**: Reject if `child.depth != parent.depth + 1` or `child.depth > parent.max_depth`
+2. **Verifier**: Reject if `child.depth != parent.depth + 1` or `child.depth > parent.max_depth`. Reject any warrant with `depth > 64`, including a root and a warrant presented alone
 
 #### I3: TTL Monotonicity
 ```
@@ -638,7 +638,7 @@ missing or trailing tuple elements rather than silently ignoring them.
 |----|------|-------------|-------------|
 | 128 | Shlex | `{allow: [string]}` | Shell command safety (see notes) |
 
-**Members on the wire:** Encoders write every member of Range, Subpath and UrlSafe. An unset bound or list is `null`. Floats use the shortest IEEE 754 form that preserves the value.
+**Members on the wire:** Encoders write every member of Range, Subpath and UrlSafe. An unset bound or list is `null`. Cel omits `parent_expression` when it is unset. Floats use the shortest IEEE 754 form that preserves the value.
 
 **Range precision note:** `Range` (ID 3) uses `f64` bounds. Converting `i64` values larger than 2^53 (9,007,199,254,740,992) to `f64` loses precision. For practical use cases (monetary amounts, counts, file sizes), this is not a concern. For very large integer constraints (e.g., snowflake IDs), use `Exact` or `OneOf` instead.
 
@@ -682,9 +682,9 @@ missing or trailing tuple elements rather than silently ignoring them.
 | **Contains** | Contains | IFF | `parent.required ⊆ child.required` (can only add requirements) |
 | **Subset** | Subset | IFF | `child.allowed ⊆ parent.allowed` (can only shrink allowed set) |
 | **All** | All | IFF | Each parent clause has corresponding child clause that is ≤ strict; may add clauses |
-| **All** | Exact | IFF | Every parent clause matches the child value |
+| **All** | Exact | IFF | The parent has at least one clause, and every parent clause matches the child value |
 | **Any** | Any | IFF | Every child alternative is a valid attenuation of some parent alternative. If evaluating any parent alternative can fail with an error, the child MUST equal the parent. |
-| **Not** | Not | IFF | Direction is inverted: `parent.constraint` MUST be a valid attenuation of `child.constraint`. The child's inner constraint MUST NOT judge a kind of value the parent's does not, and MUST keep inner rules whose evaluation can fail. |
+| **Not** | Not | IFF | Direction is inverted: `parent.constraint` MUST be a valid attenuation of `child.constraint`. The child's inner constraint MUST NOT judge a kind of value the parent's does not, and MUST keep inner rules whose evaluation can fail. Neither of these two restrictions applies when the child's inner constraint is `Wildcard`: `Not(Wildcard)` admits no value. |
 | **Cel** | Cel | IFF | `child.expr == "(parent.expr) && (extra)"` (parenthesized conjunction only; bare `||` after `&&` is rejected) |
 | **Subpath** | Subpath | IFF | `child.root` is subpath of `parent.root` |
 | **Subpath** | Subset | IFF | Every allowed item is a string satisfying the parent Subpath |
@@ -695,6 +695,9 @@ missing or trailing tuple elements rather than silently ignoring them.
 | **Shlex** | Exact | IFF | `parent.matches(child.value)` |
 
 **All unlisted (Parent, Child) pairs are INVALID and MUST be rejected.**
+
+An `All` with no clauses is invalid. It authorizes no value, and no child is a
+valid attenuation of it.
 
 Subpath (type 17) accepts a path string or a list of path strings. Every list
 element MUST satisfy the same scalar containment check; nested lists and
