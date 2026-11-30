@@ -676,8 +676,13 @@ f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c061a65920080\
 6b31199e57ca87953ce814a178c6e018835c8a24c50afbc4bcdc8d485a9d5a0c";
 
     let expected_pop_sig_hex = "\
-84f11618ec5b7234287e3fc1dbb6f8c18de9aab1ad60d8bc3e26ba293814a062\
-0cae3be2c96baf7698ef959105231d2b4eee57fa247a56c11170d100e66d6f0a";
+ce6f37b3243c86c322cead9abe8a011a9c05554fd44a6dbb1114dfc129ef5a00\
+b9a1aa0787972c7be49bcd5f6383f67ca2e1752e2c0ae7d2c015d7c3dadb8101";
+
+    let expected_pop_challenge_hex = "\
+8478203031393437316638303030303730303038303030303030303030303030\
+30363069726561645f66696c6581826470617468702f646174612f7265706f72\
+742e7064661a65920080";
 
     let control_plane = control_plane_key();
     let worker = worker_key();
@@ -726,41 +731,71 @@ f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c061a65920080\
         "A.6 signature mismatch"
     );
 
-    // Generate PoP signature
+    // Build the PoP through the code path a holder uses.
     const POP_CONTEXT: &[u8] = b"tenuo-pop-v1";
     const POP_TIMESTAMP_WINDOW: i64 = (ISSUED_AT as i64 / 30) * 30;
 
-    let pop_challenge = (
-        warrant.id().to_string(),
-        "read_file".to_string(),
-        vec![("path".to_string(), "/data/report.pdf".to_string())],
-        POP_TIMESTAMP_WINDOW,
+    let mut args = std::collections::HashMap::new();
+    args.insert(
+        "path".to_string(),
+        ConstraintValue::String("/data/report.pdf".to_string()),
     );
 
-    let mut challenge_bytes = Vec::new();
-    ciborium::ser::into_writer(&pop_challenge, &mut challenge_bytes)
-        .expect("Failed to serialize challenge");
+    let pop_preimage = warrant
+        .pop_preimage("read_file", &args, POP_TIMESTAMP_WINDOW, 30)
+        .expect("Failed to build PoP preimage");
+    assert_eq!(
+        hex::encode(&pop_preimage),
+        format!("{}{}", hex::encode(POP_CONTEXT), expected_pop_challenge_hex),
+        "A.6 PoP preimage mismatch"
+    );
 
-    let mut pop_preimage = Vec::new();
-    pop_preimage.extend_from_slice(POP_CONTEXT);
-    pop_preimage.extend_from_slice(&challenge_bytes);
-
-    let pop_signature = worker.sign(&pop_preimage);
-
+    let pop_signature = warrant
+        .sign_with_timestamp(&worker, "read_file", &args, Some(POP_TIMESTAMP_WINDOW))
+        .expect("Failed to sign PoP");
     assert_eq!(
         hex::encode(pop_signature.to_bytes()),
         expected_pop_sig_hex,
         "A.6 PoP signature mismatch"
     );
 
-    // Verify PoP signature
+    // The signed message is the warrant context followed by the preimage.
+    let mut signed_message = tenuo::SIGNATURE_CONTEXT.to_vec();
+    signed_message.extend_from_slice(&pop_preimage);
     assert!(
         worker
             .public_key()
-            .verify(&pop_preimage, &pop_signature)
+            .verify_raw(&signed_message, &pop_signature)
             .is_ok(),
-        "A.6 PoP signature should verify"
+        "A.6 PoP signature should verify over the signed message"
     );
+
+    // The published signature passes the verifier at the published instant,
+    // and only for the holder's key.
+    assert!(
+        warrant
+            .verify_pop_as_of(
+                "read_file",
+                &args,
+                Some(&pop_signature),
+                30,
+                5,
+                POP_TIMESTAMP_WINDOW
+            )
+            .is_ok(),
+        "A.6 PoP should pass verify_pop_as_of"
+    );
+    let authorizer = Authorizer::new().with_trusted_root(control_plane.public_key());
+    authorizer
+        .authorize_one_as_of(
+            &warrant,
+            "read_file",
+            &args,
+            Some(&pop_signature),
+            &[],
+            POP_TIMESTAMP_WINDOW,
+        )
+        .expect("A.6 must authorize with the published PoP");
 }
 
 /// Test Vector A.2: Minimal Issuer Warrant
@@ -2219,6 +2254,93 @@ fn test_vector_a16_self_issuance_violation() {
         err_msg.contains("self") || err_msg.contains("Self") || err_msg.contains("issuance"),
         "A.16 error should mention self-issuance: {}",
         err_msg
+    );
+}
+
+/// Test Vector A.16, published bytes: the chain [A.15 issuer warrant, A.16]
+/// is rejected at verification.
+#[test]
+fn test_vector_a16_chain_rejected_at_verification() {
+    let control_plane = control_plane_key();
+    let orchestrator = orchestrator_key();
+
+    let mut constraint_bounds = ConstraintSet::new();
+    constraint_bounds.insert(
+        "path".to_string(),
+        Constraint::Pattern(Pattern::new("/data/*").unwrap()),
+    );
+    let payload_issuer = payload::WarrantPayload {
+        version: 1,
+        warrant_type: warrant::WarrantType::Issuer,
+        id: warrant::WarrantId::from_bytes(ID_A15_ISSUER),
+        tools: BTreeMap::new(),
+        holder: orchestrator.public_key(),
+        issuer: control_plane.public_key(),
+        issued_at: ISSUED_AT,
+        expires_at: EXPIRES_AT,
+        max_depth: 5,
+        depth: 0,
+        parent_hash: None,
+        extensions: BTreeMap::new(),
+        issuable_tools: Some(vec!["read_file".to_string()]),
+        max_issue_depth: Some(3),
+        constraint_bounds: Some(constraint_bounds),
+        clearance: None,
+        session_id: None,
+        agent_id: None,
+        required_approvers: None,
+        min_approvals: None,
+    };
+    let warrant_issuer = sign_payload(&payload_issuer, &control_plane);
+
+    let mut tools = BTreeMap::new();
+    let mut cs = ConstraintSet::new();
+    cs.insert(
+        "path".to_string(),
+        Constraint::Pattern(Pattern::new("/data/*").unwrap()),
+    );
+    tools.insert("read_file".to_string(), cs);
+    let payload_child = payload::WarrantPayload {
+        version: 1,
+        warrant_type: warrant::WarrantType::Execution,
+        id: warrant::WarrantId::from_bytes(ID_A16),
+        tools,
+        holder: orchestrator.public_key(),
+        issuer: orchestrator.public_key(),
+        issued_at: ISSUED_AT,
+        expires_at: EXPIRES_AT,
+        max_depth: 3,
+        depth: 1,
+        parent_hash: Some(sha256(warrant_issuer.payload_bytes())),
+        extensions: BTreeMap::new(),
+        issuable_tools: None,
+        max_issue_depth: None,
+        constraint_bounds: None,
+        clearance: None,
+        session_id: None,
+        agent_id: None,
+        required_approvers: None,
+        min_approvals: None,
+    };
+    let warrant_child = sign_payload(&payload_child, &orchestrator);
+
+    let expected_sig_hex = "\
+5d0e193e86ee0bd25fb741f0b3bab1c5a045b96e40dc33bf8dd7d34c9d962a84\
+fbc7bb1b604cb34fcb5b9147349075f9e6fc7ce1a59291a02925c8d9e4ebc000";
+    assert_eq!(
+        hex::encode(warrant_child.signature().to_bytes()),
+        expected_sig_hex,
+        "A.16 signature mismatch"
+    );
+
+    let authorizer = Authorizer::new().with_trusted_root(control_plane.public_key());
+    let as_of = (ISSUED_AT + 60) as i64;
+    let err = authorizer
+        .verify_chain_as_of(&[warrant_issuer, warrant_child], as_of)
+        .expect_err("A.16 chain must be rejected");
+    assert!(
+        matches!(err, Error::SelfIssuanceProhibited { .. }),
+        "A.16 must fail with self-issuance, got: {err}"
     );
 }
 

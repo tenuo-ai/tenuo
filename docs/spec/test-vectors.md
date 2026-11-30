@@ -1,13 +1,21 @@
 # Tenuo Protocol Test Vectors
 
 **Version:** 1.0
-**Documentation Revision:** 3 (2026-10-20)
+**Documentation Revision:** 4 (2026-11-29)
 **Generated:** 2024-01-01 (deterministic timestamps for reproducibility)
 **Specification:** [wire-format-v1.md](wire-format-v1.md)
 
 ---
 
 ## Revision History
+
+- **Rev 4** (2026-11-29): Vectors now follow the reference implementation's own
+  code paths. A.6 and A.20.1 build the proof-of-possession with the warrant's
+  signing method, so the challenge carries the bare hex warrant ID and the
+  signed message is shown in full. A.16 is an issuer warrant issuing an
+  execution warrant to its own holder. A.9.2 uses an unassigned type ID.
+  A.5 states the expiry boundary as `now >= expires_at`. Other vectors are
+  unchanged.
 
 - **Rev 3** (2026-10-20): Added `UrlSafe` v1 security-erratum conformance
   cases: allowlists constrain IP literals, host patterns use canonical form,
@@ -345,7 +353,7 @@ aa00010150019471f8000070008000000000000050020003a169726561645f66
 13c824cd5c27c5fc1b6c0fd36ed0579d3278a1dd8df2b5e941679e25890f3129530dfd1ba49d4691bbb56aa30f4eafdeea15e60a4f20c61c56bcf888404f4f0a
 ```
 
-**Expected:** Reject with `warrant_expired` when `now > 1704067201`
+**Expected:** Reject with `warrant_expired` when `now >= 1704067201`
 
 ---
 
@@ -384,29 +392,38 @@ f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c061a65920080
 | Component | Value |
 |-----------|-------|
 | Domain Separator | `b"tenuo-pop-v1"` |
-| Warrant ID | `tnu_wrt_019471f8000070008000000000000060` |
+| Warrant ID (hex) | `019471f8000070008000000000000060` |
 | Tool | `read_file` |
 | Args | `{"path": "/data/report.pdf"}` |
 | Timestamp Window | `1704067200` |
 
-**PoP Challenge CBOR (82 bytes):**
+**PoP Challenge CBOR (74 bytes):**
 ```
-847828746e755f7772745f303139343731663830303030373030303830303030
-303030303030303030363069726561645f66696c6581826470617468702f6461
-74612f7265706f72742e7064661a65920080
+8478203031393437316638303030303730303038303030303030303030303030
+30363069726561645f66696c6581826470617468702f646174612f7265706f72
+742e7064661a65920080
 ```
 
 **PoP Preimage (context || challenge):**
 ```
 74656e756f2d706f702d7631  # "tenuo-pop-v1"
-847828746e755f7772745f303139343731663830303030373030303830303030
-303030303030303030363069726561645f66696c6581826470617468702f6461
-74612f7265706f72742e7064661a65920080
+8478203031393437316638303030303730303038303030303030303030303030
+30363069726561645f66696c6581826470617468702f646174612f7265706f72
+742e7064661a65920080
 ```
 
-**PoP Signature (64 bytes):**
+**Signed Message (warrant context || preimage):**
 ```
-84f11618ec5b7234287e3fc1dbb6f8c18de9aab1ad60d8bc3e26ba293814a0620cae3be2c96baf7698ef959105231d2b4eee57fa247a56c11170d100e66d6f0a
+74656e756f2d77617272616e742d7631  # "tenuo-warrant-v1"
+74656e756f2d706f702d7631  # "tenuo-pop-v1"
+8478203031393437316638303030303730303038303030303030303030303030
+30363069726561645f66696c6581826470617468702f646174612f7265706f72
+742e7064661a65920080
+```
+
+**PoP Signature (64 bytes, Ed25519 over the signed message):**
+```
+ce6f37b3243c86c322cead9abe8a011a9c05554fd44a6dbb1114dfc129ef5a00b9a1aa0787972c7be49bcd5f6383f67ca2e1752e2c0ae7d2c015d7c3dadb8101
 ```
 
 **Signing Key:** Worker private key (seed `0303...03`)
@@ -606,12 +623,12 @@ wwwVfjF6MH2nYw22GQAfUxxHkSj9GZfGZrrw0CDo1gYZu4ZE95paADiDbUmyofZ2_H7o0wc
 
 ### A.9.2 Unknown Constraint Type
 
-**Scenario:** Constraint with unrecognized type ID (experimental range).
+**Scenario:** Constraint with an unassigned type ID (experimental range).
 
 **CBOR bytes:**
 ```
 82          # array(2)
-   18 80    # unsigned(128) - type ID in experimental range
+   18 c8    # unsigned(200) - unassigned type ID in experimental range
    a1       # map(1)
       66    # text(6)
          637573746f6d  # "custom"
@@ -619,9 +636,9 @@ wwwVfjF6MH2nYw22GQAfUxxHkSj9GZfGZrrw0CDo1gYZu4ZE95paADiDbUmyofZ2_H7o0wc
          64617461      # "data"
 ```
 
-**Hex:** `821880a166637573746f6d6464617461`
+**Hex:** `8218c8a166637573746f6d6464617461`
 
-**Expected:** Verifier deserializes as `Constraint::Unknown { type_id: 128, payload: ... }`, authorization MUST fail (fail closed).
+**Expected:** Verifier deserializes as `Constraint::Unknown { type_id: 200, payload: ... }`, authorization MUST fail (fail closed).
 
 ### A.9.3 Invalid CBOR: Duplicate Map Keys
 
@@ -1159,7 +1176,7 @@ ab00010150019471f80000700080000000000000d1020003a169726561645f66
 
 ## A.16 Self-Issuance Violation
 
-**Scenario:** Holder delegates execution warrant to themselves (Privilege Escalation / Separation of Duties).
+**Scenario:** The holder of an issuer warrant (the A.15 issuer warrant) issues an execution warrant to themselves.
 
 **A.16 Invalid Self-Issuance**
 
@@ -1173,7 +1190,7 @@ ab00010150019471f80000700080000000000000d1020003a169726561645f66
 | Expires At | `1704070800` |
 | Holder | `8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394` |
 | Issuer | `8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394` |
-| Parent Hash | `705e79416823ef819a08e0c59feccb5d4baed4a7ebcaca290b014112cec5fc64` |
+| Parent Hash | `650fa5f9851339e6cba71f5d8384ca826fc4e9038395d127e960e0ec837e8003` |
 
 **Payload CBOR (226 bytes):**
 ```
@@ -1182,17 +1199,17 @@ ab00010150019471f80000700080000000000000e0020003a169726561645f66
 6e672f646174612f2a04820158208139770ea87d175f56a35466c34c7ecccb8d
 8a91b4ee37a25df60f5b8fc9b39405820158208139770ea87d175f56a35466c3
 4c7ecccb8d8a91b4ee37a25df60f5b8fc9b394061a65920080071a65920e9008
-030998201870185e187918411868182318ef1881189a0818e018c5189f18ec18
-cb185d184b18ae18d418a718eb18ca18ca18290b0118411218ce18c518fc1864
+0309982018650f18a518f9188513183918e618cb18a7181f185d1883188418ca
+1882186f18c418e9031883189518d1182718e9186018e018ec1883187e188003
 1201
 ```
 
 **Signature (64 bytes):**
 ```
-225a01c889e03f912e768a9d0c2431bdce3cac5091d1f01dd45f1105a8127fdea28c039807f878d63af664c4b20aedf7a1a14618f87bf1f1a466f9f03dc27103
+5d0e193e86ee0bd25fb741f0b3bab1c5a045b96e40dc33bf8dd7d34c9d962a84fbc7bb1b604cb34fcb5b9147349075f9e6fc7ce1a59291a02925c8d9e4ebc000
 ```
 
-**Expected:** Verification MUST fail with `self_issuance` error.
+**Expected:** Verification of the chain [A.15 issuer warrant, A.16] MUST fail with `self_issuance` error.
 
 ---
 
@@ -1448,12 +1465,12 @@ dd95d46b38cd23d62caa4b3e588eade7b9fd87b5361b5b53afbf8029bb4fa0432cd1cdadeee84fec
 
 **Invalid PoP Signature (signed by Attacker):**
 ```
-183a5bd8faaf1c8a523cdb804f26e8276bef7c8617446cacc0be8b33fb4a8a1311e90670e7b080001b5c50e5947acc53d442858da591c15271e3ae143e8d5f06
+b0486a418c89c51935ba6185bb4262c41627ff3afb4cdda533654916935c746bb08122ba129a39dc6fedd09ca24e8d8af6d49adced0c54c5d8d411de57ac2904
 ```
 
 **Valid PoP Signature (signed by Holder/Worker):**
 ```
-3062d9783c8667de1868d96ac33b25fbc1e140c3e3213423abf4811065e20d500834f3d9332d562c27efd249ea7a43aac0d3430cc84fefad7b0fc248d9cf8200
+b72bea122c68f4c92e9bc9dc7ced7f1a2e9f26ed9a5070305ed9cae8789c7f282a517dafe665293d09db8ee6014ad209ac9b4fd187236c80ee56a9951b11bd0a
 ```
 
 **Expected:** Invalid PoP MUST fail with signature error.
