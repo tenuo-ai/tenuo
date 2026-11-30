@@ -1,0 +1,130 @@
+"""The `tenuo` command on a first run: what it says when something is missing,
+and that each command reads what another one wrote."""
+
+import shlex
+import sys
+
+import pytest
+import yaml
+
+from tenuo.cli import main
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the local workspace needs POSIX file locking")
+
+
+@pytest.fixture
+def tenuo(capsys):
+    """Run `tenuo ...` and return (exit status, stdout, stderr)."""
+
+    def run(*argv):
+        capsys.readouterr()
+        try:
+            main([str(a) for a in argv])
+            status = 0
+        except SystemExit as done:
+            status = done.code or 0
+        captured = capsys.readouterr()
+        return status, captured.out, captured.err
+
+    return run
+
+
+@pytest.fixture
+def template(tmp_path):
+    path = tmp_path / "orders.yaml"
+    path.write_text(yaml.safe_dump({"version": 2, "ttl": "30m", "capabilities": {"get_order": {"order_id": "A-1001"}}}))
+    return path
+
+
+@pytest.fixture
+def issued(tmp_path, tenuo, template):
+    """A development workspace with one warrant written to a file."""
+    home, warrant = tmp_path / "home", tmp_path / "agent.warrant"
+    assert tenuo("init", "--dev", "--home", home)[0] == 0
+    assert tenuo("warrant", "issue", "--template", template, "--holder", "agent", "--out", warrant, "--home", home)[0] == 0
+    return home, warrant
+
+
+def test_commands_before_init_say_how_to_create_the_workspace(tmp_path, tenuo):
+    home = tmp_path / "home"
+    for command in (["key", "list"], ["warrant", "list"], ["trust", "list"], ["revocations", "show"]):
+        status, out, err = tenuo(*command, "--home", home)
+        assert status == 1 and out == ""
+        assert err == f"error: no workspace at {home}; run tenuo init --dev\n"
+
+
+def test_plain_init_lists_the_commands_that_make_the_workspace_usable(tmp_path, tenuo, template):
+    home = tmp_path / "home"
+    status, out, _ = tenuo("init", "--home", home)
+    result = yaml.safe_load(out)
+    assert status == 0 and result["development"] is False and "no keys" in result["message"]
+
+    # Until then each failure names the one thing that is missing.
+    issue = ("warrant", "issue", "--template", template, "--holder", "agent", "--home", home)
+    status, _, err = tenuo(*issue)
+    assert status == 1 and "no key named agent" in err and "tenuo key new agent" in err
+    status, out, _ = tenuo("doctor", "--home", home)
+    assert status == 1 and "no trusted issuers" in out
+
+    for command in result["next"]:
+        words = shlex.split(command)
+        assert words[0] == "tenuo" and tenuo(*words[1:])[0] == 0, command
+    assert tenuo(*issue)[0] == 0
+    assert tenuo("doctor", "--home", home)[0] == 0
+
+
+def test_a_missing_revocation_list_says_how_to_create_one(tmp_path, tenuo):
+    home = tmp_path / "home"
+    tenuo("init", "--dev", "--home", home)
+    (home / "revocations.srl").unlink()
+    status, _, err = tenuo("revocations", "show", "--home", home)
+    assert status == 1 and "no revocation list" in err and "tenuo revocations create" in err
+    assert "Errno" not in err
+
+
+def test_issue_that_cannot_write_out_leaves_no_warrant_in_the_store(tmp_path, tenuo, template):
+    home = tmp_path / "home"
+    tenuo("init", "--dev", "--home", home)
+    blocker = tmp_path / "a-file"
+    blocker.write_text("not a directory")
+    status, _, err = tenuo(
+        "warrant", "issue", "--template", template, "--holder", "agent", "--out", blocker / "w.warrant", "--home", home
+    )
+    assert status == 1
+    assert str(blocker) in err and "OSError" not in err and "NotADirectoryError" not in err
+    assert list((home / "warrants").iterdir()) == []
+
+
+def test_validate_and_decode_read_a_warrant_file_and_its_contents(issued, tenuo):
+    _, warrant = issued
+    for source in (warrant, warrant.read_text()):
+        status, out, _ = tenuo("validate", source, "--tool", "get_order", "--args", '{"order_id": "A-1001"}')
+        assert status == 0 and "AUTHORIZED" in out
+        status, out, _ = tenuo("validate", source, "--tool", "get_order", "--args", '{"order_id": "B-2"}')
+        assert status == 1 and "DENIED" in out
+        assert tenuo("decode", source)[0] == 0
+
+
+def test_validate_and_decode_fail_on_a_file_that_is_not_there(tmp_path, tenuo):
+    missing = tmp_path / "nope.warrant"
+    status, out, _ = tenuo("validate", missing, "--tool", "get_order")
+    assert status == 1 and "no such file" in out
+    status, _, err = tenuo("decode", missing)
+    assert status == 1 and "no such file" in err
+
+
+def test_doctor_agrees_with_a_development_workspace(issued, tenuo, monkeypatch):
+    home, _ = issued
+    monkeypatch.delenv("TENUO_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("TENUO_ROOT_KEY", raising=False)
+    status, out, _ = tenuo("doctor", "--home", home)
+    assert status == 0
+    assert "No signing key" not in out and "tenuo init --dev" not in out
+    assert "Signing keys: agent, approver, issuer" in out
+    assert "<warrant_b64>" not in out and "vunknown" not in out
+
+
+def test_doctor_does_not_print_a_signing_key_from_the_environment(tmp_path, tenuo, monkeypatch):
+    monkeypatch.setenv("TENUO_SIGNING_KEY", "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3JldA==")
+    _, out, _ = tenuo("doctor", "--home", tmp_path / "home")
+    assert "set in TENUO_SIGNING_KEY" in out and "c2VjcmV0" not in out

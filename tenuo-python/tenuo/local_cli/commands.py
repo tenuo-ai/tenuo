@@ -130,10 +130,24 @@ def execute(opts, workspace):
             workspace.initialize(dev=opts.dev)
         except FileExistsError:
             raise DocumentError(f"{workspace.path} already exists; it was not changed") from None
+        if opts.dev:
+            return {
+                "home": str(workspace.path),
+                "message": "Local files ready. Next: issue a warrant from a YAML template.",
+                "development": True,
+            }
+        # Without --dev there is nothing to sign or verify with yet, so say what to add.
+        home = f" --home {workspace.path}" if getattr(opts, "home", None) else ""
         return {
             "home": str(workspace.path),
-            "message": "Local files ready. Next: issue a warrant from a YAML template.",
-            "development": opts.dev,
+            "message": "Empty workspace: no keys or trusted issuers yet. Run the next commands to add them.",
+            "next": [
+                f"tenuo key new issuer{home}",
+                f"tenuo trust add --name issuer --file {workspace.path / 'keys' / 'issuer.pub'}{home}",
+                f"tenuo revocations create{home}",
+                f"tenuo key new agent{home}",
+            ],
+            "development": False,
         }
     workspace.config
     if opts.command == "key":
@@ -297,12 +311,20 @@ def run(opts):
     except Exception as exc:
         # Parse/key errors may include input bytes in third-party messages. Keep
         # the CLI error bounded to our own safe messages or the exception type.
-        message = (
-            str(exc) if isinstance(exc, (DocumentError, FileExistsError, FileNotFoundError)) else type(exc).__name__
-        )
+        if isinstance(exc, DocumentError):
+            message = str(exc)
+        elif isinstance(exc, OSError) and exc.filename and exc.strerror:
+            message = f"{exc.filename}: {exc.strerror}"
+        elif isinstance(exc, (FileExistsError, FileNotFoundError)):
+            message = str(exc)
+        else:
+            message = type(exc).__name__
         result, status = {"error": message}, getattr(exc, "exit_code", 1)
     if as_json:
         print(json.dumps(result, allow_nan=False))
+    elif list(result) == ["error"]:
+        # One plain line: YAML would quote the message and wrap it.
+        print(f"error: {result['error']}", file=sys.stderr)
     else:
         if "warrant" in result and isinstance(result["warrant"], dict):
             opaque = result["warrant"].pop("extensions_base64", {})

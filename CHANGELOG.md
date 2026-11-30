@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`tenuo` command, first run.** Plain `tenuo init` prints the commands that
+  add keys and trust. A missing workspace, key or revocation list is reported
+  with the command that creates it. `tenuo validate` and `tenuo decode` read a
+  warrant file, including one written by `tenuo warrant issue`, and `decode`
+  exits 1 when it cannot. `tenuo warrant issue` no longer keeps a warrant in
+  the store when writing `--out` fails. `tenuo doctor` reports workspace keys
+  and no longer prints part of a signing key from the environment.
+- **`tenuo receipt`.** `verify` reads one line of a receipts file, and `--root`
+  and `--authorizer` take a key as hex, base64 or a `.pub` file. Unreadable
+  input raises the new `tenuo.exceptions.InvalidReceipt`.
 - **Python token budgets:** a lease service without the acquire route can
   answer 403 as well as 404. The refusal for a 403 now also says to upgrade
   the lease service, as the one for a 404 does.

@@ -1920,8 +1920,11 @@ tenuo mint --tool <TOOL> [--tool <TOOL>...] [--ttl <TTL>]
 Decode and inspect a warrant or warrant stack. Auto-detects whether the input is a single warrant or a multi-warrant chain.
 
 ```bash
-tenuo decode <warrant_base64>
+tenuo decode <warrant-or-path>
 ```
+
+The warrant is given as base64 or as a path to a warrant file, such as one
+`tenuo warrant issue --out` wrote. Exit codes: `0` = decoded, `1` = error.
 
 **Output:**
 ```
@@ -1939,8 +1942,11 @@ Constraints:
 Check if a tool call would be authorized by a warrant.
 
 ```bash
-tenuo validate <WARRANT> --tool <TOOL> [--args <JSON>]
+tenuo validate <warrant-or-path> --tool <TOOL> [--args <JSON>]
 ```
+
+The warrant is given as base64 or as a path to a warrant file. A chain is
+checked against its last warrant.
 
 | Flag | Description |
 |------|-------------|
@@ -2007,8 +2013,12 @@ One value is matched exactly, a few become a list, paths under one directory bec
 Verify one signed authorization receipt and describe what it establishes.
 
 ```bash
-tenuo receipt verify <receipt-or-path> [--root HEX] [--authorizer HEX] [--args JSON]
+tenuo receipt verify <receipt-or-path> [--root KEY] [--authorizer KEY] [--args JSON]
 ```
+
+The receipt is given as hex or base64, as one line of a receipts file, or as a
+path to a file holding either. A key is given as hex, base64 or a path to a
+`.pub` file.
 
 ### `tenuo receipt chain`
 
@@ -2016,7 +2026,7 @@ Walk a JSONL receipt stream (as written by `FileReceiptSink` / `JournalEmitter`)
 and report missing links.
 
 ```bash
-tenuo receipt chain receipts.jsonl [--authorizer HEX] [--verbose]
+tenuo receipt chain receipts.jsonl [--authorizer KEY] [--verbose]
 ```
 
 ### `tenuo extract`

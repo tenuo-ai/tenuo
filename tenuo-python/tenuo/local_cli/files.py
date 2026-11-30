@@ -22,6 +22,10 @@ class DocumentError(ValueError):
     """A local document cannot be interpreted safely."""
 
 
+class MissingFile(DocumentError, FileNotFoundError):
+    """A file the workspace needs is not there. The message says how to create it."""
+
+
 class Refused(DocumentError):
     """An explicit operation was refused without changing authority."""
 
@@ -175,7 +179,12 @@ def check_public_material(signing_key, public_keys):
 def read_revocation_list(path):
     from tenuo import SignedRevocationList
 
-    raw = read_bytes(path)
+    try:
+        raw = read_bytes(path)
+    except FileNotFoundError:
+        raise MissingFile(
+            f"{path}: no revocation list; run tenuo revocations create, or copy the issuer's list to this path"
+        ) from None
     try:
         return SignedRevocationList.from_bytes(raw)
     except Exception:

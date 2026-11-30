@@ -18,7 +18,7 @@ Usage:
     tenuo init --dev
     tenuo warrant issue --template orders.yaml --holder agent
     tenuo mint --tool read_file --tool search --ttl 1h
-    tenuo decode <warrant_base64>
+    tenuo decode <warrant-or-path>
     tenuo validate <warrant> --tool read_file --args '{"path": "/data/x.txt"}'
     tenuo discover --input audit.log --output capabilities.yaml
 """
@@ -71,7 +71,7 @@ def print_cli_version_detail() -> None:
         import tenuo_core
 
         cv = getattr(tenuo_core, "__version__", None)
-        print(f"tenuo-core (Rust extension): {cv or '(no __version__ attribute)'}")
+        print(f"tenuo-core (Rust extension): {cv or 'loaded, same version as the SDK'}")
     except ImportError as e:
         print(f"tenuo-core (Rust extension): not available ({e})")
 
@@ -97,8 +97,8 @@ Tenuo CLI — common commands
 
   Warrants
     tenuo mint --tool search --ttl 1h # Test warrant; needs TENUO_ROOT_KEY
-    tenuo decode <warrant_b64>        # Inspect one warrant or stack
-    tenuo validate <warrant_b64> -t TOOL -a '{"path":"/data/x.txt"}'
+    tenuo decode agent.warrant        # Inspect a warrant file or base64 warrant
+    tenuo validate agent.warrant -t TOOL -a '{"path":"/data/x.txt"}'
 
   Logs → capability sketch
     tenuo discover -i audit.jsonl -o caps.yaml
@@ -451,6 +451,39 @@ def parse_kv_args(args: List[str]) -> Dict[str, Any]:
     return result
 
 
+def _meant_as_path(text: str) -> bool:
+    """Whether an inline value can only be a mistyped path.
+
+    Warrants and receipts are long and written in hex or base64, so a short
+    value, or one with other characters, was meant to name a file.
+    """
+    import re
+
+    return len(text) < 128 or re.search(r"[^A-Za-z0-9+/=_-]", text) is not None
+
+
+def _load_warrant_arg(value: str) -> list:
+    """A warrant given inline or as a path to a warrant file. Returns its chain, root first.
+
+    Accepts what ``tenuo warrant issue`` writes (a warrant stack) and a single
+    base64 warrant.
+    """
+    from .local_cli.warrants import decode_chain
+
+    text = value.strip()
+    is_file = False
+    try:
+        candidate = Path(text).expanduser()
+        if candidate.is_file():
+            text, is_file = candidate.read_text(encoding="utf-8"), True
+    except (OSError, ValueError):
+        # Too long or not valid as a path: it is the warrant itself.
+        pass
+    if not is_file and _meant_as_path(text):
+        raise ValueError(f"{value}: no such file, and not a base64 warrant")
+    return decode_chain(text)
+
+
 def verify_warrant(warrant_str: str, tool: str, args: Dict[str, Any]) -> bool:
     """
     Verify if a warrant authorizes a tool call.
@@ -458,7 +491,7 @@ def verify_warrant(warrant_str: str, tool: str, args: Dict[str, Any]) -> bool:
     Prints verification result and details.
 
     Args:
-        warrant_str: Base64-encoded warrant
+        warrant_str: Warrant as base64, or a path to a warrant file
         tool: Tool name to verify
         args: Tool arguments
 
@@ -466,9 +499,7 @@ def verify_warrant(warrant_str: str, tool: str, args: Dict[str, Any]) -> bool:
         True if authorized, False otherwise
     """
     try:
-        from tenuo_core import Warrant
-
-        warrant = Warrant(warrant_str)
+        warrant = _load_warrant_arg(warrant_str)[-1]
 
         print(f"Verifying warrant for tool: {tool}")
         print(f"  Warrant ID: {warrant.id}")
@@ -636,38 +667,26 @@ def print_rich_warrant_stack(warrants) -> bool:
     return True
 
 
-def inspect_warrant(warrant_str: str) -> None:
+def inspect_warrant(warrant_str: str) -> bool:
     """
     Inspect a warrant or warrant stack and print human-readable details.
 
-    Auto-detects whether the input is a single warrant or a stack.
+    Takes the warrant inline or as a path to a warrant file, and auto-detects
+    whether it is a single warrant or a stack. Returns False when it cannot be read.
     """
     from .warrant_ext import _escape_diagnostic_line
 
     try:
-        from tenuo_core import Warrant, decode_warrant_stack_base64
-
-        # Try to decode as stack first
-        try:
-            warrants = decode_warrant_stack_base64(warrant_str)
-            if len(warrants) > 1:
-                # It's a multi-warrant stack
-                if print_rich_warrant_stack(warrants):
-                    return
+        warrants = _load_warrant_arg(warrant_str)
+        if len(warrants) > 1:
+            if not print_rich_warrant_stack(warrants):
                 print_warrant_stack(warrants)
-                return
-            elif len(warrants) == 1:
-                # Single warrant in stack format, extract it
-                warrant = warrants[0]
-            else:
-                raise ValueError("Empty warrant stack")
-        except Exception:
-            # Not a stack, try single warrant
-            warrant = Warrant(warrant_str)
+            return True
+        warrant = warrants[0]
 
         # Display single warrant
         if print_rich_warrant(warrant):
-            return
+            return True
 
         # Fallback to plain text
         print("=== Warrant Inspection ===")
@@ -689,9 +708,11 @@ def inspect_warrant(warrant_str: str) -> None:
             print(warrant.explain(include_chain=True))
 
         print("\n(Tip: Install 'rich' for a nicer visualization: uv pip install rich)")
+        return True
 
     except Exception as e:
-        print(f"Error inspecting warrant: {e}")
+        print(f"Error inspecting warrant: {e}", file=sys.stderr)
+        return False
 
 
 def decode_warrant(warrant_str: str) -> str:
@@ -769,19 +790,35 @@ def _parse_ttl(ttl: str) -> int:
 def _load_receipt_arg(value: str) -> str:
     """Accept a receipt inline or as a path. Returns the receipt text.
 
-    A receipt is longer than any filename the OS will accept, so probing it as
-    a path raises rather than returning False. Treat that as "not a path".
+    Also accepts one line of a receipts file (``{"receipt": "..."}``), inline or
+    in a file. A receipt is longer than any filename the OS will accept, so
+    probing it as a path raises rather than returning False. Treat that as
+    "not a path".
     """
-    from pathlib import Path
-
-    value = value.strip()
+    text = value.strip()
+    is_file = False
     try:
-        candidate = Path(value)
-        if candidate.exists():
-            return candidate.read_text(encoding="utf-8").strip()
-    except OSError:
+        candidate = Path(text).expanduser()
+        if candidate.is_file():
+            text, is_file = candidate.read_text(encoding="utf-8").strip(), True
+    except (OSError, ValueError):
         pass
-    return value
+    if not is_file and not text.startswith("{") and _meant_as_path(text):
+        raise ValueError(f"{value}: no such file, and not a hex or base64 receipt")
+    count = sum(1 for line in text.splitlines() if line.strip())
+    if count > 1:
+        raise ValueError(
+            f"{count} receipts given. Pass one of them, or check the whole file with `tenuo receipt chain`"
+        )
+    if text.startswith("{"):
+        try:
+            wire = json.loads(text)["receipt"]
+        except (ValueError, KeyError, TypeError):
+            wire = None
+        if not isinstance(wire, str):
+            raise ValueError('expected a receipt, or one line of a receipts file: {"receipt": "..."}')
+        return wire
+    return text
 
 
 def _print_receipt(payload, indent: str = "") -> None:
@@ -1066,7 +1103,12 @@ def verify_receipt_cli(
         return False
 
     try:
-        payload = tenuo_core.verify_receipt(_load_receipt_arg(value))
+        wire = _load_receipt_arg(value)
+    except ValueError as exc:
+        print(f"❌ {exc}")
+        return False
+    try:
+        payload = tenuo_core.verify_receipt(wire)
     except Exception as exc:  # noqa: BLE001
         print(f"❌ Receipt does not verify: {exc}")
         return False
@@ -1111,7 +1153,11 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
         print("❌ tenuo_core is not available")
         return False
 
-    lines = [line for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    try:
+        lines = [line for line in Path(path).expanduser().read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"❌ {path}: {getattr(exc, 'strerror', None) or 'not a receipts file'}")
+        return False
     if not lines:
         print(f"❌ No receipts in {path}")
         return False
@@ -1172,6 +1218,22 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
     for number, payload, link in breaks:
         print(f"   line {number} ({payload.request_id}) links to {link[:16]}…, which is absent")
     return False
+
+
+def _public_key_hex(value: str) -> str:
+    """A public key given as hex, base64 or a path to a .pub file, as lowercase hex."""
+    text = value.strip()
+    try:
+        is_file = Path(text).expanduser().is_file()
+    except (OSError, ValueError):
+        is_file = False
+    if is_file:
+        from .local_cli.files import load_public_key
+
+        key = load_public_key(text)
+    else:
+        key = _parse_public_key(text.removeprefix("0x"))
+    return bytes(key.to_bytes()).hex()
 
 
 def _parse_public_key(value: str):
@@ -1299,7 +1361,7 @@ def main(argv=None):
     )
     decode_parser.add_argument(
         "warrant",
-        help="Base64-encoded warrant string",
+        help="Warrant as base64, or a path to a warrant file",
     )
 
     # receipt command
@@ -1314,23 +1376,23 @@ def main(argv=None):
     )
     receipt_verify.add_argument(
         "receipt",
-        help="Receipt as hex/base64, or a path to a file containing one",
+        help="Receipt as hex/base64, one line of a receipts file, or a path to a file containing either",
     )
     receipt_verify.add_argument(
         "--root",
         action="append",
         default=None,
-        metavar="HEX",
-        help="Trusted root public key; repeatable. Verifies the embedded chain "
-        "at the decision instant — no trust in the signer required.",
+        metavar="KEY",
+        help="Trusted root public key (hex, base64 or a .pub file); repeatable. "
+        "Verifies the embedded chain at the decision instant — no trust in the signer required.",
     )
     receipt_verify.add_argument(
         "--authorizer",
         action="append",
         default=None,
-        metavar="HEX",
-        help="Enforcement-point key you recognize; repeatable. The signer must "
-        "be in this set.",
+        metavar="KEY",
+        help="Enforcement-point key you recognize (hex, base64 or a .pub file); "
+        "repeatable. The signer must be in this set.",
     )
     receipt_verify.add_argument(
         "--args",
@@ -1361,9 +1423,9 @@ def main(argv=None):
         "--authorizer",
         action="append",
         default=None,
-        metavar="HEX",
-        help="Enforcement-point key you recognize; repeatable. Every receipt "
-        "in the stream must be signed by one.",
+        metavar="KEY",
+        help="Enforcement-point key you recognize (hex, base64 or a .pub file); "
+        "repeatable. Every receipt in the stream must be signed by one.",
     )
 
     # mcp command
@@ -1448,7 +1510,7 @@ def main(argv=None):
     )
     validate_parser.add_argument(
         "warrant",
-        help="Base64-encoded warrant string",
+        help="Warrant as base64, or a path to a warrant file",
     )
     validate_parser.add_argument(
         "--tool",
@@ -1534,7 +1596,7 @@ def main(argv=None):
             print(result)
 
     elif args.command == "decode":
-        decode_warrant(args.warrant)
+        sys.exit(0 if inspect_warrant(args.warrant) else 1)
 
     elif args.command == "mint":
         warrant = mint_warrant(args.tools, args.ttl)
@@ -1563,22 +1625,33 @@ def main(argv=None):
                     print(f"❌ Invalid JSON for --args: {exc}")
                     sys.exit(1)
             srl_bytes = _load_srl_arg(args.srl) if args.srl is not None else None
+            try:
+                roots = [_public_key_hex(key) for key in args.root or []]
+                authorizers = [_public_key_hex(key) for key in args.authorizer or []]
+            except ValueError as exc:
+                print(f"❌ {exc}")
+                sys.exit(1)
             sys.exit(
                 0
                 if verify_receipt_cli(
                     args.receipt,
-                    roots=args.root,
-                    authorizers=args.authorizer,
+                    roots=roots or None,
+                    authorizers=authorizers or None,
                     args=call_args,
                     srl_bytes=srl_bytes,
                 )
                 else 1
             )
         elif args.receipt_command == "chain":
+            try:
+                authorizers = [_public_key_hex(key) for key in args.authorizer or []]
+            except ValueError as exc:
+                print(f"❌ {exc}")
+                sys.exit(1)
             sys.exit(
                 0
                 if verify_receipt_chain(
-                    args.path, verbose=args.verbose, authorizers=args.authorizer
+                    args.path, verbose=args.verbose, authorizers=authorizers or None
                 )
                 else 1
             )
@@ -1605,7 +1678,7 @@ def main(argv=None):
         if args.server:
             doctor_server(args.server)
         else:
-            doctor(verbose=args.verbose)
+            doctor(verbose=args.verbose, home=args.home)
             if not doctor_workspace(args.home):
                 sys.exit(1)
 
@@ -1618,7 +1691,7 @@ def main(argv=None):
         sys.exit(1)
 
 
-def doctor(verbose: bool = False) -> None:
+def doctor(verbose: bool = False, home: Optional[str] = None) -> None:
     """
     Check Tenuo installation and configuration.
 
@@ -1639,8 +1712,8 @@ def doctor(verbose: bool = False) -> None:
     try:
         import tenuo_core
 
-        version = getattr(tenuo_core, "__version__", "unknown")
-        print(f"✅ tenuo_core: v{version} (Rust extension loaded)")
+        version = getattr(tenuo_core, "__version__", None)
+        print(f"✅ tenuo_core: Rust extension loaded{' (v' + version + ')' if version else ''}")
     except ImportError as e:
         print("❌ tenuo_core: NOT AVAILABLE")
         issues.append(f"Rust extension not built: {e}")
@@ -1680,9 +1753,21 @@ def doctor(verbose: bool = False) -> None:
     # 3. Check configuration
     print("\n⚙️  Configuration:")
 
-    signing_key = os.environ.get("TENUO_SIGNING_KEY") or os.environ.get("TENUO_ROOT_KEY")
-    if signing_key:
-        print(f"  ✅ Signing key: {signing_key[:16]}...")
+    from .local_cli.workspace import Workspace
+
+    workspace = Workspace(home)
+    has_workspace = (workspace.path / "config.yaml").exists()
+    workspace_keys = sorted(path.stem for path in (workspace.path / "keys").glob("*.key")) if has_workspace else []
+
+    signing_var = next((name for name in ("TENUO_SIGNING_KEY", "TENUO_ROOT_KEY") if os.environ.get(name)), None)
+    signing_key = signing_var is not None
+    if signing_var:
+        print(f"  ✅ Signing key: set in {signing_var}")
+    elif workspace_keys:
+        print(f"  ✅ Signing keys: {', '.join(workspace_keys)} (workspace {workspace.path})")
+    elif has_workspace:
+        print(f"  ⚠️  No signing key in the workspace {workspace.path} (run `tenuo key new issuer`)")
+        warnings.append("No signing key in the workspace")
     else:
         print("  ⚠️  No signing key (set TENUO_SIGNING_KEY or TENUO_ROOT_KEY)")
         warnings.append("No signing key configured")
@@ -1735,11 +1820,11 @@ def doctor(verbose: bool = False) -> None:
 
     # 6. Suggestions
     print("\n💡 Suggestions:")
-    if not signing_key:
+    if not signing_key and not has_workspace:
         print("   • Run `tenuo init --dev` to create development keys in ~/.tenuo")
     if "Shlex" in constraints_available:
         print("   • Add Shlex constraints to shell-related tools")
-    print('   • Use `tenuo validate <warrant_b64> --tool TOOL --args "{}"` to sanity-check a warrant')
+    print("   • Use `tenuo validate WARRANT_FILE --tool TOOL --args '{}'` to check a call against a warrant")
     print()
 
 

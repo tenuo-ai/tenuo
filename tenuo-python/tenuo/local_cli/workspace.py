@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .files import (
     DocumentError,
+    MissingFile,
     fields,
     fingerprint,
     keygen,
@@ -38,7 +39,10 @@ class Workspace:
 
     @property
     def config(self):
-        data = load_yaml(self.path / "config.yaml")
+        try:
+            data = load_yaml(self.path / "config.yaml")
+        except FileNotFoundError:
+            raise MissingFile(f"no workspace at {self.path}; run tenuo init --dev") from None
         fields(data, DEFAULT_CONFIG, DEFAULT_CONFIG, "config")
         if type(data["version"]) is not int or data["version"] != 1:
             raise DocumentError("config: version must be 1")
@@ -79,10 +83,20 @@ class Workspace:
         return Path(value).expanduser()
 
     def signing_key(self, value):
-        return load_signing_key(self.key_path(value, private=True))
+        return self._key(load_signing_key, self.key_path(value, private=True))
 
     def public_key(self, value):
-        return load_public_key(self.key_path(value))
+        return self._key(load_public_key, self.key_path(value))
+
+    def _key(self, load, path):
+        try:
+            return load(path)
+        except FileNotFoundError:
+            if path.parent != self.path / "keys":
+                raise MissingFile(f"{path}: no such key file") from None
+            raise MissingFile(
+                f"no key named {path.stem} in {path.parent}; create it with tenuo key new {path.stem}"
+            ) from None
 
     def trusted_roots(self):
         paths = sorted((self.path / "trust").glob("*.pub"))
@@ -106,13 +120,10 @@ class Workspace:
             authorizer = self.authorizer()
             checks.append({"status": "ok", "message": "Trust and signed revocation list verified"})
             del authorizer
-        except Exception:
-            checks.append(
-                {
-                    "status": "error",
-                    "message": "Trust or revocation list invalid; check trust/*.pub and revocations.srl",
-                }
-            )
+        except Exception as exc:
+            # Our own messages say what is missing and how to add it; anything else stays generic.
+            message = "Trust or revocation list invalid; check trust/*.pub and revocations.srl"
+            checks.append({"status": "error", "message": str(exc) if isinstance(exc, DocumentError) else message})
         if config["dev_roots"]:
             checks.append(
                 {

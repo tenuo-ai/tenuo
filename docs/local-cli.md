@@ -21,7 +21,9 @@ tenuo doctor
 `init --dev` automatically prepares three separate identities: the issuer (the
 root that signs warrants), the agent, and an approver. It trusts the issuer and creates
 an empty signed revocation list. Plain `init` creates the layout without keys or
-trust. Initialization refuses an existing directory; it never rotates keys.
+trust and prints the commands that add them: `tenuo key new`, `tenuo trust add`
+and `tenuo revocations create`. Initialization refuses an existing directory; it
+never rotates keys.
 
 The default workspace is `~/.tenuo/`, outside your project. Change it with
 `TENUO_HOME` or `--home PATH`.
@@ -310,7 +312,14 @@ is an operator action: an agent must not be able to edit them.
 Decisions generate native signed receipts in
 the configured `receipts.jsonl` using the existing SDK receipt machinery. The
 receipts one tool writes in a process link into one chain, which
-`tenuo receipt chain` checks.
+`tenuo receipt chain` checks. `--authorizer` takes the key that signs them as a
+file, for example `--authorizer ~/.tenuo/keys/agent.pub`.
+
+To check a call against a warrant file without running the tool:
+
+```bash
+tenuo validate agent.warrant --tool refund --args '{"order_id": "A-1001", "amount_cents": 500}'
+```
 Local adapters always enforce, whatever mode the SDK is configured with, and never read the
 issuer or approver private key. This is an in-process guardrail: expose
 effects through a separately protected service if agent code can bypass wrappers.
