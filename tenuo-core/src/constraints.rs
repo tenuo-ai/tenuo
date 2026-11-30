@@ -2035,8 +2035,8 @@ impl Range {
             // An integer is compared as an integer: converting it to a float first
             // would round one above 2^53 onto its neighbour.
             ConstraintValue::Integer(i) => self.within(|bound| compare_integer_to_float(*i, bound)),
-            // NaN never matches any range (its comparisons have no ordering)
-            ConstraintValue::Float(f) => self.within(|bound| f.partial_cmp(&bound)),
+            // NaN never matches any range, an unbounded one included.
+            ConstraintValue::Float(f) => !f.is_nan() && self.within(|bound| f.partial_cmp(&bound)),
             _ => false,
         })
     }
@@ -2141,7 +2141,7 @@ impl Range {
     ///
     /// Used for Range -> Exact attenuation validation.
     pub fn contains_value(&self, value: f64) -> bool {
-        self.within(|bound| value.partial_cmp(&bound))
+        !value.is_nan() && self.within(|bound| value.partial_cmp(&bound))
     }
 }
 

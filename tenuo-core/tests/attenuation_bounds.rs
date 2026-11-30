@@ -282,6 +282,20 @@ fn a_range_still_orders_integers_against_fractional_bounds() {
     assert!(!range.matches(&ConstraintValue::Float(2.500001)).unwrap());
     assert!(!range.matches(&ConstraintValue::Float(f64::NAN)).unwrap());
     assert!(!range.matches(&ConstraintValue::from("1")).unwrap());
+
+    // NaN is in no range, including one with no bounds or with one bound.
+    for range in [
+        Range::new(None, None).unwrap(),
+        Range::min(0.0).unwrap(),
+        Range::max(0.0).unwrap(),
+    ] {
+        assert!(!range.matches(&ConstraintValue::Float(f64::NAN)).unwrap());
+        assert!(!range.contains_value(f64::NAN));
+    }
+    let unbounded = Range::new(None, None).unwrap();
+    assert!(unbounded.matches(&ConstraintValue::Float(1.5)).unwrap());
+    assert!(unbounded.contains_value(-1e300));
+    assert!(in_range(&unbounded, i64::MIN) && in_range(&unbounded, i64::MAX));
 }
 
 #[test]
