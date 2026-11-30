@@ -944,6 +944,18 @@ impl Constraint {
                 // Checked as the value is held, so a large integer is not rounded into range.
                 match child_exact.value.as_number() {
                     Some(_) if parent.matches(&child_exact.value)? => Ok(()),
+                    // Report an integer a float cannot hold as the integer it is.
+                    Some(n) if matches!(child_exact.value, ConstraintValue::Integer(i) if n as i128 != i128::from(i)) =>
+                    {
+                        let ConstraintValue::Integer(value) = child_exact.value else {
+                            unreachable!("guarded by the match above")
+                        };
+                        Err(Error::IntegerNotInRange {
+                            value,
+                            min: parent.min,
+                            max: parent.max,
+                        })
+                    }
                     Some(n) => Err(Error::ValueNotInRange {
                         value: n,
                         min: parent.min,

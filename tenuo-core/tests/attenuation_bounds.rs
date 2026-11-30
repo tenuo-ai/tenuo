@@ -303,8 +303,22 @@ fn a_range_does_not_narrow_to_an_exact_integer_outside_it() {
     let parent = Constraint::Range(Range::between(0.0, TWO_53 as f64).unwrap());
     let exact = |value: i64| Constraint::Exact(Exact::new(value));
     assert!(parent.validate_attenuation(&exact(TWO_53)).is_ok());
-    assert!(parent.validate_attenuation(&exact(TWO_53 + 1)).is_err());
-    assert!(parent.validate_attenuation(&exact(-1)).is_err());
+    // The refusal names the integer itself, not the float it would round to.
+    let refused = parent.validate_attenuation(&exact(TWO_53 + 1)).unwrap_err();
+    assert!(
+        matches!(refused, tenuo::Error::IntegerNotInRange { value, .. } if value == TWO_53 + 1),
+        "{refused:?}"
+    );
+    assert!(
+        refused.to_string().contains("9007199254740993"),
+        "{refused}"
+    );
+    // An integer a float holds exactly keeps the existing error.
+    let refused = parent.validate_attenuation(&exact(-1)).unwrap_err();
+    assert!(
+        matches!(refused, tenuo::Error::ValueNotInRange { .. }),
+        "{refused:?}"
+    );
 
     let [cp, a, b] = std::array::from_fn(|_| SigningKey::generate());
     let execution = |id, holder, issuer, parent, constraint: Constraint| {

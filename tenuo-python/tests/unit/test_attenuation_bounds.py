@@ -58,8 +58,10 @@ def test_a_range_compares_large_integers_exactly(keys):
     assert allowed(root, [warrant], holder, "pay", {"amount": TWO_53})
     for above in (TWO_53 + 1, TWO_53 + 2, 2**63 - 1):
         assert not allowed(root, [warrant], holder, "pay", {"amount": above}), above
-    with pytest.raises(TenuoError):
+    with pytest.raises(TenuoError) as refused:
         warrant.grant_builder().capability("pay", amount=Exact(TWO_53 + 1)).holder(helper.public_key).ttl(300).grant(holder)
+    # The refusal names the integer itself, not the float it would round to.
+    assert str(TWO_53 + 1) in str(refused.value)
     exact = warrant.grant_builder().capability("pay", amount=Exact(TWO_53)).holder(helper.public_key).ttl(300).grant(holder)
     assert allowed(root, [warrant, exact], helper, "pay", {"amount": TWO_53})
 
@@ -100,8 +102,9 @@ def test_an_issued_warrant_stays_within_the_issue_depth(keys):
     chain = [roomy, roomy.issue_execution().tool("read").holder(worker.public_key).ttl(300).issue(planner)]
     assert chain[-1].max_depth == 3
     holder = worker
-    for next_holder in (helper, other):
-        chain.append(chain[-1].grant_builder().capability("read").holder(next_holder.public_key).ttl(200).grant(holder))
+    # Each lifetime is shorter than its parent's, so a clock tick between grants cannot make one outlive it.
+    for next_holder, ttl in ((helper, 200), (other, 150)):
+        chain.append(chain[-1].grant_builder().capability("read").holder(next_holder.public_key).ttl(ttl).grant(holder))
         holder = next_holder
         assert allowed(root, chain, holder, "read", {})
     assert chain[-1].depth == 3

@@ -2527,6 +2527,7 @@ fn pop_established_before_error(e: &Error) -> bool {
             | Error::PathNotContained { .. }
             | Error::InvalidPath { .. }
             | Error::ValueNotInRange { .. }
+            | Error::IntegerNotInRange { .. }
             | Error::UrlMismatch { .. }
             | Error::UrlNotSafe { .. }
             | Error::ApprovalRequired { .. }
@@ -2779,6 +2780,7 @@ pub(crate) fn map_code(e: &Error) -> &'static str {
         | Error::PathNotContained { .. }
         | Error::InvalidPath { .. }
         | Error::ValueNotInRange { .. }
+        | Error::IntegerNotInRange { .. }
         | Error::UrlMismatch { .. }
         | Error::UrlNotSafe { .. } => "TENUO_CONSTRAINT_VIOLATION",
         Error::Unauthorized(_) => "TENUO_TOOL_NOT_AUTHORIZED",
