@@ -1249,7 +1249,16 @@ def _public_key_hex(value: str) -> str:
         except (OSError, UnicodeDecodeError) as exc:
             raise ValueError(f"{text}: {getattr(exc, 'strerror', None) or 'not a public key file'}") from None
     else:
-        key = _parse_public_key(text[2:] if text[:2].lower() == "0x" else text)
+        try:
+            key = _parse_public_key(text)
+        except ValueError as as_given:
+            # Base64 can begin with 0x too, so the prefix comes off only when the value as given is not a key.
+            if text[:2].lower() != "0x":
+                raise
+            try:
+                key = _parse_public_key(text[2:])
+            except ValueError:
+                raise as_given from None
     return bytes(key.to_bytes()).hex()
 
 
@@ -1837,7 +1846,7 @@ def doctor(verbose: bool = False, home: Optional[str] = None) -> None:
 
     # 6. Suggestions
     print("\n💡 Suggestions:")
-    if not signing_key and not has_workspace:
+    if not signing_key and not workspace.path.exists():
         print(f"   • Run `{workspace.command('init --dev')}` to create development keys in {workspace.path}")
     if "Shlex" in constraints_available:
         print("   • Add Shlex constraints to shell-related tools")
@@ -2121,7 +2130,7 @@ def doctor_workspace(home: Optional[str] = None) -> bool:
     workspace = Workspace(home)
     if not (workspace.path / "config.yaml").exists():
         if home is not None:
-            print(f"❌ No workspace at {workspace.path}. Run `{workspace.command('init')}`.")
+            print(f"❌ {workspace.absent()}")
             return False
         return True
     print(f"📁 Workspace: {workspace.path}")

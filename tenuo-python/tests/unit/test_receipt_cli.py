@@ -345,6 +345,20 @@ def test_keys_are_accepted_as_hex_base64_or_a_public_key_file(bundle, receipts, 
     status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", "zz")
     assert status == 1 and "not a hex or base64 public key" in out
 
+    # Base64 may begin with 0x; that is the key, not a hex prefix.
+    from tenuo.cli import _public_key_hex
+
+    def is_key(raw):
+        try:
+            tenuo_core.PublicKey.from_bytes(raw)
+        except Exception:
+            return False
+        return True
+
+    tricky = next(raw for raw in (bytes.fromhex("d31d") + bytes([i]) + bytes(29) for i in range(256)) if is_key(raw))
+    assert base64.b64encode(tricky).decode().startswith("0x")
+    assert _public_key_hex(base64.b64encode(tricky).decode()) == tricky.hex()
+
     # A key file that cannot be read is an error message, not a traceback.
     unreadable = tmp_path / "binary.pub"
     unreadable.write_bytes(b"\xff\xfe\x00\x80")

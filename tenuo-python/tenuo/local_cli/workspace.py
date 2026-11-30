@@ -43,7 +43,7 @@ class Workspace:
         try:
             data = load_yaml(self.path / "config.yaml")
         except FileNotFoundError:
-            raise MissingFile(f"no workspace at {self.path}; run {self.command('init --dev')}") from None
+            raise MissingFile(self.absent()) from None
         fields(data, DEFAULT_CONFIG, DEFAULT_CONFIG, "config")
         if type(data["version"]) is not int or data["version"] != 1:
             raise DocumentError("config: version must be 1")
@@ -59,6 +59,16 @@ class Workspace:
             if not isinstance(data[section][member], str) or not data[section][member]:
                 raise DocumentError(f"config.{section}.{member}: expected a nonempty string")
         return data
+
+    def absent(self):
+        """Why there is no workspace here, and what would make one."""
+        if self.path.exists():
+            # init refuses an existing directory, so it cannot repair this one.
+            return (
+                f"{self.path} exists but has no config.yaml, so it is not a workspace; "
+                "restore config.yaml, or use an empty path with --home"
+            )
+        return f"no workspace at {self.path}; run {self.command('init --dev')}"
 
     def command(self, text):
         """A ``tenuo`` command line that acts on this workspace, wherever it is."""
@@ -111,6 +121,13 @@ class Workspace:
         except FileNotFoundError:
             if path.parent != self.path / "keys":
                 raise MissingFile(f"{path}: no such key file") from None
+            other = path.with_suffix(".pub" if path.suffix == ".key" else ".key")
+            if other.exists():
+                # key new refuses to overwrite the half that is there.
+                raise MissingFile(
+                    f"{path.name} is missing from {path.parent} but {other.name} is there; "
+                    f"restore {path.name} to keep this identity"
+                ) from None
             raise MissingFile(
                 f"no key named {path.stem} in {path.parent}; create it with {self.command('key new ' + path.stem)}"
             ) from None

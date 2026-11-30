@@ -53,6 +53,24 @@ def test_commands_before_init_say_how_to_create_the_workspace(tmp_path, tenuo):
         assert err == f"error: no workspace at {home}; run tenuo init --dev --home {home}\n"
 
 
+def test_an_existing_directory_without_configuration_is_not_told_to_init(tmp_path, tenuo):
+    home = tmp_path / "home"
+    home.mkdir()
+    status, _, err = tenuo("key", "list", "--home", home)
+    assert status == 1 and "has no config.yaml" in err and "tenuo init" not in err
+    status, out, _ = tenuo("doctor", "--home", home)
+    assert status == 1 and "has no config.yaml" in out and "tenuo init" not in out
+
+
+def test_half_a_key_pair_is_restored_not_recreated(tmp_path, tenuo, template):
+    home = tmp_path / "home"
+    tenuo("init", "--dev", "--home", home)
+    (home / "keys" / "agent.pub").unlink()
+    status, _, err = tenuo("warrant", "issue", "--template", template, "--holder", "agent", "--home", home)
+    assert status == 1 and "agent.pub is missing" in err and "agent.key is there" in err
+    assert "key new" not in err
+
+
 def test_plain_init_lists_the_commands_that_make_the_workspace_usable(tmp_path, tenuo, template):
     home = tmp_path / "my home"  # the printed commands must survive a path with a space
     status, out, _ = tenuo("init", "--home", home)
