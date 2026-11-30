@@ -297,6 +297,29 @@ def _format_as_yaml(capabilities: Dict[str, Dict[str, Any]]) -> str:
 
 
 def _template_constraint(values: List[Any]) -> Any:
+    """Warrant-template syntax for the recorded values, in a form the template reader accepts.
+
+    The reader refuses a few values in some forms (an exact string holding a
+    NUL, for one). The proposal is compiled here, and one that is refused falls
+    back to a one-item list and then to ``any``, so one unusual argument never
+    stops a draft from being written.
+    """
+    from tenuo.warrant_template import compile_constraint
+
+    proposal = _propose_constraint(values)
+    fallbacks = [proposal]
+    if isinstance(proposal, (str, dict)) and len(set(map(repr, values))) == 1 and isinstance(values[0], str):
+        fallbacks.append([values[0]])
+    for candidate in fallbacks:
+        try:
+            compile_constraint(candidate)
+            return candidate
+        except Exception:
+            continue
+    return "any"
+
+
+def _propose_constraint(values: List[Any]) -> Any:
     """Warrant-template syntax for the values one argument was called with.
 
     One string is matched exactly, a few become a list, absolute paths under

@@ -140,3 +140,15 @@ def test_a_name_with_a_line_break_cannot_escape_the_comment():
     header = text.split("version: 2")[0]
     assert all(line.startswith("#") for line in header.splitlines())
     assert yaml.safe_load(text)["capabilities"]["search"] == {"a\nb": "1..1", "query": "docs"}
+
+
+def test_a_value_the_template_reader_refuses_does_not_stop_the_draft(tmp_path):
+    nul = "hello\x00world"
+    assert _template_constraint([nul]) == [nul], "an exact string may not hold a NUL, a one-item list may"
+    text = discover_capabilities(log_lines=[event("say", text=nul), event("ping", host="example.com")], output_format="template")
+    document = yaml.safe_load(text)
+    assert document["capabilities"] == {"ping": {"host": "example.com"}, "say": {"text": [nul]}}
+    WarrantTemplate(document)
+    written = tmp_path / "draft.yaml"
+    written.write_text(text)
+    assert WarrantTemplate.load(written).document["capabilities"]["say"] == {"text": [nul]}
