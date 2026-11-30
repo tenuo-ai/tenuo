@@ -479,9 +479,13 @@ def _load_warrant_arg(value: str) -> list:
     except (OSError, ValueError):
         # Too long or not valid as a path: it is the warrant itself.
         pass
-    if not is_file and _meant_as_path(text):
-        raise ValueError(f"{value}: no such file, and not a base64 warrant")
-    return decode_chain(text)
+    try:
+        return decode_chain(text)
+    except ValueError:
+        # A wrapped or PEM warrant decodes above; what is left may be a mistyped path.
+        if not is_file and _meant_as_path(text):
+            raise ValueError(f"{value}: no such file, and not a warrant") from None
+        raise
 
 
 def verify_warrant(warrant_str: str, tool: str, args: Dict[str, Any]) -> bool:
@@ -1230,9 +1234,12 @@ def _public_key_hex(value: str) -> str:
     if is_file:
         from .local_cli.files import load_public_key
 
-        key = load_public_key(text)
+        try:
+            key = load_public_key(text)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ValueError(f"{text}: {getattr(exc, 'strerror', None) or 'not a public key file'}") from None
     else:
-        key = _parse_public_key(text.removeprefix("0x"))
+        key = _parse_public_key(text[2:] if text[:2].lower() == "0x" else text)
     return bytes(key.to_bytes()).hex()
 
 

@@ -137,13 +137,15 @@ def execute(opts, workspace):
                 "development": True,
             }
         # Without --dev there is nothing to sign or verify with yet, so say what to add.
-        home = f" --home {workspace.path}" if getattr(opts, "home", None) else ""
+        import shlex
+
+        home = f" --home {shlex.quote(str(workspace.path))}" if getattr(opts, "home", None) else ""
         return {
             "home": str(workspace.path),
             "message": "Empty workspace: no keys or trusted issuers yet. Run the next commands to add them.",
             "next": [
                 f"tenuo key new issuer{home}",
-                f"tenuo trust add --name issuer --file {workspace.path / 'keys' / 'issuer.pub'}{home}",
+                f"tenuo trust add --name issuer --file {shlex.quote(str(workspace.path / 'keys' / 'issuer.pub'))}{home}",
                 f"tenuo revocations create{home}",
                 f"tenuo key new agent{home}",
             ],

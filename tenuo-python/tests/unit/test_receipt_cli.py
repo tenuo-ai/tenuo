@@ -7,6 +7,7 @@ nothing ever checks detects nothing.
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import pytest
@@ -337,12 +338,23 @@ def test_keys_are_accepted_as_hex_base64_or_a_public_key_file(bundle, receipts, 
     root = bytes.fromhex(bundle["root_hex"])
     key_file = tmp_path / "issuer.pub"
     key_file.write_text(base64.b64encode(root).decode() + "\n")
-    for form in (root.hex(), "0x" + root.hex(), base64.b64encode(root).decode(), key_file):
+    for form in (root.hex(), "0x" + root.hex(), "0X" + root.hex().upper(), base64.b64encode(root).decode(), key_file):
         status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", form)
         assert status == 0 and "embedded chain verifies to your root" in out, form
 
     status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", "zz")
     assert status == 1 and "not a hex or base64 public key" in out
+
+    # A key file that cannot be read is an error message, not a traceback.
+    unreadable = tmp_path / "binary.pub"
+    unreadable.write_bytes(b"\xff\xfe\x00\x80")
+    status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", unreadable)
+    assert status == 1 and "binary.pub" in out
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        key_file.chmod(0)
+        status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", key_file)
+        key_file.chmod(0o600)
+        assert status == 1 and "Permission denied" in out
 
     # A whole stream, so every link resolves and only the signer check decides.
     signer = bytes.fromhex(tenuo_core.verify_receipt(receipts[0]).signer_key)

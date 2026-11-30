@@ -54,7 +54,7 @@ def test_commands_before_init_say_how_to_create_the_workspace(tmp_path, tenuo):
 
 
 def test_plain_init_lists_the_commands_that_make_the_workspace_usable(tmp_path, tenuo, template):
-    home = tmp_path / "home"
+    home = tmp_path / "my home"  # the printed commands must survive a path with a space
     status, out, _ = tenuo("init", "--home", home)
     result = yaml.safe_load(out)
     assert status == 0 and result["development"] is False and "no keys" in result["message"]
@@ -102,6 +102,19 @@ def test_validate_and_decode_read_a_warrant_file_and_its_contents(issued, tenuo)
         assert status == 0 and "AUTHORIZED" in out
         status, out, _ = tenuo("validate", source, "--tool", "get_order", "--args", '{"order_id": "B-2"}')
         assert status == 1 and "DENIED" in out
+        assert tenuo("decode", source)[0] == 0
+
+
+def test_validate_and_decode_read_a_wrapped_or_pem_warrant(issued, tenuo):
+    from tenuo.local_cli.warrants import load_chain
+
+    _, warrant = issued
+    leaf = load_chain(warrant)[-1]
+    single = leaf.to_base64()
+    wrapped = "\n".join(single[i : i + 40] for i in range(0, len(single), 40))
+    for source in (wrapped, leaf.to_pem()):
+        status, out, _ = tenuo("validate", source, "--tool", "get_order", "--args", '{"order_id": "A-1001"}')
+        assert status == 0 and "AUTHORIZED" in out
         assert tenuo("decode", source)[0] == 0
 
 
