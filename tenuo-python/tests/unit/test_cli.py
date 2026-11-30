@@ -49,6 +49,19 @@ class TestWarrantCommandsWithoutAWorkspace:
         status, _, err = _tenuo(capsys, "warrant", "check", warrant.to_base64(), "--tool", "delete", "--home", home)
         assert status == 3 and "allowed: false" in err and "does not authorize tool" in err
 
+    def test_check_refuses_a_gated_call_no_one_can_approve(self, capsys, tmp_path):
+        from tenuo import SigningKey
+
+        key, approver = SigningKey.generate(), SigningKey.generate()
+        gated = Warrant.mint_builder().capability("refund").approval_gates({"refund": None}).holder(key.public_key).ttl(300)
+        home = tmp_path / "none"
+        status, _, err = _tenuo(capsys, "warrant", "check", gated.mint(key).to_base64(), "--tool", "refund", "--home", home)
+        assert status == 3 and "allowed: false" in err and "names no approvers" in err
+
+        approvable = gated.required_approvers([approver.public_key]).min_approvals(1).mint(key)
+        status, out, _ = _tenuo(capsys, "warrant", "check", approvable.to_base64(), "--tool", "refund", "--home", home)
+        assert status == 0 and "allowed: true" in out and "approval: required" in out
+
     def test_show_prints_the_warrant(self, capsys, tmp_path):
         warrant, _ = Warrant.quick_mint(["search"], ttl=300)
         status, out, _ = _tenuo(capsys, "warrant", "show", warrant.to_base64(), "--home", tmp_path / "none", "--json")

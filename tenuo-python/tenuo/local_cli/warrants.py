@@ -100,7 +100,8 @@ def describe(chain):
     except ValidationError:
         bounds = unknown
     gates = {}
-    for tool in capabilities:
+    # An issuer warrant's gates are on the tools it may issue; the warrants it issues inherit them.
+    for tool in capabilities or leaf.issuable_tools or []:
         inspection = leaf.inspect_approval_gate(tool)
         if inspection.is_gated():
             gates[tool] = {"kind": inspection.kind, "arguments": inspection.arguments, "message": inspection.message}
@@ -168,6 +169,10 @@ def check_call(workspace, chain, tool, args):
     if refusal is not None:
         return {**result, "allowed": False, "error": refusal, "exit_code": 3}
     if evaluate_approval_gates(leaf, tool, args):
+        if not leaf.required_approvers():
+            # No approval can be given, so the call can never go through.
+            refusal = "this call needs an approval, but the warrant names no approvers"
+            return {**result, "allowed": False, "error": refusal, "exit_code": 3}
         result["approval"] = "required"
     if not in_workspace:
         result["trust"] = "not checked: no workspace"

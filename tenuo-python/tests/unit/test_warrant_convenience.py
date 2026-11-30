@@ -228,6 +228,23 @@ class TestDebuggingMethods:
         assert status == 0 and "warrant_type: issuer" in output
         assert "constraint_bounds: 'unavailable: a constraint type" in output
 
+    def test_show_prints_the_approval_gates_an_issuer_warrant_carries(self, tmp_path, capsys):
+        key = SigningKey.generate()
+        issuer = (
+            Warrant.mint_builder()
+            .issuable_tools(["refund", "lookup"])
+            .approval_gates({"refund": None})
+            .required_approvers([key.public_key])
+            .min_approvals(1)
+            .holder(key.public_key)
+            .ttl(3600)
+            .mint(key)
+        )
+        status, output = _warrant_show(issuer, tmp_path, capsys)
+        assert status == 0 and "warrant_type: issuer" in output
+        gates = output.split("approval_gates:", 1)[1].split("approvers:", 1)[0]
+        assert "refund:" in gates and "lookup" not in gates
+
     @pytest.mark.parametrize("allow_unknown", [False, True])
     @pytest.mark.parametrize("optional", [False, True])
     def test_explain_distinguishes_argument_policy(self, allow_unknown, optional):
