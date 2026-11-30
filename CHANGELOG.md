@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **YAML warrant templates.** `tenuo.WarrantTemplate` and `tenuo template` describe tools, argument limits, lifetime and approval gates in a file; `tenuo warrant issue` signs a warrant from one.
 - **`TenuoTool.local`, `SecureMCPClient.local` and `MCPVerifier.local`** load the warrant, key, trust and revocations from the workspace before each call.
 - **`tenuo discover --format template`** drafts a YAML warrant template from recorded calls, ready for `tenuo warrant issue`.
+- **Optional arguments in Python.** `capability(tool, ..., _optional=["name"])` lets a call leave an argument out while still constraining it when supplied. Templates write it as `{optional: <constraint>}`, `tenuo discover` marks arguments that some recorded calls left out, and `warrant show`, `review` and `reissue` keep it.
 
 ### Changed
 - **`tenuo init` creates the workspace.** It no longer writes `TENUO_ROOT_KEY` to `.env` or generates `tenuo_config.py`. `tenuo mint` still reads `TENUO_ROOT_KEY` when you set it.

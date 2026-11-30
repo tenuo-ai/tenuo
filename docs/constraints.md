@@ -74,6 +74,7 @@ This is a security feature - once you start defining what's allowed, Tenuo assum
 | **No constraints** (empty) | OPEN: Any arguments allowed |
 | **≥1 constraint defined** | CLOSED: Unknown arguments rejected |
 | **`_allow_unknown=True`** | Explicit opt-out from closed-world |
+| **`_optional=["name"]`** | A listed argument may be left out; its constraint applies when it is supplied |
 
 ### Example
 
@@ -2109,7 +2110,7 @@ $ tenuo-authorizer serve --config gateway.yaml
 - [Enforcement Architecture](./enforcement): Deployment models and proxy configurations
 
 
-## Optional arguments (Rust core)
+## Optional arguments
 
 A constraint normally requires its argument to be present. Use
 `ConstraintSet::insert_optional` when omission is allowed but a supplied value
@@ -2123,6 +2124,25 @@ args.insert_optional("head", Range::max(200.0)?);
 // {} and {"head": 200} pass; {"head": 201} and {"head": null} fail.
 # Ok::<(), tenuo::Error>(())
 ```
+
+In Python, name the optional arguments with the reserved `_optional` key when you
+add a capability. Each name must have a constraint in the same call:
+
+```python
+from tenuo import Range, Subpath, Warrant
+
+warrant = (
+    Warrant.mint_builder()
+    .holder(agent_public_key)
+    .ttl(600)
+    .capability("read_file", path=Subpath("/data"), head=Range(None, 200), _optional=["head"])
+    .mint(issuer_key)
+)
+# {"path": "/data/a"} and {"path": "/data/a", "head": 200} pass.
+# {"path": "/data/a", "head": 201} and {"path": "/data/a", "head": None} fail.
+```
+
+A YAML template writes the same thing as `head: {optional: ..200}`.
 
 `is_optional("head")` reports the presence rule. Calling `insert` for the same
 field makes it required again. `get` and `iter` expose value constraints; use
@@ -2146,8 +2166,8 @@ Optional declarations still require verifier support for the entire value
 constraint. Unknown types, including those inside composite constraints, and
 CEL constraints on builds without CEL support are rejected even when omitted.
 
-This API is in the shared Rust engine; Python and TypeScript authoring helpers do
-not yet expose optional declarations. CBOR stores a sorted `optional_fields`
+Rust and Python can declare optional arguments; the TypeScript authoring helpers
+do not yet expose them. CBOR stores a sorted `optional_fields`
 array alongside `constraints`, omitted when empty. Existing required-only
 encodings remain unchanged. Strict older decoders reject the new member; older
 permissive decoders treat the arguments as required. Upgrade verifiers before

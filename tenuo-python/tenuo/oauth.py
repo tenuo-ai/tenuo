@@ -891,9 +891,10 @@ def _validated(grant: Any) -> TaskGrant:
         if not isinstance(constraints, Mapping):
             raise OAuthError("Tools must have explicit argument constraints")
         copied = dict(constraints)
-        # The core reads this key as a setting (accept arguments that are not listed),
-        # not as a constraint. On its own it would allow any call to the tool.
-        if not any(name != "_allow_unknown" for name in copied):
+        # The core reads these keys as settings (accept arguments that are not listed;
+        # arguments a call may leave out), not as constraints. On their own they
+        # would allow any call to the tool.
+        if not any(name not in ("_allow_unknown", "_optional") for name in copied):
             raise OAuthError("Tools must have explicit argument constraints")
         capabilities[tool] = MappingProxyType(copied)
     if not capabilities:

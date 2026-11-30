@@ -726,7 +726,7 @@ def framework_args(*names: str) -> Dict[str, Any]:
 
     if not names or not all(isinstance(n, str) and n for n in names):
         raise ValueError("framework_args needs one or more argument names")
-    reserved = {"_allow_unknown", *WORKFLOW_SCOPE_ARGS}.intersection(names)
+    reserved = {"_allow_unknown", "_optional", *WORKFLOW_SCOPE_ARGS}.intersection(names)
     if reserved:
         raise ValueError("framework_args cannot declare reserved argument name(s): " + ", ".join(sorted(reserved)))
     return {name: AnyValue() for name in names}

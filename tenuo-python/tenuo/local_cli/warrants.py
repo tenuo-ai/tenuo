@@ -37,9 +37,18 @@ def encode_chain(chain):
     return encoded
 
 
-def describe(chain):
+def _shown(constraint, optional):
+    """An argument as the template would write it, marked when a call may leave it out."""
     from tenuo.warrant_template import constraint_document
 
+    document = constraint_document(constraint)
+    if not optional:
+        return document
+    # Text the template cannot express stays text, so it is not mistaken for an exact string.
+    return f"optional {document}" if document == repr(constraint) else {"optional": document}
+
+
+def describe(chain):
     leaf = chain[-1]
     gates = {}
     for tool in leaf.capabilities:
@@ -54,7 +63,8 @@ def describe(chain):
         "expired": leaf.is_expired(),
         "chain": [str(w.id) for w in chain],
         "capabilities": {
-            tool: {arg: constraint_document(c) for arg, c in args.items()} for tool, args in leaf.capabilities.items()
+            tool: {arg: _shown(c, arg in leaf.optional_fields(tool)) for arg, c in args.items()}
+            for tool, args in leaf.capabilities.items()
         },
         "approval_gates": gates,
         "approvers": [fingerprint(k) for k in (leaf.required_approvers() or [])],
@@ -104,8 +114,8 @@ def issue(workspace, template, holder, *, issuer=None, parent=None):
     if bytes(key.public_key.to_bytes()) != bytes(parent[-1].holder_key.to_bytes()):
         raise DocumentError("delegation needs the parent holder's key")
     builder = parent[-1].grant_builder().holder(holder).ttl(template.ttl_seconds)
-    for tool, constraints in template._capabilities.items():
-        builder = builder.capability(tool, **constraints)
+    for tool in template._capabilities:
+        builder = builder.capability(tool, **template.capability_arguments(tool))
     if template._gates:
         builder = builder.approval_gates(template._gates).required_approvers(template._approvers).min_approvals(1)
     child = builder.grant(key)
@@ -175,7 +185,14 @@ def reissue(workspace, previous, ttl, *, issuer=None, holder=None):
         )
     builder = Warrant.mint_builder().holder(holder or old.holder_key).ttl(ttl)
     for tool, constraints in old.capabilities.items():
-        builder = builder.capability(tool, **constraints)
+        # The capabilities mapping holds only value constraints. The two presence
+        # rules are signed separately and must be copied too.
+        rules = {}
+        if old.optional_fields(tool):
+            rules["_optional"] = list(old.optional_fields(tool))
+        if constraints and old.allows_unknown_arguments(tool):
+            rules["_allow_unknown"] = True
+        builder = builder.capability(tool, **constraints, **rules)
     if old.required_approvers():
         builder = builder.required_approvers(list(old.required_approvers()))
     if old.min_approvals() is not None:

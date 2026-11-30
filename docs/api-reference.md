@@ -2000,7 +2000,7 @@ capabilities:
     order_id: A-1001
 ```
 
-One value is matched exactly, a few become a list, paths under one directory become a `subpath`, and numbers become a range. Only a shared absolute directory is generalised, and only when it contains every recorded path; relative paths and a shared word such as `customer-` stay an exact list. Arguments a template cannot pin are left as `any`; tighten them before issuing. An argument missing from some recorded calls is listed in a comment at the top, because a warrant requires every argument it lists. See [Local workspace](local-cli.md).
+One value is matched exactly, a few become a list, paths under one directory become a `subpath`, and numbers become a range. Only a shared absolute directory is generalised, and only when it contains every recorded path; relative paths and a shared word such as `customer-` stay an exact list. Arguments a template cannot pin are left as `any`; tighten them before issuing. An argument missing from some recorded calls is marked `optional`, so the warrant allows calls with and without it. See [Local workspace](local-cli.md).
 
 ### `tenuo receipt verify`
 

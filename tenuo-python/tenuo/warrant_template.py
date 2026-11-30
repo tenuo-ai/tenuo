@@ -52,6 +52,23 @@ def expanded_constraint(value):
     return copy.deepcopy(value)
 
 
+RESERVED_ARGUMENTS = ("_optional", "_allow_unknown")
+
+
+def split_optional(value):
+    """Split an argument's template value into (may be left out, constraint value).
+
+    ``{optional: <constraint>}`` marks an argument a call may omit. When the
+    argument is supplied, the constraint applies as usual.
+    """
+    if isinstance(value, dict) and len(value) == 1 and "optional" in value:
+        inner = value["optional"]
+        if isinstance(inner, dict) and "optional" in inner:
+            raise DocumentError("optional cannot be nested")
+        return True, inner
+    return False, value
+
+
 def _template_syntax(constraint):
     """The template form a native constraint looks like, before checking that it means the same."""
     name = type(constraint).__name__
@@ -157,13 +174,22 @@ class WarrantTemplate:
         fields(capabilities, capabilities if isinstance(capabilities, dict) else [], where="capabilities")
         if not capabilities:
             raise DocumentError("capabilities must include at least one tool")
-        compiled = {}
+        compiled, optional = {}, {}
         for tool, arguments in capabilities.items():
             if not isinstance(tool, str) or not tool.strip():
                 raise DocumentError("tool names must be nonempty strings")
             fields(arguments, arguments if isinstance(arguments, dict) else [], where=f"capabilities.{tool}")
-            compiled[tool] = {arg: compile_constraint(value) for arg, value in arguments.items()}
+            compiled[tool], optional[tool] = {}, []
+            for arg, value in arguments.items():
+                if arg in RESERVED_ARGUMENTS:
+                    raise DocumentError(f"capabilities.{tool}: {arg} is reserved; mark an argument with optional:")
+                omittable, inner = split_optional(value)
+                compiled[tool][arg] = compile_constraint(inner)
+                if omittable:
+                    optional[tool].append(arg)
         self._capabilities = compiled
+        # Arguments a call may leave out, per tool. The warrant signs this list.
+        self._optional = {tool: names for tool, names in optional.items() if names}
         self._gates = {}
         self._approvers = []
         if "approvals" in data:
@@ -206,11 +232,22 @@ class WarrantTemplate:
 
     def expanded(self):
         data = self.document
+        def expand(value):
+            omittable, inner = split_optional(value)
+            return {"optional": expanded_constraint(inner)} if omittable else expanded_constraint(inner)
+
         data["capabilities"] = {
-            tool: {arg: expanded_constraint(value) for arg, value in arguments.items()}
+            tool: {arg: expand(value) for arg, value in arguments.items()}
             for tool, arguments in data["capabilities"].items()
         }
         return data
+
+    def capability_arguments(self, tool):
+        """The keyword arguments for a warrant builder's ``capability(tool, ...)``."""
+        arguments = dict(self._capabilities[tool])
+        if tool in self._optional:
+            arguments["_optional"] = list(self._optional[tool])
+        return arguments
 
     def mint(self, issuer_key, holder):
         """Issue to a public key. The issuer never needs the holder's private key."""
@@ -218,8 +255,8 @@ class WarrantTemplate:
 
         check_public_material(issuer_key, [holder, *self._approvers])
         builder = Warrant.mint_builder().holder(holder).ttl(self.ttl_seconds)
-        for tool, constraints in self._capabilities.items():
-            builder = builder.capability(tool, **constraints)
+        for tool in self._capabilities:
+            builder = builder.capability(tool, **self.capability_arguments(tool))
         if self._gates:
             builder = builder.approval_gates(self._gates).required_approvers(self._approvers).min_approvals(1)
         return builder.mint(issuer_key)
