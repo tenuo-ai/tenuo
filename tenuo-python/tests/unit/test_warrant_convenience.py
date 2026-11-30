@@ -287,7 +287,13 @@ class TestDebuggingMethods:
         gated = builder.approval_gates({"refund": None}).required_approvers([key.public_key]).min_approvals(1)
         status, output = _warrant_show(gated.holder(key.public_key).ttl(3600).mint(key), tmp_path, capsys)
         assert status == 0 and "approval_gates: {}" not in output
-        assert "approval_gates: 'present but not listed" in output
+        assert "approval_gates: 'present, but none for the tools listed here" in output and "wildcard" not in output
+
+        # The same holds for a warrant that names its tools and carries a gate for another one.
+        other = Warrant.mint_builder().capability("lookup").approval_gates({"refund": None})
+        other = other.required_approvers([key.public_key]).min_approvals(1).holder(key.public_key).ttl(3600).mint(key)
+        status, output = _warrant_show(other, tmp_path, capsys)
+        assert status == 0 and "approval_gates: 'present, but none for the tools listed here" in output
 
         plain = Warrant.mint_builder().capability("*").holder(key.public_key).ttl(3600).mint(key)
         status, output = _warrant_show(plain, tmp_path, capsys)

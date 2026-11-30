@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Exact numbers and booleans in templates.** `count: 5` and `dry_run: true` pin that value; lists may mix strings, numbers and `true`/`false`. Template files read only plain decimal numbers and `true`/`false` as typed values, so `NO`, `0123` and `2026-01-01` stay strings. Template errors name the tool and argument, and invalid YAML names the line.
 - **`tenuo discover` writes a warrant template by default.** `--format python` and `--format yaml` still select the older outputs. One recorded number or boolean is pinned exactly instead of written as a range.
 - **`--home` and `--json` are accepted before the command** as well as after it.
-- **Clearer refusals.** A delegation request that asks for more than its parent says what it widened. `tenuo warrant verify` and `tenuo warrant check` report a workspace with no revocation list as an error, not as a fault of the warrant. `tenuo warrant show` no longer prints empty approval gates for a wildcard warrant that carries gates.
+- **Clearer refusals.** A delegation request that asks for more than its parent says what it widened. `tenuo warrant verify` and `tenuo warrant check` report a workspace with no revocation list as an error, not as a fault of the warrant. `tenuo warrant show` no longer prints empty approval gates for a warrant that carries gates for tools it does not name, such as a wildcard warrant.
 
 ### Removed
 - **`tenuo mint`, `tenuo constrain` and `tenuo helper`.** Issue from a YAML template with `tenuo warrant issue`; `tenuo template new` and `tenuo discover` write a starting template. `tenuo.cli` no longer has `verify_warrant`, `inspect_warrant`, `mint_warrant`, `print_rich_warrant` or `parse_kv_args`.

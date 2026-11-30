@@ -345,7 +345,13 @@ def test_a_request_that_widens_its_parent_says_what_it_widened(issued, tenuo, tm
 def test_verify_and_check_report_a_broken_workspace_as_an_error_not_a_refusal(issued, tenuo):
     home, warrant = issued
     (home / "revocations.srl").unlink()
-    for command in (["verify", warrant], ["check", warrant, "--tool", "get_order", "--args", '{"order_id": "A-1001"}']):
+    for command in (
+        ["verify", warrant],
+        ["check", warrant, "--tool", "get_order", "--args", '{"order_id": "A-1001"}'],
+        # A call the warrant would refuse anyway reports the workspace too.
+        ["check", warrant, "--tool", "get_order", "--args", '{"order_id": "B-2"}'],
+        ["check", warrant, "--tool", "delete_all"],
+    ):
         status, out, err = tenuo("warrant", *command, "--home", home)
         assert status == 1 and "no revocation list" in err and "tenuo revocations create" in err
         assert "valid" not in out + err and "allowed" not in out + err

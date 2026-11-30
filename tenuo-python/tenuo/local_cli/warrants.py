@@ -109,8 +109,9 @@ def describe(chain):
     except TenuoError:
         gates = "unavailable: approval gates this version of tenuo cannot read"
     if not gates and "tenuo.approval_gates" in leaf.extensions():
-        # Gates are looked up by tool name, and a wildcard warrant names no tools to look up.
-        gates = "present but not listed: gates are named per tool and this warrant's tools are a wildcard"
+        # Gates are looked up by tool name, so one for a tool this warrant does not
+        # name (any tool, under a wildcard) cannot be listed. Do not print "none".
+        gates = "present, but none for the tools listed here: gates are named per tool"
     return {
         "id": str(leaf.id),
         "holder": fingerprint(leaf.holder_key),
@@ -178,9 +179,12 @@ def check_call(workspace, chain, tool, args):
     result = {"allowed": True, "tool": tool, "id": str(leaf.id)}
     # A workspace that cannot be examined raises here; it is never treated as absent.
     in_workspace = workspace.initialized
+    # Checked first, so a workspace that cannot verify anything is reported as that
+    # whatever the warrant and the call are.
+    verification = check(workspace, chain, strict=True) if in_workspace else {}
     refusal = "expired" if leaf.is_expired() else leaf.check_constraints(tool, args)
-    if refusal is None and in_workspace:
-        refusal = check(workspace, chain, strict=True).get("verification_error")
+    if refusal is None:
+        refusal = verification.get("verification_error")
     if refusal is not None:
         return {**result, "allowed": False, "error": refusal, "exit_code": 3}
     try:
