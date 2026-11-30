@@ -16,7 +16,7 @@
 
 ## Revision History
 
-- **Rev 5** (2026-11-29): Aligned with the reference implementation at v0.3.9. Corrected the proof-of-possession signed message and warrant ID form (§7), the revocation list fields and signed messages (§11), the constraint value shapes and examples (§2, §3), and the expiry boundary (§6, §10). Added the `*` tool entry (§2.3.2), warrant type transitions and approval rules for delegation (§4.7, §4.8), the complete link checks in the chain verification algorithm (§5.2), argument matching (§6.1) and approval gates (§6.2). Recorded changes made since Rev 4 without an entry: the Shlex constraint (2026-03-11), approval gate evaluation in §6 (2026-07-01) and the behaviour of an empty `trusted_roots` in §12.4 (2026-10-10). No wire bytes changed.
+- **Rev 5** (2026-11-29): Aligned with the reference implementation at v0.3.9. Corrected the proof-of-possession signed message and warrant ID form (§7), the revocation list fields and signed messages (§11), the constraint value shapes and examples (§2, §3), and the expiry boundary (§6, §10). Added the `*` tool entry (§2.3.2), warrant type transitions and approval rules for delegation (§4.7, §4.8), the complete link checks in the chain verification algorithm (§5.2), argument matching (§6.1) and approval gates (§6.2). Stated the 90-day lifetime limit as a rule for issuers (§4.4, §9). Recorded changes made since Rev 4 without an entry: the Shlex constraint (2026-03-11), approval gate evaluation in §6 (2026-07-01) and the behaviour of an empty `trusted_roots` in §12.4 (2026-10-10). No wire bytes changed.
 - **Rev 4** (2026-03-06): Clarified `pop_failed` error description to "outside replay window".
 - **Rev 3** (2026-01-21): Verification and enforcement. Confirmed normative invariants (I1-I6) against codebase and test vectors.
 - **Rev 2** (2026-01-10): Reconciled with v1.0 wire format.
@@ -348,8 +348,9 @@ child.max_depth <= parent.max_depth
 ```
 child.expires_at <= parent.expires_at
 child.issued_at >= parent.issued_at
-child.ttl <= MAX_WARRANT_TTL_SECS (90 days)
 ```
+
+An issuer MUST NOT sign a warrant whose lifetime (`expires_at - issued_at`) is above `MAX_WARRANT_TTL_SECS` (90 days). This limit binds the issuer. A verifier MAY apply a lifetime ceiling of its own to every warrant in a chain, as deployment policy.
 
 ### 4.5 Required Narrowing
 
@@ -757,7 +758,7 @@ This domain separation prevents cross-protocol signature reuse.
 | Limit | Value | Purpose |
 |-------|-------|---------|
 | MAX_DELEGATION_DEPTH | 64 | Prevents unbounded chains |
-| MAX_WARRANT_TTL_SECS | 90 days | Protocol ceiling |
+| MAX_WARRANT_TTL_SECS | 90 days | Ceiling on the lifetime an issuer may sign (§4.4) |
 | MAX_WARRANT_SIZE | 64 KB | Memory exhaustion |
 | MAX_STACK_SIZE | 256 KB | Chain size limit |
 | PoP Window | 30 seconds | Replay protection (FIXED) |

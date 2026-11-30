@@ -19,7 +19,8 @@
   (§6); the encoding of `parent_hash` and extension values (§8, §10); the signed
   message for proof-of-possession, approvals, revocation lists and revocation
   requests (§15 to §18); the approval and revocation list encodings (§16, §17);
-  the depth rule (§2); and the `_meta.tenuo` alphabet (Appendix A). Brought the
+  the depth rule (§2); and the `_meta.tenuo` alphabet (Appendix A). Stated the
+  90-day lifetime limit as a rule for issuers (§2, §13). Brought the
   attenuation matrix rows for All, Any and Not in line with the rules (§6).
   Added the `*` tool entry (§7) and the `tenuo.approval_gates` key (§8). No wire
   bytes or type IDs changed.
@@ -241,14 +242,15 @@ Child3: depth=3, max_depth=3  → TERMINAL: Can use, cannot delegate (3 >= 3)
 #### I3: TTL Monotonicity
 ```
 child.expires_at <= parent.expires_at
-child.ttl <= MAX_WARRANT_TTL_SECS (90 days)
 ```
+
+An issuer MUST NOT sign a warrant whose lifetime (`expires_at - issued_at`) is above `MAX_WARRANT_TTL_SECS` (90 days).
 
 **Rationale:** Authority cannot outlive its source. Prevents time-based privilege escalation.
 
 **Enforcement points:**
-1. **Builder**: Cap child TTL at parent's remaining time
-2. **Verifier**: Check expiration doesn't exceed parent
+1. **Builder**: Cap child TTL at parent's remaining time; refuse a lifetime above 90 days
+2. **Verifier**: Check expiration doesn't exceed parent; MAY apply a lifetime ceiling set by the deployment
 
 #### I4: Capability Monotonicity
 ```
@@ -1452,11 +1454,11 @@ Concatenated PEM blocks. Order: Root -> Leaf (parser handles either order; verif
 | Max extension value size | 8 KB | Prevents abuse |
 | Max constraint nesting depth | 32 | Prevents stack overflow |
 | Max chain depth | 64 | Prevents DoS; typical chains are 3-5 levels |
-| Max TTL | 90 days (7,776,000 seconds) | Protocol ceiling; deployments can enforce stricter |
+| Max TTL | 90 days (7,776,000 seconds) | Ceiling on the lifetime an issuer may sign; deployments can enforce stricter |
 | Max tool name length | 256 bytes | Practical limit |
 | Max constraint value length | 4 KB | Practical limit |
 
-Verifiers must reject warrants exceeding these limits before full parsing.
+Verifiers must reject warrants exceeding these limits before full parsing. Max TTL is the exception: it binds the issuer, and a verifier applies a lifetime ceiling only when the deployment sets one.
 
 **WarrantStack size:** The combined encoded size of a warrant plus its ancestors (see Section 11) MUST NOT exceed 256 KB.
 
