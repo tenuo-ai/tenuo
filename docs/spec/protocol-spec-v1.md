@@ -572,6 +572,10 @@ def check_arguments(constraint_set, args):
     # Every declared argument must be present, unless it is listed in
     # optional_fields, and a present value must satisfy its constraint.
     for name, constraint in constraints.items():
+        # The constraint of an optional argument must be one the verifier can
+        # evaluate, whether or not the argument is present.
+        if name in constraint_set.optional_fields:
+            require_supported(constraint)
         if name not in args:
             if name in constraint_set.optional_fields:
                 continue
@@ -580,11 +584,37 @@ def check_arguments(constraint_set, args):
             raise ConstraintNotSatisfied(name)
 ```
 
+`require_supported` raises `ConstraintNotSatisfied` when the constraint, or any constraint nested in it through `All`, `Any` or `Not`, has a type the verifier does not implement. Leaving out an optional argument therefore never admits a call whose constraint could not have been evaluated.
+
 A constraint set with no constraints admits any arguments. An explicit `null` is a present value. wire-format-v1.md §7 defines the constraint set members and how they attenuate.
 
 ### 6.2 Approval Gates
 
-Approval gates say which calls need approval. They are carried in the `tenuo.approval_gates` extension as a CBOR map from tool name to a gate. A gate whose `args` member is `null` selects every call to that tool. A gate with per-argument rules selects a call by its argument values.
+Approval gates say which calls need approval. They are carried in the `tenuo.approval_gates` extension as a CBOR map from tool name to a gate:
+
+```
+ApprovalGates = { tool_name: Gate }
+Gate          = { "args": null / { arg_name: ArgRule }, ? "message": text }
+ArgRule       = "all"                          ; every value
+              / [type_id, value]               ; a constraint (§3.3): the values that satisfy it
+              / { "exempt": [type_id, value] } ; every value except those that satisfy the constraint
+```
+
+A verifier selects calls as follows:
+
+1. A gate is looked up by the exact tool name. A call to a tool with no gate is not selected.
+2. A gate whose `args` member is `null` selects every call to that tool.
+3. Otherwise the gate selects a call when at least one of its argument rules requires approval. A rule requires approval when:
+   - the call does not carry the rule's argument, whatever the rule says and whether or not the warrant marks the argument optional;
+   - the rule is `"all"`;
+   - the rule is a constraint and the value satisfies it;
+   - the rule is `exempt` and the value does not satisfy the constraint; or
+   - the rule contains a negation (`Not` or `NotOneOf`) and the value is of a kind the negated constraint does not judge.
+4. Rules are evaluated in order of argument name. When no rule of the gate contains a negation, evaluation stops at the first rule that requires approval; otherwise every rule is evaluated. A call is denied when a rule that is evaluated fails, for example because its constraint has a type the verifier does not implement.
+
+The constraint inside `exempt` MUST NOT be `Wildcard`, `Any`, `Not` or `Cel`, or have a type the verifier does not implement, and the `exempt` map has no other member. A verifier MUST reject a gate map that does not decode to these shapes. It ignores gate members other than `args` and `message`.
+
+`message` is text shown with the approval request. A verifier keeps at most 200 characters of it. It is not part of the request hash.
 
 `required_approvers` and `min_approvals` say who may approve a selected call and how many distinct approvers it needs. A call that no gate selects needs no approval, and a warrant without a gate map needs none for any call. Issuers MUST NOT set `required_approvers` on a warrant that has no gate map.
 
