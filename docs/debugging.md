@@ -150,11 +150,11 @@ Tenuo Configuration
 Use the CLI to decode and inspect warrants:
 
 ```bash
-# Decode a warrant
-tenuo decode "eyJ0eXAi..."
+# Decode a warrant, given as base64 or as a file
+tenuo decode agent.warrant
 
 # Validate authorization
-tenuo validate "eyJ0eXAi..." --tool read_file --args '{"path": "/data/file.txt"}'
+tenuo validate agent.warrant --tool read_file --args '{"path": "/data/file.txt"}'
 
 # Check configuration
 tenuo version

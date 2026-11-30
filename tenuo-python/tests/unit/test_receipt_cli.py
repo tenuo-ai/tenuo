@@ -7,6 +7,7 @@ nothing ever checks detects nothing.
 from __future__ import annotations
 
 import json
+import os
 import time
 
 import pytest
@@ -276,3 +277,115 @@ def test_supplying_an_srl_the_receipt_never_committed_to_fails(bundle):
 
     assert _claim(claims, "revocation")[1] == "fail"
     assert not ok
+
+
+# ── what the command accepts, and what it says about input it cannot use ─────
+
+
+def _tenuo(capsys, *argv):
+    from tenuo.cli import main
+
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as done:
+        main([str(a) for a in argv])
+    return done.value.code, capsys.readouterr().out
+
+
+def test_verify_accepts_one_line_of_a_receipts_file(receipts, tmp_path, capsys):
+    line = json.dumps({"receipt": receipts[0]})
+    assert verify_receipt_cli(line) is True
+    assert verify_receipt_cli(_write(tmp_path / "one.jsonl", receipts[:1])) is True
+    assert capsys.readouterr().out.count("Signature verifies") == 2
+
+
+def test_verify_points_a_whole_receipts_file_at_the_chain_command(receipts, tmp_path, capsys):
+    assert verify_receipt_cli(_write(tmp_path / "r.jsonl", receipts)) is False
+    out = capsys.readouterr().out
+    assert "3 receipts" in out and "tenuo receipt chain" in out
+
+
+def test_verify_reports_unreadable_input_as_an_invalid_receipt(tmp_path, capsys):
+    from tenuo.exceptions import InvalidReceipt, TenuoError
+
+    with pytest.raises(InvalidReceipt) as refused:
+        tenuo_core.verify_receipt("zz" * 100)
+    assert isinstance(refused.value, TenuoError)
+
+    assert verify_receipt_cli("zz" * 100) is False
+    out = capsys.readouterr().out
+    assert "does not verify" in out and "AttributeError" not in out
+    assert verify_receipt_cli(str(tmp_path / "nope.json")) is False
+    assert "no such file" in capsys.readouterr().out
+    assert verify_receipt_cli('{"not": "a receipt"}' + " " * 128) is False
+    assert "expected a receipt" in capsys.readouterr().out
+
+
+def test_keys_are_accepted_as_hex_base64_or_a_public_key_file(bundle, receipts, tmp_path, capsys):
+    import base64
+
+    wire = bundle["client"].issue_receipt(
+        bundle["authorizer"].check_chain(
+            [bundle["warrant"]],
+            "read_file",
+            bundle["args"],
+            signature=bundle["warrant"].sign(bundle["worker"], "read_file", bundle["args"], int(time.time())),
+        ),
+        "read_file",
+        True,
+        int(time.time()),
+        "req-2",
+    )
+    root = bytes.fromhex(bundle["root_hex"])
+    key_file = tmp_path / "issuer.pub"
+    key_file.write_text(base64.b64encode(root).decode() + "\n")
+    for form in (root.hex(), "0x" + root.hex(), "0X" + root.hex().upper(), base64.b64encode(root).decode(), key_file):
+        status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", form)
+        assert status == 0 and "embedded chain verifies to your root" in out, form
+
+    status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", "zz")
+    assert status == 1 and "not a hex or base64 public key" in out and "'zz'" in out
+
+    # Base64 may begin with 0x; that is the key, not a hex prefix.
+    from tenuo.cli import _public_key_hex
+
+    def is_key(raw):
+        try:
+            tenuo_core.PublicKey.from_bytes(raw)
+        except Exception:
+            return False
+        return True
+
+    tricky = next(raw for raw in (bytes.fromhex("d31d") + bytes([i]) + bytes(29) for i in range(256)) if is_key(raw))
+    assert base64.b64encode(tricky).decode().startswith("0x")
+    assert _public_key_hex(base64.b64encode(tricky).decode()) == tricky.hex()
+
+    # A value that is a key is that key, even when a file of the same name holds another one.
+    other = SigningKey.generate().public_key
+    (tmp_path / root.hex()).write_text(other.to_pem())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(tmp_path)
+        assert _public_key_hex(root.hex()) == root.hex()
+        status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", root.hex())
+        assert status == 0 and "embedded chain verifies to your root" in out
+
+    # A key file that cannot be read is an error message, not a traceback.
+    unreadable = tmp_path / "binary.pub"
+    unreadable.write_bytes(b"\xff\xfe\x00\x80")
+    status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", unreadable)
+    assert status == 1 and "binary.pub" in out
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        key_file.chmod(0)
+        status, out = _tenuo(capsys, "receipt", "verify", wire, "--root", key_file)
+        key_file.chmod(0o600)
+        assert status == 1 and "Permission denied" in out
+
+    # A whole stream, so every link resolves and only the signer check decides.
+    signer = bytes.fromhex(tenuo_core.verify_receipt(receipts[0]).signer_key)
+    log = _write(tmp_path / "r.jsonl", receipts)
+    assert _tenuo(capsys, "receipt", "chain", log, "--authorizer", base64.b64encode(signer).decode())[0] == 0
+    assert _tenuo(capsys, "receipt", "chain", log, "--authorizer", base64.b64encode(root).decode())[0] == 1
+
+
+def test_chain_on_a_missing_file_is_an_error_not_a_traceback(tmp_path, capsys):
+    assert verify_receipt_chain(str(tmp_path / "nope.jsonl")) is False
+    assert "nope.jsonl" in capsys.readouterr().out

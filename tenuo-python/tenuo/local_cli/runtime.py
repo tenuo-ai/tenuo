@@ -8,7 +8,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from .files import DocumentError, publish, read_revocation_list
+from .files import DocumentError, publish
 from .workspace import Workspace
 
 
@@ -63,7 +63,7 @@ class LocalAuthority:
         self.workspace.config
         with self._lock:
             roots = self.workspace.trusted_roots()
-            candidate = read_revocation_list(self.workspace.path / "revocations.srl")
+            candidate = self.workspace.revocation_list()
             authorizer = Authorizer(trusted_roots=roots)
             authorizer.set_clock_tolerance(0)
             authorizer.set_revocation_list(candidate)

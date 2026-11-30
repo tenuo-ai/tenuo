@@ -16,7 +16,6 @@ from .files import (
     load_public_key,
     name,
     publish,
-    read_revocation_list,
     update_revocations,
 )
 from .workspace import Workspace
@@ -130,10 +129,26 @@ def execute(opts, workspace):
             workspace.initialize(dev=opts.dev)
         except FileExistsError:
             raise DocumentError(f"{workspace.path} already exists; it was not changed") from None
+        if opts.dev:
+            return {
+                "home": str(workspace.path),
+                "message": "Local files ready. Next: issue a warrant from a YAML template.",
+                "development": True,
+            }
+        # Without --dev there is nothing to sign or verify with yet, so say what to add.
+        import shlex
+
+        issuer_pub = shlex.quote(str(workspace.path / "keys" / "issuer.pub"))
         return {
             "home": str(workspace.path),
-            "message": "Local files ready. Next: issue a warrant from a YAML template.",
-            "development": opts.dev,
+            "message": "Empty workspace: no keys or trusted issuers yet. Run the next commands to add them.",
+            "next": [
+                workspace.command("key new issuer"),
+                workspace.command(f"trust add --name issuer --file {issuer_pub}"),
+                workspace.command("revocations create"),
+                workspace.command("key new agent"),
+            ],
+            "development": False,
         }
     workspace.config
     if opts.command == "key":
@@ -156,9 +171,10 @@ def execute(opts, workspace):
         return {"file": str(destination), "fingerprint": fingerprint(key)}
     if opts.command == "revocations":
         path = opts.file or workspace.path / "revocations.srl"
-        if opts.action == "show":
-            signed = read_revocation_list(path)
-        else:
+        if opts.action != "create":
+            # Names the command that creates this file when it is missing.
+            signed = workspace.revocation_list(path, key=getattr(opts, "key", None))
+        if opts.action != "show":
             signed = update_revocations(
                 path,
                 workspace.signing_key(opts.key or workspace.config["issuer"]),
@@ -297,12 +313,20 @@ def run(opts):
     except Exception as exc:
         # Parse/key errors may include input bytes in third-party messages. Keep
         # the CLI error bounded to our own safe messages or the exception type.
-        message = (
-            str(exc) if isinstance(exc, (DocumentError, FileExistsError, FileNotFoundError)) else type(exc).__name__
-        )
+        if isinstance(exc, DocumentError):
+            message = str(exc)
+        elif isinstance(exc, OSError) and exc.filename and exc.strerror:
+            message = f"{exc.filename}: {exc.strerror}"
+        elif isinstance(exc, (FileExistsError, FileNotFoundError)):
+            message = str(exc)
+        else:
+            message = type(exc).__name__
         result, status = {"error": message}, getattr(exc, "exit_code", 1)
     if as_json:
         print(json.dumps(result, allow_nan=False))
+    elif list(result) == ["error"]:
+        # One plain line: YAML would quote the message and wrap it.
+        print(f"error: {result['error']}", file=sys.stderr)
     else:
         if "warrant" in result and isinstance(result["warrant"], dict):
             opaque = result["warrant"].pop("extensions_base64", {})

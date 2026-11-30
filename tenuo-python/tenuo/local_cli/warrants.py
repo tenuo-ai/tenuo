@@ -147,8 +147,17 @@ def save(workspace, chain, *, out=None, store=True, replace=False):
         if path.exists() or path.is_symlink():
             hint = "; pass --replace to swap it in for agents reading it" if path == out else ""
             raise DocumentError(f"{path}: already exists{hint}")
-    for path in targets:
-        publish(path, encoded, replace=replace and path == out)
+    written = []
+    try:
+        for path in targets:
+            publish(path, encoded, replace=replace and path == out)
+            written.append(path)
+    except BaseException:
+        # A warrant that could not be delivered must not stay behind as if it was issued.
+        # Each file here was created by this call; a replaced --out is the last target.
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
     return [str(p) for p in targets]
 
 
