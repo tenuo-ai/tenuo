@@ -175,35 +175,88 @@ def test_issue_that_cannot_write_out_leaves_no_warrant_in_the_store(tmp_path, te
     assert list((home / "warrants").iterdir()) == []
 
 
-def test_validate_and_decode_read_a_warrant_file_and_its_contents(issued, tenuo):
-    _, warrant = issued
-    for source in (warrant, warrant.read_text()):
-        status, out, _ = tenuo("validate", source, "--tool", "get_order", "--args", '{"order_id": "A-1001"}')
-        assert status == 0 and "AUTHORIZED" in out
-        status, out, _ = tenuo("validate", source, "--tool", "get_order", "--args", '{"order_id": "B-2"}')
-        assert status == 1 and "DENIED" in out
-        assert tenuo("decode", source)[0] == 0
+def test_warrant_commands_take_a_file_or_its_contents(issued, tenuo):
+    home, warrant = issued
+    call = ("--tool", "get_order", "--args", '{"order_id": "A-1001"}', "--home", home)
+    for source in ([warrant], [warrant.read_text()], ["--file", warrant]):
+        status, out, _ = tenuo("warrant", "check", *source, *call)
+        assert status == 0 and "allowed: true" in out and "trust" not in out
+        status, _, err = tenuo("warrant", "check", *source, "--tool", "get_order", "--args", '{"order_id": "B-2"}', "--home", home)
+        assert status == 3 and "allowed: false" in err and "order_id" in err
+        assert tenuo("warrant", "show", *source, "--home", home)[0] == 0
+        assert tenuo("warrant", "verify", *source, "--home", home)[0] == 0
+        assert tenuo("warrant", "review", *source, "--home", home)[0] == 0
 
 
-def test_validate_and_decode_read_a_wrapped_or_pem_warrant(issued, tenuo):
+def test_check_reports_a_call_that_needs_approval(tmp_path, tenuo):
+    home = tmp_path / "home"
+    tenuo("init", "--dev", "--home", home)
+    template = tmp_path / "refunds.yaml"
+    template.write_text(
+        yaml.safe_dump(
+            {
+                "version": 2,
+                "ttl": "30m",
+                "capabilities": {"refund": {"amount_cents": "1..12000"}},
+                "approvals": {
+                    "keys": [str(home / "keys" / "approver.pub")],
+                    "required": {"refund": {"unless": {"amount_cents": "1..5000"}}},
+                },
+            }
+        )
+    )
+    warrant = tmp_path / "agent.warrant"
+    assert tenuo("warrant", "issue", "--template", template, "--holder", "agent", "--out", warrant, "--home", home)[0] == 0
+    status, out, _ = tenuo("warrant", "check", warrant, "--tool", "refund", "--args", '{"amount_cents": 500}', "--home", home)
+    assert status == 0 and "approval" not in out
+    status, out, _ = tenuo("warrant", "check", warrant, "--tool", "refund", "--args", '{"amount_cents": 9000}', "--home", home)
+    assert status == 0 and "approval: required" in out
+    status, _, err = tenuo("warrant", "check", warrant, "--tool", "refund", "--args", "[1]", "--home", home)
+    assert status == 1 and "--args: expected a JSON object" in err
+
+
+def test_revoke_by_file_or_id_and_what_check_and_verify_say_after(issued, tenuo):
+    home, warrant = issued
+    status, out, _ = tenuo("warrant", "revoke", warrant, "--home", home)
+    revoked = yaml.safe_load(out)
+    assert status == 0 and revoked["version"] == 2 and revoked["revoked"].startswith("tnu_wrt_")
+    status, _, err = tenuo("warrant", "check", warrant, "--tool", "get_order", "--args", '{"order_id": "A-1001"}', "--home", home)
+    assert status == 3 and "error: revoked" in err
+    status, _, err = tenuo("warrant", "verify", warrant, "--home", home)
+    assert status == 3 and "error: revoked" in err
+
+    # An ID is enough: the warrant need not be in this workspace.
+    status, out, _ = tenuo("warrant", "revoke", "--id", "tnu_wrt_from_elsewhere", "--home", home)
+    assert status == 0 and yaml.safe_load(out) == {"revoked": "tnu_wrt_from_elsewhere", "version": 3}
+    status, out, _ = tenuo("revocations", "show", "--home", home)
+    assert set(yaml.safe_load(out)["revoked_ids"]) == {revoked["revoked"], "tnu_wrt_from_elsewhere"}
+
+    status, _, err = tenuo("warrant", "show", "--id", "tnu_wrt_not_stored", "--home", home)
+    assert status == 1 and "no warrant tnu_wrt_not_stored in" in err
+
+
+def test_warrant_commands_read_a_wrapped_or_pem_warrant(issued, tenuo):
     from tenuo.local_cli.warrants import load_chain
 
-    _, warrant = issued
+    home, warrant = issued
     leaf = load_chain(warrant)[-1]
     single = leaf.to_base64()
     wrapped = "\n".join(single[i : i + 40] for i in range(0, len(single), 40))
     for source in (wrapped, leaf.to_pem()):
-        status, out, _ = tenuo("validate", source, "--tool", "get_order", "--args", '{"order_id": "A-1001"}')
-        assert status == 0 and "AUTHORIZED" in out
-        assert tenuo("decode", source)[0] == 0
+        status, out, _ = tenuo(
+            "warrant", "check", source, "--tool", "get_order", "--args", '{"order_id": "A-1001"}', "--home", home
+        )
+        assert status == 0 and "allowed: true" in out
+        assert tenuo("warrant", "show", source, "--home", home)[0] == 0
 
 
-def test_a_warrant_or_receipt_file_that_cannot_be_read_is_not_called_missing(tmp_path, tenuo):
+def test_a_warrant_or_receipt_file_that_cannot_be_read_is_not_called_missing(issued, tmp_path, tenuo):
+    home, _ = issued
     binary = tmp_path / "binary.warrant"
     binary.write_bytes(b"\xff\xfe\x00\x80" * 64)
-    status, out, _ = tenuo("validate", binary, "--tool", "get_order")
-    assert status == 1 and "not a text file" in out and "no such file" not in out
-    status, _, err = tenuo("decode", binary)
+    status, _, err = tenuo("warrant", "check", binary, "--tool", "get_order", "--home", home)
+    assert status == 1 and "not a text file" in err and "o such file" not in err
+    status, _, err = tenuo("warrant", "verify", binary, "--home", home)
     assert status == 1 and "not a text file" in err
     status, out, _ = tenuo("receipt", "verify", binary)
     assert status == 1 and "not a text file" in out and "no such file" not in out
@@ -219,8 +272,8 @@ def test_a_path_this_user_may_not_look_at_is_reported_as_such(issued, tenuo, tmp
     closed.chmod(0)
     try:
         for command in (
-            ["validate", closed / "a.warrant", "--tool", "get_order"],
-            ["decode", closed / "a.warrant"],
+            ["warrant", "check", closed / "a.warrant", "--tool", "get_order", "--home", home],
+            ["warrant", "show", closed / "a.warrant", "--home", home],
             ["receipt", "verify", closed / "r.json"],
             ["receipt", "verify", "00" * 100, "--root", closed / "k.pub"],
             ["receipt", "chain", closed / "r.jsonl"],
@@ -228,10 +281,32 @@ def test_a_path_this_user_may_not_look_at_is_reported_as_such(issued, tenuo, tmp
         ):
             status, out, err = tenuo(*command)
             said = out + err
-            assert status == 1 and "no such file" not in said and "not a hex or base64" not in said, command
+            assert status == 1 and "o such file" not in said and "not a hex or base64" not in said, command
             assert "tenuo init" not in said and "Traceback" not in said, command
     finally:
         closed.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0 if hasattr(os, "geteuid") else True, reason="root reads everything")
+def test_check_does_not_skip_trust_for_a_workspace_it_may_not_read(issued, tenuo):
+    home, warrant = issued
+    assert tenuo("warrant", "revoke", warrant, "--home", home)[0] == 0
+    home.chmod(0)
+    try:
+        status, out, err = tenuo("warrant", "check", warrant, "--tool", "get_order", "--args", '{"order_id": "A-1001"}', "--home", home)
+    finally:
+        home.chmod(0o700)
+    # Not "allowed, trust not checked": the workspace is there and would refuse this warrant.
+    assert status == 1 and "allowed" not in out + err and "Permission denied" in err
+
+
+def test_check_does_not_skip_trust_when_the_configuration_is_not_a_file(issued, tenuo):
+    home, warrant = issued
+    assert tenuo("warrant", "revoke", warrant, "--home", home)[0] == 0
+    (home / "config.yaml").unlink()
+    (home / "config.yaml").mkdir()
+    status, out, err = tenuo("warrant", "check", warrant, "--tool", "get_order", "--args", '{"order_id": "A-1001"}', "--home", home)
+    assert status == 1 and "allowed" not in out + err and "config.yaml: not a file" in err
 
 
 def test_a_dangling_revocation_link_is_not_told_to_create(tmp_path, tenuo):
@@ -244,11 +319,11 @@ def test_a_dangling_revocation_link_is_not_told_to_create(tmp_path, tenuo):
 
 
 def test_a_path_under_an_unknown_users_home_is_an_error_not_a_traceback(issued, tenuo):
-    _, warrant = issued
+    home, _ = issued
     nowhere = "~no-such-user-zz/file"
     for command in (
-        ["validate", nowhere, "--tool", "get_order"],
-        ["decode", nowhere],
+        ["warrant", "check", nowhere, "--tool", "get_order", "--home", home],
+        ["warrant", "show", nowhere, "--home", home],
         ["receipt", "verify", nowhere],
         ["receipt", "verify", "00" * 100, "--root", nowhere],
         ["receipt", "chain", nowhere],
@@ -259,12 +334,13 @@ def test_a_path_under_an_unknown_users_home_is_an_error_not_a_traceback(issued, 
         assert status == 1 and "RuntimeError" not in out + err, command
 
 
-def test_validate_and_decode_fail_on_a_file_that_is_not_there(tmp_path, tenuo):
+def test_warrant_commands_fail_on_a_file_that_is_not_there(tmp_path, tenuo):
     missing = tmp_path / "nope.warrant"
-    status, out, _ = tenuo("validate", missing, "--tool", "get_order")
-    assert status == 1 and "no such file" in out
-    status, _, err = tenuo("decode", missing)
-    assert status == 1 and "no such file" in err
+    for command in (["check", missing, "--tool", "get_order"], ["show", missing], ["revoke", missing]):
+        status, _, err = tenuo("warrant", *command, "--home", tmp_path / "home")
+        assert status == 1 and ("No such file" in err or "no workspace" in err), command
+    status, _, err = tenuo("warrant", "show", "", "--home", tmp_path / "home")
+    assert status == 1 and "expected a warrant" in err
 
 
 def test_doctor_agrees_with_a_development_workspace(issued, tenuo, monkeypatch):
@@ -275,7 +351,7 @@ def test_doctor_agrees_with_a_development_workspace(issued, tenuo, monkeypatch):
     assert status == 0
     assert "No signing key" not in out and "tenuo init --dev" not in out
     assert "Signing keys: agent, approver, issuer" in out
-    assert "<warrant_b64>" not in out and "vunknown" not in out
+    assert "tenuo warrant check WARRANT_FILE" in out and "vunknown" not in out
 
 
 def test_doctor_does_not_print_a_signing_key_from_the_environment(tmp_path, tenuo, monkeypatch):

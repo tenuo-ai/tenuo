@@ -33,6 +33,19 @@ from tenuo import (
 from tenuo.testing import allow_all, deterministic_headers
 
 
+def _warrant_show(warrant, tmp_path, capsys):
+    """Run `tenuo warrant show` on a warrant given as base64; returns (exit status, stdout)."""
+    from tenuo.cli import main
+
+    capsys.readouterr()
+    try:
+        main(["warrant", "show", warrant.to_base64(), "--home", str(tmp_path / "no-workspace")])
+        status = 0
+    except SystemExit as done:
+        status = done.code or 0
+    return status, capsys.readouterr().out
+
+
 def _replace_signed_payload(warrant, key, old, new):
     """Model a Rust/newer issuer without adding a CBOR test dependency."""
     raw = bytes(warrant.to_bytes())
@@ -167,7 +180,7 @@ class TestDebuggingMethods:
             assert "(...)" not in text
 
     @pytest.mark.parametrize("nested", [False, True])
-    def test_explain_preserves_metadata_for_unknown_constraint(self, nested, monkeypatch, capsys):
+    def test_explain_preserves_metadata_for_unknown_constraint(self, nested, tmp_path, capsys):
         from tenuo.exceptions import ValidationError
 
         key = SigningKey.generate()
@@ -190,13 +203,99 @@ class TestDebuggingMethods:
             assert "Constraints: unavailable" in text
             assert "no argument constraints" not in text
 
-        from tenuo import cli
+        status, output = _warrant_show(decoded, tmp_path, capsys)
+        assert status == 0 and "read: 'unavailable: a constraint type" in output
 
-        monkeypatch.setattr(cli, "print_rich_warrant", lambda warrant: False)
-        cli.inspect_warrant(decoded.to_base64())
-        output = capsys.readouterr().out
-        assert "Constraints: unavailable" in output
-        assert "Error inspecting warrant" not in output
+    def test_show_prints_an_issuer_warrant_even_with_unknown_bounds(self, tmp_path, capsys):
+        key = SigningKey.generate()
+        issuer = (
+            Warrant.mint_builder()
+            .issuable_tools(["read"])
+            .constraint_bound("path", Exact("future-value"))
+            .holder(key.public_key)
+            .ttl(3600)
+            .mint(key)
+        )
+        # An issuer warrant has no capabilities of its own.
+        assert issuer.capabilities is None
+        status, output = _warrant_show(issuer, tmp_path, capsys)
+        assert status == 0 and "warrant_type: issuer" in output and "capabilities: {}" in output
+        assert "future-value" in output and "unavailable" not in output
+
+        exact = b"\x82\x01\xa1\x65value\x6cfuture-value"
+        newer = _replace_signed_payload(issuer, key, exact, b"\x82\x17" + exact[2:])
+        status, output = _warrant_show(newer, tmp_path, capsys)
+        assert status == 0 and "warrant_type: issuer" in output
+        assert "constraint_bounds: 'unavailable: a constraint type" in output
+
+    def test_show_and_check_handle_a_gate_this_version_cannot_read(self, tmp_path, capsys):
+        from tenuo.cli import main
+
+        key = SigningKey.generate()
+        warrant = (
+            Warrant.mint_builder()
+            .capability("read")
+            .approval_gates({"read": {"path": {"exempt": Exact("future-value")}}})
+            .required_approvers([key.public_key])
+            .min_approvals(1)
+            .holder(key.public_key)
+            .ttl(3600)
+            .mint(key)
+        )
+        # The gate map is an extension, stored as an array of byte values: change its constraint type id.
+        newer = _replace_signed_payload(
+            warrant, key, bytes.fromhex("188201 18a1 1865"), bytes.fromhex("188217 18a1 1865")
+        )
+        status, output = _warrant_show(newer, tmp_path, capsys)
+        assert status == 0 and "approval_gates: 'unavailable: approval gates" in output
+        assert "read: {}" in output and str(newer.id) in output
+
+        with pytest.raises(SystemExit) as done:
+            main(["warrant", "check", newer.to_base64(), "--tool", "read", "--home", str(tmp_path / "none")])
+        refused = capsys.readouterr().err
+        assert done.value.code == 3 and "allowed: false" in refused and "approval gate cannot be evaluated" in refused
+
+    def test_check_refuses_when_the_gate_cannot_be_evaluated_for_the_arguments(self, tmp_path, capsys):
+        from tenuo import Cidr
+        from tenuo.cli import main
+
+        key = SigningKey.generate()
+        warrant = (
+            Warrant.mint_builder()
+            .capability("connect")
+            .approval_gates({"connect": {"host": {"exempt": Cidr("10.0.0.0/8")}}})
+            .required_approvers([key.public_key])
+            .min_approvals(1)
+            .holder(key.public_key)
+            .ttl(3600)
+            .mint(key)
+        )
+        call = ["warrant", "check", warrant.to_base64(), "--tool", "connect", "--home", str(tmp_path / "none"), "--args"]
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as done:
+            main([*call, '{"host": "10.1.2.3"}'])
+        assert done.value.code == 0 and "approval" not in capsys.readouterr().out
+        with pytest.raises(SystemExit) as done:
+            main([*call, '{"host": "not-an-ip"}'])
+        refused = capsys.readouterr().err
+        assert done.value.code == 3 and "allowed: false" in refused and "ValidationError" in refused
+
+    def test_show_prints_the_approval_gates_an_issuer_warrant_carries(self, tmp_path, capsys):
+        key = SigningKey.generate()
+        issuer = (
+            Warrant.mint_builder()
+            .issuable_tools(["refund", "lookup"])
+            .approval_gates({"refund": None})
+            .required_approvers([key.public_key])
+            .min_approvals(1)
+            .holder(key.public_key)
+            .ttl(3600)
+            .mint(key)
+        )
+        status, output = _warrant_show(issuer, tmp_path, capsys)
+        assert status == 0 and "warrant_type: issuer" in output
+        gates = output.split("approval_gates:", 1)[1].split("approvers:", 1)[0]
+        assert "refund:" in gates and "lookup" not in gates
 
     @pytest.mark.parametrize("allow_unknown", [False, True])
     @pytest.mark.parametrize("optional", [False, True])
@@ -238,9 +337,7 @@ class TestDebuggingMethods:
         for text in (warrant.explain(), warrant.inspect()):
             assert f"{endpoint}_inclusive=false" in text
 
-    def test_explain_escapes_control_characters(self, monkeypatch, capsys):
-        from tenuo import cli
-
+    def test_explain_escapes_control_characters(self, tmp_path, capsys):
         key = SigningKey.generate()
         tool, field = "read\nFORGED", "path\tFIELD"
         warrant = (
@@ -257,10 +354,8 @@ class TestDebuggingMethods:
             assert "\nFORGED" not in text
             assert "\x1b" not in text
             assert "\t" not in text
-        monkeypatch.setattr(cli, "print_rich_warrant", lambda warrant: False)
-        cli.inspect_warrant(warrant.to_base64())
-        output = capsys.readouterr().out
-        assert "Error inspecting warrant" not in output
+        status, output = _warrant_show(warrant, tmp_path, capsys)
+        assert status == 0 and "FORGED" in output
         assert "\nFORGED" not in output
         assert "\x1b" not in output
 

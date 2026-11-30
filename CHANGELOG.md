@@ -14,16 +14,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`tenuo discover --format template`** drafts a YAML warrant template from recorded calls, ready for `tenuo warrant issue`.
 - **Optional arguments in Python.** `capability(tool, ..., _optional=["name"])` lets a call leave an argument out while still constraining it when supplied. Templates write it as `{optional: <constraint>}`, `tenuo discover` marks arguments that some recorded calls left out, and `warrant show`, `review` and `reissue` keep it.
 
+- **`tenuo warrant check` and `tenuo warrant revoke`.** `check` says whether a warrant allows one tool call, without running it, and reports when the call would need an approval. `revoke` adds a warrant to the signed revocation list by file, base64 or ID. The `warrant` commands take the warrant as a path or as base64, without `--file`.
+
 ### Changed
-- **`tenuo init` creates the workspace.** It no longer writes `TENUO_ROOT_KEY` to `.env` or generates `tenuo_config.py`. `tenuo mint` still reads `TENUO_ROOT_KEY` when you set it.
+- **`tenuo init` creates the workspace.** It no longer writes `TENUO_ROOT_KEY` to `.env` or generates `tenuo_config.py`.
+- **One set of warrant commands.** `tenuo decode` is now `tenuo warrant show` and `tenuo validate` is now `tenuo warrant check`; the older spellings still run and say so. Their output is the YAML or `--json` of the workspace commands, and a refused call exits 3 instead of 1. `tenuo warrant verify` names why a warrant is not valid.
+
+### Removed
+- **`tenuo mint`, `tenuo constrain` and `tenuo helper`.** Issue from a YAML template with `tenuo warrant issue`; `tenuo template new` and `tenuo discover --format template` write a starting template. `tenuo.cli` no longer has `verify_warrant`, `inspect_warrant`, `mint_warrant`, `print_rich_warrant` or `parse_kv_args`.
 
 ### Fixed
 
 - **`tenuo` command, first run.** Plain `tenuo init` prints the commands that
   add keys and trust. A missing workspace, key or revocation list is reported
-  with the command that creates it. `tenuo validate` and `tenuo decode` read a
-  warrant file, including one written by `tenuo warrant issue`, and `decode`
-  exits 1 when it cannot. `tenuo warrant issue` no longer keeps a warrant in
+  with the command that creates it. `tenuo warrant issue` no longer keeps a warrant in
   the store when writing `--out` fails. `tenuo doctor` reports workspace keys
   and no longer prints part of a signing key from the environment.
 - **`tenuo receipt`.** `verify` reads one line of a receipts file, and `--root`

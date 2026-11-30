@@ -5,7 +5,16 @@ from __future__ import annotations
 import base64
 from pathlib import Path
 
-from .files import DocumentError, check_public_material, fingerprint, name, publish, read_bytes
+from .files import (
+    DocumentError,
+    check_public_material,
+    fingerprint,
+    meant_as_path,
+    name,
+    publish,
+    read_bytes,
+    read_if_file,
+)
 
 
 def decode_chain(text):
@@ -25,7 +34,29 @@ def decode_chain(text):
 
 
 def load_chain(path):
-    return decode_chain(read_bytes(path).decode())
+    try:
+        text = read_bytes(path).decode()
+    except UnicodeDecodeError:
+        raise DocumentError(f"{path}: not a text file") from None
+    return decode_chain(text)
+
+
+def read_chain(value):
+    """A warrant given as base64 or as a path to a warrant file. Returns its chain, root first.
+
+    A value that is itself a warrant is that warrant; only a value that is not
+    one is read as a path.
+    """
+    text = value.strip()
+    try:
+        return decode_chain(text)
+    except DocumentError as not_inline:
+        content = read_if_file(text)
+        if content is not None:
+            return decode_chain(content)
+        if meant_as_path(text):
+            raise DocumentError(f"{value}: no such file, and not a warrant") from None
+        raise not_inline from None
 
 
 def encode_chain(chain):
@@ -49,12 +80,34 @@ def _shown(constraint, optional):
 
 
 def describe(chain):
+    from tenuo.exceptions import TenuoError, ValidationError
+
     leaf = chain[-1]
+    # Signed by a newer issuer with a constraint type this version does not know:
+    # say so, and still show everything else.
+    unknown = "unavailable: a constraint type this version of tenuo does not know"
+    try:
+        # An issuer warrant has no capabilities of its own; its authority is in the issuer fields below.
+        capabilities = {
+            tool: {arg: _shown(c, arg in leaf.optional_fields(tool)) for arg, c in args.items()}
+            for tool, args in (leaf.capabilities or {}).items()
+        }
+    except ValidationError:
+        capabilities = {tool: unknown for tool in leaf.tools or []}
+    try:
+        bounds = leaf.constraint_bounds_dict()
+        bounds = repr(bounds) if bounds is not None else None
+    except ValidationError:
+        bounds = unknown
     gates = {}
-    for tool in leaf.capabilities:
-        inspection = leaf.inspect_approval_gate(tool)
-        if inspection.is_gated():
-            gates[tool] = {"kind": inspection.kind, "arguments": inspection.arguments, "message": inspection.message}
+    try:
+        # An issuer warrant's gates are on the tools it may issue; the warrants it issues inherit them.
+        for tool in capabilities or leaf.issuable_tools or []:
+            inspection = leaf.inspect_approval_gate(tool)
+            if inspection.is_gated():
+                gates[tool] = {"kind": inspection.kind, "arguments": inspection.arguments, "message": inspection.message}
+    except TenuoError:
+        gates = "unavailable: approval gates this version of tenuo cannot read"
     return {
         "id": str(leaf.id),
         "holder": fingerprint(leaf.holder_key),
@@ -62,10 +115,7 @@ def describe(chain):
         "expires_at": leaf.expires_at(),
         "expired": leaf.is_expired(),
         "chain": [str(w.id) for w in chain],
-        "capabilities": {
-            tool: {arg: _shown(c, arg in leaf.optional_fields(tool)) for arg, c in args.items()}
-            for tool, args in leaf.capabilities.items()
-        },
+        "capabilities": capabilities,
         "approval_gates": gates,
         "approvers": [fingerprint(k) for k in (leaf.required_approvers() or [])],
         "required_signatures": leaf.approval_threshold(),
@@ -78,7 +128,7 @@ def describe(chain):
         "agent_id": leaf.agent_id(),
         "issuable_tools": leaf.issuable_tools,
         "max_issue_depth": leaf.max_issue_depth,
-        "constraint_bounds": repr(leaf.constraint_bounds_dict()) if leaf.constraint_bounds_dict() is not None else None,
+        "constraint_bounds": bounds,
     }
 
 
@@ -101,6 +151,42 @@ def check(workspace, chain):
     except Exception:
         return {"verified": False, "verification_error": "not valid against local trust, expiry or revocations"}
     return {"verified": True}
+
+
+def check_call(workspace, chain, tool, args):
+    """Whether the warrant allows this call, without running anything.
+
+    Checks expiry, the tool and its argument limits, and, when there is a
+    workspace, trust and revocations. It does not check proof of possession:
+    the answer is about the warrant, not about who presents it.
+    """
+    from tenuo.exceptions import TenuoError
+    from tenuo_core import evaluate_approval_gates
+
+    leaf = chain[-1]
+    result = {"allowed": True, "tool": tool, "id": str(leaf.id)}
+    # A workspace that cannot be examined raises here; it is never treated as absent.
+    in_workspace = workspace.initialized
+    refusal = "expired" if leaf.is_expired() else leaf.check_constraints(tool, args)
+    if refusal is None and in_workspace:
+        refusal = check(workspace, chain).get("verification_error")
+    if refusal is not None:
+        return {**result, "allowed": False, "error": refusal, "exit_code": 3}
+    try:
+        gated = evaluate_approval_gates(leaf, tool, args)
+    except TenuoError as exc:
+        # The authorizer cannot decide this call either, so it does not go through.
+        refusal = f"the approval gate cannot be evaluated for this call ({type(exc).__name__})"
+        return {**result, "allowed": False, "error": refusal, "exit_code": 3}
+    if gated:
+        if not leaf.required_approvers():
+            # No approval can be given, so the call can never go through.
+            refusal = "this call needs an approval, but the warrant names no approvers"
+            return {**result, "allowed": False, "error": refusal, "exit_code": 3}
+        result["approval"] = "required"
+    if not in_workspace:
+        result["trust"] = "not checked: no workspace"
+    return result
 
 
 def issue(workspace, template, holder, *, issuer=None, parent=None):

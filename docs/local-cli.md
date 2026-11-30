@@ -101,11 +101,14 @@ fingerprints through a trusted channel before adding trust.
 ## Revocation
 
 ```bash
+tenuo warrant revoke ~/.tenuo/agent.warrant
+tenuo warrant revoke --id tnu_wrt_REPLACE_WITH_REAL_ID
 tenuo revocations show
-tenuo revocations add --id tnu_wrt_REPLACE_WITH_REAL_ID
 ```
 
-Updates preserve revoked IDs and increment the signed list version. Writes are
+`warrant revoke` takes a warrant file, a base64 warrant or an ID; the ID need
+not belong to a warrant stored here. `tenuo revocations add --id ID` does the
+same for several IDs at once or for a list kept in another file. Updates preserve revoked IDs and increment the signed list version. Writes are
 atomic; concurrent local updates are serialized. Readers also accept
 legacy base64-encoded lists. A missing or invalid configured list is an error.
 Revocation takes effect when a verifier receives the updated list; the CLI does
@@ -198,8 +201,9 @@ that some of the recorded calls left out is marked `optional`.
 tenuo warrant issue --template orders.yaml --holder agent --out ~/.tenuo/agent.warrant
 tenuo warrant issue --request one-task.yaml
 tenuo warrant list
-tenuo warrant show --file ~/.tenuo/agent.warrant
-tenuo warrant verify --file ~/.tenuo/agent.warrant
+tenuo warrant show ~/.tenuo/agent.warrant
+tenuo warrant verify ~/.tenuo/agent.warrant
+tenuo warrant check ~/.tenuo/agent.warrant --tool get_order --args '{"order_id": "A-1001"}'
 ```
 
 Issuance saves a native root-first warrant stack in `warrants/<id>.warrant`.
@@ -209,11 +213,20 @@ relative to that document; a `--holder` path resolves from the current
 directory. `holder: agent` resolves the workspace's public key. Issuance never
 reads the agent's private key.
 
-`show --file PATH` or `show --id ID` decodes the signed authority without trust.
-`show --file -` accepts a pasted stack on stdin. `verify` separately checks the
-full chain against current local trust, expiry and the signed revocation list.
-It exits 3 when verification fails. `list` inventories this workspace's files;
-it is not a global inventory of every issued warrant.
+`show`, `check`, `verify`, `review`, `revoke` and `reissue` take the warrant as
+a path, as base64, as `--id ID` for one stored in the workspace, or as `-` to
+read a pasted stack from stdin. `show` decodes the signed authority without
+trust. `verify` checks the full chain against current local trust, expiry and
+the signed revocation list; it exits 3 and names the reason when that fails.
+`list` inventories this workspace's files; it is not a global inventory of
+every issued warrant.
+
+`check` says whether the warrant allows one tool call, without running the
+tool. It checks expiry, the tool and its argument limits and, when a workspace
+exists, trust and revocations, and it reports when the call would need an
+approval. It exits 3 with the reason when the call is refused. It does not
+check proof of possession: the answer is about the warrant, not about who
+presents it.
 
 ```bash
 tenuo warrant reissue --id tnu_wrt_REAL_ID --ttl 1h
@@ -315,11 +328,6 @@ receipts one tool writes in a process link into one chain, which
 `tenuo receipt chain` checks. `--authorizer` takes the key that signs them as a
 file, for example `--authorizer ~/.tenuo/keys/agent.pub`.
 
-To check a call against a warrant file without running the tool:
-
-```bash
-tenuo validate agent.warrant --tool refund --args '{"order_id": "A-1001", "amount_cents": 500}'
-```
 Local adapters always enforce, whatever mode the SDK is configured with, and never read the
 issuer or approver private key. This is an in-process guardrail: expose
 effects through a separately protected service if agent code can bypass wrappers.

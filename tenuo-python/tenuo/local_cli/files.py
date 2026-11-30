@@ -52,11 +52,58 @@ class StrictLoader(yaml.SafeLoader):
 
 
 def read_bytes(path):
-    with Path(path).expanduser().open("rb") as stream:
+    try:
+        path = Path(path).expanduser()
+    except RuntimeError:
+        # "~user" for a user this machine does not have.
+        raise DocumentError(f"{path}: no such home directory") from None
+    with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
         raise DocumentError(f"{path}: file exceeds 4 MiB")
     return raw
+
+
+def names_a_file(value):
+    """Whether ``value`` is the path of a file.
+
+    A path this user may not look at is an error, never an inline value or a
+    missing file.
+    """
+    import stat
+
+    try:
+        mode = os.stat(os.path.expanduser(value)).st_mode
+    except PermissionError as exc:
+        raise DocumentError(f"{value}: {exc.strerror}") from None
+    except (OSError, ValueError):
+        # Not there, or too long or not valid as a path: an inline value.
+        return False
+    return stat.S_ISREG(mode)
+
+
+def read_if_file(value):
+    """The text of the file ``value`` names, or None when it names no file.
+
+    A file that exists but cannot be read is an error, never an inline value.
+    """
+    if not names_a_file(value):
+        return None
+    try:
+        return Path(os.path.expanduser(value)).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise DocumentError(f"{value}: not a text file") from None
+    except OSError as exc:
+        raise DocumentError(f"{value}: {exc.strerror or 'cannot be read'}") from None
+
+
+def meant_as_path(text):
+    """Whether an inline value can only be a mistyped path.
+
+    Warrants and receipts are long and written in hex or base64, so a short
+    value, or one with other characters, was meant to name a file.
+    """
+    return len(text) < 128 or re.search(r"[^A-Za-z0-9+/=_-]", text) is not None
 
 
 def load_yaml(path):
