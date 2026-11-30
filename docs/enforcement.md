@@ -282,6 +282,12 @@ to allow; any other status is a deny and is returned to the client.
 > (`grpc_service`, Istio `envoyExtAuthzGrpc`) is not supported yet; configured
 > that way, every request fails at the authorization call.
 
+Envoy forwards the request as the client sent it, so the authorizer refuses one
+whose checked fields have no single value. A JSON body that repeats a key, and
+a query parameter or header that a route reads and the request gives more than
+once, are answered with 400 and `ambiguous_request`. A repeated parameter that
+no route reads is left to the service.
+
 ```
 +---------+     +---------+  check: /ext_authz/<path>  +-------------+     +---------+
 | Client  |---->|  Envoy  |--------------------------->| Tenuo Authz |     | Backend |

@@ -5,9 +5,11 @@ import {
   createTenuo,
   memoryNonceStore,
   range,
+  subset,
   TenuoConfigurationError,
   TenuoError,
   under,
+  wildcard,
 } from "../src/index.ts";
 import {
   devContext,
@@ -608,17 +610,32 @@ describe("tenuo.mcp", () => {
     );
   });
 
-  it("keeps null arguments in the signed call and still authorizes", async () => {
-    const { issuer, session, server } = issuerAndServer();
-    const call = issuer.mcp.attach(session, "read_file", {
-      path: "/data/q3.pdf",
-      max_size: null,
+  it("checks a null argument under its name, like any other value", async () => {
+    const run = async (allow: Record<string, unknown>, args: Record<string, unknown>) => {
+      const issuer = createTenuo({ root: createTenuo.devRoot() });
+      const session = issuer.session({ allow: { read_file: allow } } as never);
+      const server = createTenuo({
+        trustedRoots: [createTenuo.publicKeyFromHex(exportSession(session).root_hex)],
+      });
+      const call = issuer.mcp.attach(session, "read_file", args);
+      const readFile = server.mcp.handler("read_file", async (received: Record<string, unknown>) => received);
+      return readFile(args, { _meta: call._meta });
+    };
+    const args = { path: "/data/q3.pdf", max_size: null };
+    // The warrant names only `path`: `max_size` is refused as null, as it would be as 5,
+    // so the handler never receives a value the decision did not cover.
+    await expect(run({ path: under("/data") }, args)).rejects.toMatchObject({
+      code: "TENUO_CONSTRAINT_VIOLATION",
     });
-    expect(call.arguments).toEqual({ path: "/data/q3.pdf", max_size: null });
-    const readFile = server.mcp.handler("read_file", async (args: { path: string }) => args);
+    // Named in the warrant, the null is checked under that name and reaches the handler as sent.
+    await expect(run({ path: under("/data"), max_size: wildcard() }, args)).resolves.toEqual(args);
+    // A null inside a list is checked in its place too.
     await expect(
-      readFile({ path: "/data/q3.pdf", max_size: null } as { path: string }, { _meta: call._meta }),
-    ).resolves.toEqual({ path: "/data/q3.pdf", max_size: null });
+      run({ path: under("/data"), tags: subset(["a", "b"]) }, { path: "/data/q3.pdf", tags: ["a"] }),
+    ).resolves.toEqual({ path: "/data/q3.pdf", tags: ["a"] });
+    await expect(
+      run({ path: under("/data"), tags: subset(["a", "b"]) }, { path: "/data/q3.pdf", tags: ["a", null] }),
+    ).rejects.toMatchObject({ code: "TENUO_CONSTRAINT_VIOLATION" });
   });
 });
 

@@ -857,7 +857,7 @@ impl SdkContext {
             approvals: ApprovalDiagnosticsDto::status("not_evaluated"),
         };
 
-        let constraints = constraint_view(&args, tool, &chain);
+        let constraints = constraint_view(&args);
         if let Err(e) = leaf.check_constraints(tool, &constraints) {
             let d = deny_from_error(&e);
             out.constraints.status = "unsatisfied";
@@ -1200,7 +1200,7 @@ pub fn sdk_diagnose_constraints(
     init_panic_hook();
     let warrant = parse_warrant(wire)?;
     let args = canonical_args(&args_json).map_err(|e| JsError::new(&e))?;
-    let constraints = constraint_view(&args, tool, std::slice::from_ref(&warrant));
+    let constraints = constraint_view(&args);
     let diagnostics = warrant
         .diagnose_constraints(tool, &constraints)
         .map_err(|e| JsError::new(&e.to_string()))?;
@@ -1581,7 +1581,7 @@ impl SdkContext {
             }
         };
 
-        let constraints = constraint_view(&args, tool, &session.chain);
+        let constraints = constraint_view(&args);
         let result = match as_of {
             Some(t) => self.authorizer.check_chain_with_pop_args_as_of(
                 &session.chain,
@@ -1832,7 +1832,7 @@ impl SdkContext {
             }
         };
 
-        let constraints = constraint_view(&args, tool, &chain);
+        let constraints = constraint_view(&args);
         let result = match as_of {
             Some(t) => self.authorizer.check_chain_with_pop_args_as_of(
                 &chain,
@@ -2866,39 +2866,14 @@ fn canonical_args(value: &JsValue) -> Result<HashMap<String, ConstraintValue>, S
     js_to_args(value)
 }
 
-/// Preserve optional values from every presented policy. Required-only fields
-/// retain legacy null normalization; the proof always covers all raw values.
-fn constraint_view(
-    args: &HashMap<String, ConstraintValue>,
-    tool: &str,
-    chain: &[Warrant],
-) -> HashMap<String, ConstraintValue> {
-    args.iter()
-        .filter_map(|(key, value)| match value {
-            _ if chain
-                .iter()
-                .any(|warrant| warrant.optional_fields(tool).any(|field| field == key)) =>
-            {
-                Some((key.clone(), value.clone()))
-            }
-            ConstraintValue::Null => None,
-            ConstraintValue::List(items) => {
-                Some((key.clone(), ConstraintValue::List(clean_nulls(items))))
-            }
-            other => Some((key.clone(), other.clone())),
-        })
-        .collect()
-}
-
-fn clean_nulls(items: &[ConstraintValue]) -> Vec<ConstraintValue> {
-    items
-        .iter()
-        .filter_map(|item| match item {
-            ConstraintValue::Null => None,
-            ConstraintValue::List(nested) => Some(ConstraintValue::List(clean_nulls(nested))),
-            other => Some(other.clone()),
-        })
-        .collect()
+/// The arguments the warrant and the host's own limits are checked against:
+/// the call exactly as the handler receives it and as the proof covers it.
+///
+/// A null is a value like any other. An argument given as null is checked
+/// under its name, and a null inside a list is checked in its place, so the
+/// decision is never made over a different call than the one that runs.
+fn constraint_view(args: &HashMap<String, ConstraintValue>) -> HashMap<String, ConstraintValue> {
+    args.clone()
 }
 
 fn canonical_token(bytes: &[u8]) -> String {

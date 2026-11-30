@@ -1566,6 +1566,69 @@ fn deny_response(debug_mode: bool, status: StatusCode, body: Value) -> Response 
     response
 }
 
+/// The first query parameter or header that an extraction rule reads and the
+/// request gives more than once, described for the refusal.
+///
+/// Only fields a rule reads are checked: a repeated parameter that takes no
+/// part in the decision is the service's own business.
+fn repeated_extracted_field(
+    rules: &tenuo::extraction::CompiledExtractionRules,
+    query: Option<&str>,
+    headers: &HeaderMap,
+) -> Option<String> {
+    use tenuo::extraction::ExtractionSource;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut repeated = std::collections::HashSet::new();
+    for (name, _) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
+        if !seen.insert(name.clone()) {
+            repeated.insert(name.into_owned());
+        }
+    }
+    let mut fields: Vec<_> = rules.rules.values().collect();
+    fields.sort_by(|a, b| a.rule.path.cmp(&b.rule.path));
+    for field in fields {
+        match field.rule.from {
+            ExtractionSource::Query if repeated.contains(&field.rule.path) => {
+                return Some(format!(
+                    "the query parameter '{}' is given more than once",
+                    field.rule.path
+                ));
+            }
+            ExtractionSource::Header => {
+                let Some(key) = field.lowercase_key.as_deref() else {
+                    continue;
+                };
+                if headers.get_all(key).iter().count() > 1 {
+                    return Some(format!("the header '{key}' is given more than once"));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Refuse a request in which a field the decision depends on has no single value.
+fn ambiguous_request(state: &AppState, request_id: &str, path: &str, what: &str) -> Response {
+    warn!(
+        request_id = %request_id,
+        route = %path,
+        event = "authorization_denied",
+        reason = "ambiguous_request",
+        "{what}"
+    );
+    deny_response(
+        state.debug_mode,
+        StatusCode::BAD_REQUEST,
+        json!({
+            "error": "ambiguous_request",
+            "message": format!("Request refused: {what}"),
+            "request_id": request_id
+        }),
+    )
+}
+
 /// Handle an incoming HTTP request
 async fn handle_request(
     State(state): State<Arc<AppState>>,
@@ -1747,14 +1810,34 @@ async fn handle_request(
     }
 
     // 4. Parse body as JSON (if present)
+    //
+    // The request that was checked is forwarded as it arrived, and the service
+    // behind may read a repeated field differently. A field given twice has no
+    // single value to check, so it is refused here.
     let json_body: Value = if body.is_empty() {
         Value::Null
     } else {
-        match serde_json::from_slice(&body) {
-            Ok(v) => v,
-            Err(_) => Value::Null, // Non-JSON body, use null
+        match std::str::from_utf8(&body)
+            .ok()
+            .map(tenuo::strict_json::parse_json_strict)
+        {
+            Some(Ok(v)) => v,
+            Some(Err(tenuo::strict_json::StrictJsonError::DuplicateKey)) => {
+                return ambiguous_request(
+                    &state,
+                    &request_id,
+                    &path,
+                    "the JSON body repeats a key",
+                );
+            }
+            _ => Value::Null, // Non-JSON body, use null
         }
     };
+    if let Some(field) =
+        repeated_extracted_field(&route_match.route.extraction_rules, uri.query(), &headers)
+    {
+        return ambiguous_request(&state, &request_id, &path, &field);
+    }
 
     let arguments_json = if json_body.is_null() {
         None
@@ -3035,6 +3118,120 @@ routes:
         let resp = app.oneshot(req).await.unwrap();
         let status = resp.status();
         (status, parse_body(resp).await)
+    }
+
+    // ----------------------------------------------------------------
+    // A field the decision reads must have one value
+    // ----------------------------------------------------------------
+
+    const TRANSFER_YAML: &str = r#"
+version: "1"
+settings:
+  debug_mode: true
+tools:
+  transfer:
+    description: "Transfer"
+    constraints:
+      account:
+        from: query
+        path: "account"
+        required: true
+      tenant:
+        from: header
+        path: "X-Tenant"
+        required: true
+      amount:
+        from: body
+        path: "amount"
+        required: true
+routes:
+  - pattern: "/transfer"
+    method: ["POST"]
+    tool: "transfer"
+"#;
+
+    /// Send a transfer whose proof covers account a1, tenant t1 and amount 5.
+    async fn transfer_request(query: &str, tenants: &[&str], body: &str) -> (StatusCode, Value) {
+        let root_key = SigningKey::generate();
+        let config = GatewayConfig::from_yaml(TRANSFER_YAML).unwrap();
+        let state = Arc::new(AppState {
+            authorizer: Arc::new(tokio::sync::RwLock::new(
+                Authorizer::new().with_trusted_root(root_key.public_key()),
+            )),
+            config: CompiledGatewayConfig::compile(config).unwrap(),
+            debug_mode: true,
+            audit_tx: None,
+            control_plane_status: None,
+            authorizer_id: Arc::new(tokio::sync::RwLock::new(None)),
+            metrics: None,
+            started_at: std::time::Instant::now(),
+            revocation_tracker: None,
+            srl_warmup: Duration::from_secs(60),
+        });
+        let warrant = tenuo::Warrant::builder()
+            .capability("transfer", ConstraintSet::new())
+            .ttl(Duration::from_secs(300))
+            .holder(root_key.public_key())
+            .build(&root_key)
+            .unwrap();
+        let args: HashMap<String, ConstraintValue> = [
+            ("account".to_string(), ConstraintValue::from("a1")),
+            ("tenant".to_string(), ConstraintValue::from("t1")),
+            ("amount".to_string(), ConstraintValue::Integer(5)),
+        ]
+        .into();
+        let pop = warrant.sign(&root_key, "transfer", &args).unwrap();
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(format!("/transfer?{query}"))
+            .header("content-type", "application/json")
+            .header("X-Tenuo-Warrant", encode_warrant_header(&warrant))
+            .header("X-Tenuo-PoP", encode_pop_header(&pop));
+        for tenant in tenants {
+            request = request.header("X-Tenant", *tenant);
+        }
+        let response = build_router(state, false)
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, parse_body(response).await)
+    }
+
+    #[tokio::test]
+    async fn a_request_with_single_values_is_authorized() {
+        let (status, body) = transfer_request("account=a1", &["t1"], r#"{"amount": 5}"#).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // A repeated parameter that no rule reads is the service's own business.
+        let (status, body) =
+            transfer_request("account=a1&tag=x&tag=y", &["t1"], r#"{"amount": 5}"#).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_repeated_field_the_decision_reads_is_refused() {
+        // Each repeats the checked value beside another one, in either order.
+        for (query, tenants, body) in [
+            ("account=a1&account=other", vec!["t1"], r#"{"amount": 5}"#),
+            ("account=other&account=a1", vec!["t1"], r#"{"amount": 5}"#),
+            ("account=a1", vec!["t1", "other"], r#"{"amount": 5}"#),
+            ("account=a1", vec!["other", "t1"], r#"{"amount": 5}"#),
+            ("account=a1", vec!["t1"], r#"{"amount": 5, "amount": 900}"#),
+            ("account=a1", vec!["t1"], r#"{"amount": 900, "amount": 5}"#),
+            (
+                "account=a1",
+                vec!["t1"],
+                r#"{"amount": 5, "note": {"a": 1, "a": 2}}"#,
+            ),
+        ] {
+            let (status, response) = transfer_request(query, &tenants, body).await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{query} {tenants:?} {body}: {response}"
+            );
+            assert_eq!(response["error"], "ambiguous_request", "{response}");
+        }
     }
 
     #[test]

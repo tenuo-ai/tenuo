@@ -55,6 +55,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under an issuer warrant has a `max_depth` no greater than that warrant's
   `max_issue_depth`, and a child issuer warrant keeps or lowers the limit.
   Chains that follow these rules verify as before.
+- **HTTP authorizer:** a request whose checked fields have no single value is
+  refused with 400 and `ambiguous_request`: a JSON body that repeats a key, or
+  a query parameter or header that a route reads and the request gives more
+  than once.
+- **TypeScript:** a null argument is checked under its name like any other
+  value, and a null inside a list is checked in its place. A call that sent an
+  argument the warrant does not name as `null` was accepted before and is
+  refused now: name the argument in `allow`, or leave it out of the call.
+- **`tenuo-control`** does not print an enrollment token given in
+  `TENUO_ENROLLMENT_TOKEN`, and release builds require that variable. The
+  Kubernetes manifest reads it from the `tenuo-enrollment-token` secret.
 - Updated `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620). The advisory
   concerns the AVX-512 backend, which Tenuo's builds do not enable.
 
