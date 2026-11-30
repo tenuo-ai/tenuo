@@ -108,6 +108,9 @@ def describe(chain):
                 gates[tool] = {"kind": inspection.kind, "arguments": inspection.arguments, "message": inspection.message}
     except TenuoError:
         gates = "unavailable: approval gates this version of tenuo cannot read"
+    if not gates and "tenuo.approval_gates" in leaf.extensions():
+        # Gates are looked up by tool name, and a wildcard warrant names no tools to look up.
+        gates = "present but not listed: gates are named per tool and this warrant's tools are a wildcard"
     return {
         "id": str(leaf.id),
         "holder": fingerprint(leaf.holder_key),
@@ -132,16 +135,24 @@ def describe(chain):
     }
 
 
-def check(workspace, chain):
+def check(workspace, chain, *, strict=False):
     """Whether the chain is valid against this workspace's trust, expiry and revocations right now.
 
     ``describe`` only decodes, so it never claims validity; callers that ran the
-    check add this to their output.
+    check add this to their output. With ``strict``, a workspace that cannot
+    verify anything (no trust, no revocation list) raises instead of being
+    reported as a fault of the warrant.
     """
     from tenuo.exceptions import ExpiredError, RevokedError, UntrustedRoot
 
+    authorizer = None
+    if strict:
+        if not any((workspace.path / "trust").glob("*.pub")):
+            # Trusting no one is a verdict on the warrant; a missing revocation list is a broken workspace.
+            return {"verified": False, "verification_error": "issuer not in local trust"}
+        authorizer = workspace.authorizer()
     try:
-        workspace.authorizer().verify_chain(chain)
+        (authorizer or workspace.authorizer()).verify_chain(chain)
     except ExpiredError:
         return {"verified": False, "verification_error": "expired"}
     except RevokedError:
@@ -169,7 +180,7 @@ def check_call(workspace, chain, tool, args):
     in_workspace = workspace.initialized
     refusal = "expired" if leaf.is_expired() else leaf.check_constraints(tool, args)
     if refusal is None and in_workspace:
-        refusal = check(workspace, chain).get("verification_error")
+        refusal = check(workspace, chain, strict=True).get("verification_error")
     if refusal is not None:
         return {**result, "allowed": False, "error": refusal, "exit_code": 3}
     try:
@@ -191,6 +202,8 @@ def check_call(workspace, chain, tool, args):
 
 def issue(workspace, template, holder, *, issuer=None, parent=None):
     """Issue using a recipient's public key; delegate through native attenuation."""
+    from tenuo.exceptions import MonotonicityError
+
     workspace.refuse_private_material([holder, *template._approvers])
     if parent is None:
         return [template.mint(workspace.signing_key(issuer or workspace.config["issuer"]), holder)]
@@ -200,11 +213,16 @@ def issue(workspace, template, holder, *, issuer=None, parent=None):
     if bytes(key.public_key.to_bytes()) != bytes(parent[-1].holder_key.to_bytes()):
         raise DocumentError("delegation needs the parent holder's key")
     builder = parent[-1].grant_builder().holder(holder).ttl(template.ttl_seconds)
-    for tool in template._capabilities:
-        builder = builder.capability(tool, **template.capability_arguments(tool))
-    if template._gates:
-        builder = builder.approval_gates(template._gates).required_approvers(template._approvers).min_approvals(1)
-    child = builder.grant(key)
+    try:
+        for tool in template._capabilities:
+            builder = builder.capability(tool, **template.capability_arguments(tool))
+        if template._gates:
+            builder = builder.approval_gates(template._gates).required_approvers(template._approvers).min_approvals(1)
+        child = builder.grant(key)
+    except MonotonicityError as exc:
+        # The values named are the parent's and the request's own, so they are safe to show.
+        detail = str(exc).removeprefix("Monotonicity violation: ")
+        raise DocumentError(f"the request asks for more than the parent warrant allows: {detail}") from None
     chain = [*parent, child]
     workspace.authorizer().verify_chain(chain)
     return chain

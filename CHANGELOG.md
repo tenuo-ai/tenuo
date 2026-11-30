@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Local workspace in the `tenuo` command.** `tenuo init --dev` creates `~/.tenuo` with separate issuer, agent and approver keys, trusted issuers and a signed revocation list. `tenuo key`, `trust`, `revocations`, `template` and `warrant` manage it, and `tenuo doctor` checks it. See `docs/local-cli.md`.
 - **YAML warrant templates.** `tenuo.WarrantTemplate` and `tenuo template` describe tools, argument limits, lifetime and approval gates in a file; `tenuo warrant issue` signs a warrant from one.
 - **`TenuoTool.local`, `SecureMCPClient.local` and `MCPVerifier.local`** load the warrant, key, trust and revocations from the workspace before each call.
-- **`tenuo discover --format template`** drafts a YAML warrant template from recorded calls, ready for `tenuo warrant issue`.
+- **`tenuo discover` drafts a YAML warrant template** from recorded calls, ready for `tenuo warrant issue`.
 - **Optional arguments in Python.** `capability(tool, ..., _optional=["name"])` lets a call leave an argument out while still constraining it when supplied. Templates write it as `{optional: <constraint>}`, `tenuo discover` marks arguments that some recorded calls left out, and `warrant show`, `review` and `reissue` keep it.
 
 - **`tenuo warrant check` and `tenuo warrant revoke`.** `check` says whether a warrant allows one tool call, without running it, and reports when the call would need an approval. `revoke` adds a warrant to the signed revocation list by file, base64 or ID. The `warrant` commands take the warrant as a path or as base64, without `--file`.
@@ -20,8 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`tenuo init` creates the workspace.** It no longer writes `TENUO_ROOT_KEY` to `.env` or generates `tenuo_config.py`.
 - **One set of warrant commands.** `tenuo decode` is now `tenuo warrant show` and `tenuo validate` is now `tenuo warrant check`; the older spellings still run and say so. Their output is the YAML or `--json` of the workspace commands, and a refused call exits 3 instead of 1. `tenuo warrant verify` names why a warrant is not valid.
 
+- **Exact numbers and booleans in templates.** `count: 5` and `dry_run: true` pin that value; lists may mix strings, numbers and `true`/`false`. Template files read only plain decimal numbers and `true`/`false` as typed values, so `NO`, `0123` and `2026-01-01` stay strings. Template errors name the tool and argument, and invalid YAML names the line.
+- **`tenuo discover` writes a warrant template by default.** `--format python` and `--format yaml` still select the older outputs. One recorded number or boolean is pinned exactly instead of written as a range.
+- **`--home` and `--json` are accepted before the command** as well as after it.
+- **Clearer refusals.** A delegation request that asks for more than its parent says what it widened. `tenuo warrant verify` and `tenuo warrant check` report a workspace with no revocation list as an error, not as a fault of the warrant. `tenuo warrant show` no longer prints empty approval gates for a wildcard warrant that carries gates.
+
 ### Removed
-- **`tenuo mint`, `tenuo constrain` and `tenuo helper`.** Issue from a YAML template with `tenuo warrant issue`; `tenuo template new` and `tenuo discover --format template` write a starting template. `tenuo.cli` no longer has `verify_warrant`, `inspect_warrant`, `mint_warrant`, `print_rich_warrant` or `parse_kv_args`.
+- **`tenuo mint`, `tenuo constrain` and `tenuo helper`.** Issue from a YAML template with `tenuo warrant issue`; `tenuo template new` and `tenuo discover` write a starting template. `tenuo.cli` no longer has `verify_warrant`, `inspect_warrant`, `mint_warrant`, `print_rich_warrant` or `parse_kv_args`.
 
 ### Fixed
 

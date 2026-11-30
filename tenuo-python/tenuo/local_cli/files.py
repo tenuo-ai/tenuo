@@ -64,6 +64,18 @@ def read_bytes(path):
     return raw
 
 
+# Only plain decimal numbers, true/false and null are typed; every other scalar is
+# a string. YAML 1.1 would read `NO` as false, `0123` as 83 and `2026-01-01` as a
+# date, and a template that pins such a value must get the text that was written.
+StrictLoader.yaml_implicit_resolvers = {}
+StrictLoader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+StrictLoader.add_implicit_resolver("tag:yaml.org,2002:int", re.compile(r"^[-+]?(?:0|[1-9][0-9]*)$"), list("-+0123456789"))
+StrictLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float", re.compile(r"^[-+]?(?:0|[1-9][0-9]*)\.[0-9]+$"), list("-+0123456789")
+)
+StrictLoader.add_implicit_resolver("tag:yaml.org,2002:null", re.compile(r"^(?:~|null|Null|NULL|)$"), ["~", "n", "N", ""])
+
+
 def names_a_file(value):
     """Whether ``value`` is the path of a file.
 
@@ -110,7 +122,9 @@ def load_yaml(path):
     try:
         data = yaml.load(read_bytes(path), Loader=StrictLoader)
     except yaml.YAMLError as exc:
-        raise DocumentError(f"{path}: invalid YAML") from exc
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark is not None else ""
+        raise DocumentError(f"{path}: invalid YAML{where}") from exc
     if not isinstance(data, dict):
         raise DocumentError(f"{path}: expected a YAML mapping")
     return data

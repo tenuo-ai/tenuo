@@ -17,7 +17,7 @@ Usage:
     tenuo warrant issue --template orders.yaml --holder agent --out agent.warrant
     tenuo warrant show agent.warrant
     tenuo warrant check agent.warrant --tool read_file --args '{"path": "/data/x.txt"}'
-    tenuo discover --input audit.log --format template --output orders.yaml
+    tenuo discover --input audit.log --output orders.yaml
 """
 
 import argparse
@@ -77,7 +77,7 @@ def print_cli_version_detail() -> None:
 def discover_capabilities(
     log_file: Optional[str] = None,
     log_lines: Optional[List[str]] = None,
-    output_format: str = "yaml",
+    output_format: str = "template",
 ) -> str:
     """
     Analyze audit logs and generate capability definitions.
@@ -88,8 +88,9 @@ def discover_capabilities(
     Args:
         log_file: Path to audit log file (JSON lines format)
         log_lines: List of log lines (alternative to file)
-        output_format: "yaml", "python", or "template" (a YAML warrant template
-            that ``tenuo warrant issue --template`` accepts)
+        output_format: "template" (a YAML warrant template that
+            ``tenuo warrant issue --template`` accepts), "python" (builder code)
+            or "yaml" (the older capability list, which no command reads)
 
     Returns:
         Generated capability definitions
@@ -282,9 +283,9 @@ def _template_constraint(values: List[Any]) -> Any:
 def _propose_constraint(values: List[Any]) -> Any:
     """Warrant-template syntax for the values one argument was called with.
 
-    One string is matched exactly, a few become a list, absolute paths under
-    one directory become a subpath, and numbers become a range. Anything
-    a template cannot pin (nulls, booleans, lists, objects, mixed types, numbers
+    One value is matched exactly, a few strings become a list, absolute paths
+    under one directory become a subpath, and several numbers become a range.
+    Anything a template cannot pin (nulls, lists, objects, mixed types, numbers
     it cannot hold exactly, many unrelated strings) is left as ``any`` for the
     reviewer to tighten.
     """
@@ -312,11 +313,17 @@ def _propose_constraint(values: List[Any]) -> Any:
             if covers:
                 return subpath
         return distinct if len(distinct) <= 10 else "any"
+    if all(isinstance(v, bool) for v in values):
+        seen = sorted(set(values))
+        return seen[0] if len(seen) == 1 else seen
     if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
         limit = (1 << 53) - 1
         if not all(abs(v) <= limit if isinstance(v, int) else math.isfinite(v) and abs(v) <= limit for v in values):
             return "any"
         low, high = min(values), max(values)
+        if low == high:
+            # One value was seen, so pin it, as one string is pinned.
+            return low
         if all(isinstance(v, int) for v in values):
             return f"{low}..{high}"
         return {"range": {"min": low, "max": high}}
@@ -941,6 +948,10 @@ def main(argv=None):
         help="Print tenuo version and exit",
     )
 
+    # Also accepted after the command, where each command lists them.
+    parser.add_argument("--home", default=None, help="Workspace (default: TENUO_HOME or ~/.tenuo)")
+    parser.add_argument("--json", action="store_true", default=False, help="Print one JSON object (workspace commands)")
+
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     # discover command
@@ -962,10 +973,11 @@ def main(argv=None):
     discover_parser.add_argument(
         "--format",
         "-f",
-        choices=["yaml", "python", "template"],
-        default="yaml",
-        help="Output format (default: yaml). 'template' writes a YAML warrant template "
-        "for `tenuo warrant issue --template`.",
+        choices=["template", "python", "yaml"],
+        default="template",
+        help="Output format (default: template, a YAML warrant template for "
+        "`tenuo warrant issue --template`). 'python' writes builder code; 'yaml' is the "
+        "older capability list, which no command reads.",
     )
 
     # receipt command
@@ -1056,7 +1068,7 @@ def main(argv=None):
         "--home",
         nargs="?",
         const="",
-        default=None,
+        default=argparse.SUPPRESS,
         metavar="PATH",
         help="Read trusted issuers and revocations from the local workspace instead of --root "
         "(default workspace: TENUO_HOME or ~/.tenuo). Reread on every call.",
@@ -1107,6 +1119,7 @@ def main(argv=None):
     )
     doctor_parser.add_argument(
         "--home",
+        default=argparse.SUPPRESS,
         help="Workspace to check (default: TENUO_HOME or ~/.tenuo)",
     )
     doctor_parser.add_argument(
@@ -1146,7 +1159,8 @@ def main(argv=None):
             sys.exit(1)
         if args.output:
             Path(args.output).write_text(result)
-            print(f"Wrote capabilities to {args.output}")
+            what = "a warrant template" if args.format == "template" else "capabilities"
+            print(f"Wrote {what} to {args.output}")
         else:
             print(result)
 

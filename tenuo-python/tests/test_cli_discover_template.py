@@ -40,7 +40,12 @@ def test_values_become_the_narrowest_template_syntax():
     assert _template_constraint([None, None]) == "any"
     assert _template_constraint([3, 40, 7]) == "3..40"
     assert _template_constraint([0.5, 2]) == {"range": {"min": 0.5, "max": 2}}
-    assert _template_constraint([True, False]) == "any"
+    # One recorded number or boolean is pinned, as one string is.
+    assert _template_constraint([10, 10]) == 10
+    assert _template_constraint([1.5]) == 1.5
+    assert _template_constraint([True, True]) is True
+    assert _template_constraint([True, False]) == [False, True]
+    assert _template_constraint([True, 1]) == "any"
     assert _template_constraint([["a"], ["b"]]) == "any"
     assert _template_constraint(["x", 1]) == "any"
     assert _template_constraint([str(n) for n in range(11)]) == "any"
@@ -73,7 +78,7 @@ def test_an_empty_log_is_an_error_not_an_empty_template(tmp_path, capsys):
     log = tmp_path / "audit.log"
     log.write_text("\n")
     with pytest.raises(SystemExit) as done:
-        main(["discover", "--input", str(log), "--format", "template"])
+        main(["discover", "--input", str(log)])  # a template is the default format
     assert done.value.code == 1 and "no authorization events" in capsys.readouterr().err
 
 
@@ -130,7 +135,7 @@ def test_nulls_stay_any_and_arguments_missing_from_some_calls_become_optional():
     text = discover_capabilities(log_lines=lines, output_format="template")
     document = yaml.safe_load(text)
     assert document["capabilities"]["list"] == {"cursor": "any", "query": "docs"}
-    assert document["capabilities"]["search"] == {"limit": {"optional": "10..10"}, "query": "docs"}
+    assert document["capabilities"]["search"] == {"limit": {"optional": 10}, "query": "docs"}
     # The warrant drafted from the log allows every recorded call, and little else.
     warrant = WarrantTemplate(document).mint(SigningKey.generate(), SigningKey.generate().public_key)
     assert warrant.optional_fields("search") == ["limit"]
@@ -150,7 +155,7 @@ def test_a_name_with_a_line_break_cannot_escape_the_comment():
     text = discover_capabilities(log_lines=lines, output_format="template")
     header = text.split("version: 2")[0]
     assert all(line.startswith("#") for line in header.splitlines())
-    assert yaml.safe_load(text)["capabilities"]["search"] == {"a\nb": {"optional": "1..1"}, "query": "docs"}
+    assert yaml.safe_load(text)["capabilities"]["search"] == {"a\nb": {"optional": 1}, "query": "docs"}
 
 
 def test_a_value_the_template_reader_refuses_does_not_stop_the_draft(tmp_path):
