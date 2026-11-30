@@ -545,6 +545,7 @@ def verify_tool_call(
     *,
     warrant_chain: Optional[List[Warrant]] = None,
     _reservations: Optional[List[Any]] = None,
+    defaults: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     """Verify a tool call against guardrails and/or warrant.
 
@@ -615,6 +616,7 @@ def verify_tool_call(
             approval_handler=approval_handler,
             approvals=approvals,
             warrant_chain=warrant_chain,
+            defaults=defaults,
         )
 
         if not result.allowed:
@@ -707,6 +709,7 @@ async def verify_tool_call_async(
     *,
     warrant_chain: Optional[List[Warrant]] = None,
     _reservations: Optional[List[Any]] = None,
+    defaults: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     """Async variant of verify_tool_call — uses enforce_tool_call_async for Tier 2.
 
@@ -730,6 +733,7 @@ async def verify_tool_call_async(
             approval_handler=approval_handler,
             approvals=approvals,
             warrant_chain=warrant_chain,
+            defaults=defaults,
         )
 
         if not result.allowed:
@@ -1010,6 +1014,13 @@ def _parsed_arguments_schema(call: Any) -> Optional[Dict[str, Any]]:
     return dict(schema) if isinstance(schema, dict) else None
 
 
+def _schema_defaults(schema: Any, arguments: Any) -> Dict[str, Any]:
+    """Values the tool's schema supplies for arguments the model left out."""
+    from ._defaults import schema_defaults
+
+    return schema_defaults(schema, arguments if isinstance(arguments, dict) else {})
+
+
 def _require_declared_argument_types(tool_name: str, schema: Any, arguments: Any) -> None:
     """Deny arguments whose JSON type the tool's schema would convert."""
     from ._arg_types import argument_type_mismatches
@@ -1287,6 +1298,7 @@ class GuardedCompletions:
                 self._approvals,
                 warrant_chain=self._warrant_chain,
                 _reservations=reservations,
+                defaults=_schema_defaults(schema, arguments),
             )
         except (ToolDenied, WarrantDenied, OpenAIConstraintViolation, MalformedToolCall) as e:
             self._record_decision(tool_name, arguments, e)
@@ -1322,6 +1334,7 @@ class GuardedCompletions:
                 self._approvals,
                 warrant_chain=self._warrant_chain,
                 _reservations=reservations,
+                defaults=_schema_defaults(schema, arguments),
             )
         except (ToolDenied, WarrantDenied, OpenAIConstraintViolation, MalformedToolCall) as e:
             self._record_decision(tool_name, arguments, e)
@@ -1834,6 +1847,7 @@ class GuardedResponses:
                 self._approvals,
                 warrant_chain=self._warrant_chain,
                 _reservations=reservations,
+                defaults=_schema_defaults(_parsed_arguments_schema(item), arguments),
             )
             _attach_idempotency_key(item, key)
             self._emit_audit(tool_name, arguments, "ALLOW", "passed all checks")
@@ -3360,6 +3374,7 @@ def _tenuo_tool_input_guardrail() -> Any:
         from ._arg_types import argument_type_mismatches, tool_input_schema
 
         mismatched: List[str] = []
+        tool_defaults: Dict[str, Any] = {}
         try:
             agent = getattr(data, "agent", None)
             if agent is None:
@@ -3372,6 +3387,7 @@ def _tenuo_tool_input_guardrail() -> Any:
             if candidate is None:
                 raise OpenAIConfigurationError("Cannot resolve the invoked tool's input schema", "CFG_006")
             mismatched = argument_type_mismatches(tool_input_schema(candidate), arguments)
+            tool_defaults = _schema_defaults(tool_input_schema(candidate), arguments)
         except Exception:
             return _deny(guard, on_denial, tool_name, arguments, "cannot resolve or check the tool input schema", "tier1")
         if mismatched:
@@ -3396,6 +3412,7 @@ def _tenuo_tool_input_guardrail() -> Any:
                 guard.approval_handler,
                 guard.approvals,
                 warrant_chain=guard.warrant_chain,
+                defaults=tool_defaults,
             )
         except WarrantDenied as e:
             return _deny(guard, on_denial, tool_name, arguments, str(e), "tier2")

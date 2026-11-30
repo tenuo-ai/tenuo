@@ -706,6 +706,7 @@ class MCPVerifier:
         arguments: Optional[Dict[str, Any]],
         meta: Any = None,
         input_schema: Optional[Mapping[str, Any]] = None,
+        defaults: Optional[Mapping[str, Any]] = None,
     ) -> MCPVerificationResult:
         """Verify a tool call against the embedded Tenuo warrant.
 
@@ -739,6 +740,11 @@ class MCPVerifier:
                 tool. An argument whose JSON type differs from the schema is
                 denied with ``-32602``, because lenient validation would
                 convert it (``"off"`` to ``False``) after this check.
+            defaults: The value the tool will use for each argument the call
+                leaves out. When omitted, the defaults ``input_schema``
+                declares are used. The default of an argument the warrant
+                marks optional is checked as if the caller had sent it, so a
+                call cannot run with a default the warrant refuses.
 
         Returns:
             :class:`MCPVerificationResult` with ``allowed=True`` on success,
@@ -957,6 +963,20 @@ class MCPVerifier:
                     jsonrpc_error_code=-32602, error_type="invalid_arguments",
                 ))
 
+        # Values the tool will use for arguments the call leaves out. The warrant
+        # checks the ones it marks optional as if the caller had sent them.
+        from .._defaults import COMPUTED, schema_defaults
+
+        tool_defaults = dict(schema_defaults(input_schema, args) if defaults is None else defaults)
+        if tool_defaults and self._config is not None:
+            # The warrant names extracted fields, so read the defaults the same way.
+            plain = {k: v for k, v in tool_defaults.items() if v is not None and v is not COMPUTED}
+            try:
+                with_defaults = dict(self._config.extract_constraints(tool_name, {**plain, **args}).constraints)
+                tool_defaults = {k: v for k, v in with_defaults.items() if k not in constraints}
+            except Exception:
+                pass
+
         # ------------------------------------------------------------------
         # Step 2: handle missing warrant
         # ------------------------------------------------------------------
@@ -1129,6 +1149,7 @@ class MCPVerifier:
                     approvals=approvals,
                     pop_args=pop_args,
                     constraint_args=constraints,
+                    defaults=tool_defaults,
                 )
             if not enforcement.allowed:
                 result = _mcp_result_from_enforcement(

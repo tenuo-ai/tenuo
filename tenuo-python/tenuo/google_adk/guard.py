@@ -458,6 +458,7 @@ class TenuoGuard:
                         approval_handler=self._approval_handler,
                         approvals=self._approvals,
                         warrant_chain=warrant_chain,
+                        defaults=self._tool_defaults(tool, skill_name, args),
                     )
                 except (
                     ApprovalDenied,
@@ -708,6 +709,7 @@ class TenuoGuard:
                         approval_handler=self._approval_handler,
                         approvals=self._approvals,
                         warrant_chain=warrant_chain,
+                        defaults=self._tool_defaults(tool, skill_name, args),
                     )
                 except (
                     ApprovalDenied,
@@ -908,6 +910,19 @@ class TenuoGuard:
     def _skill_granted(self, warrant: Any, skill_name: str) -> bool:
         """Check if skill is granted in warrant."""
         return skill_name in self._get_granted_skills(warrant)
+
+    def _tool_defaults(self, tool: Any, skill_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Values the tool's function will use for arguments this call leaves out."""
+        from tenuo._defaults import callable_defaults
+
+        func = getattr(tool, "func", None)
+        if not callable(func):
+            return {}
+        found = callable_defaults(func, args, skip=("tool_context", "self"))
+        try:
+            return self._remap_args(skill_name, found)
+        except Exception:
+            return found
 
     def _remap_args(self, skill_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """

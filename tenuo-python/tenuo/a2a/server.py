@@ -1237,6 +1237,15 @@ class A2AServer:
         runtime = None
         nonce_reservation = None
 
+        # Values the skill will use for arguments this call leaves out. The
+        # warrant checks the ones it marks optional, and the skill's own
+        # constraints check theirs, as if they had been sent.
+        from tenuo._defaults import COMPUTED, callable_defaults, defaults_to_check
+
+        _skill = self._skills.get(skill_id)
+        _sent = arguments if isinstance(arguments, dict) else {}
+        _skill_defaults = callable_defaults(_skill.func, _sent) if _skill is not None else {}
+
         # Verify Proof-of-Possession (I6)
         if self.require_pop:
             if pop_signature is None:
@@ -1258,6 +1267,7 @@ class A2AServer:
                         authorizer=self._authorizer,
                         warrant_chain=_resolved_chain_parents or [],
                         approvals=approvals,
+                        defaults=_skill_defaults,
                     )
                 if enforcement.allowed:
                     logger.debug(f"PoP verified for skill '{skill_id}'")
@@ -1317,7 +1327,12 @@ class A2AServer:
             # are checked separately below because they are not encoded in the warrant.
             _why_denied_available = hasattr(warrant, "why_denied")
             if _why_denied_available:
-                _why = warrant.why_denied(skill_id, arguments)
+                _applied, _unreadable = defaults_to_check(warrant, skill_id, _sent, _skill_defaults)
+                if _unreadable is not None:
+                    raise ConstraintViolationError(
+                        param=_unreadable[0], constraint_type="warrant", value="<default>", reason=_unreadable[1]
+                    )
+                _why = warrant.why_denied(skill_id, {**arguments, **_applied} if _applied else arguments)
                 # Guard against mock objects — only trust a real WhyDenied boolean.
                 _why_denied_bool = getattr(_why, "denied", None)
                 if isinstance(_why_denied_bool, bool):
@@ -1330,7 +1345,7 @@ class A2AServer:
                         raise ConstraintViolationError(
                             param=getattr(_why, "field", None) or skill_id,
                             constraint_type="warrant",
-                            value=arguments.get(getattr(_why, "field", skill_id), "<unknown>"),
+                            value={**_applied, **_sent}.get(getattr(_why, "field", skill_id), "<unknown>"),
                             reason=getattr(_why, "suggestion", None) or str(_why),
                         )
                     # why_denied returned False → warrant grants the skill, continue
@@ -1357,9 +1372,13 @@ class A2AServer:
             # why_denied() nor the Authorizer above can see them.
             skill_def = self._skills.get(skill_id)
             if skill_def:
+                _run_with = {
+                    **{k: v for k, v in _skill_defaults.items() if v is not None and v is not COMPUTED},
+                    **_sent,
+                }
                 for param, server_constraint in skill_def.constraints.items():
-                    if param in arguments:
-                        value = arguments[param]
+                    if param in _run_with:
+                        value = _run_with[param]
                         try:
                             constraint_satisfied = self._check_constraint(server_constraint, value, param)
                         except Exception as exc:

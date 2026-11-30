@@ -166,7 +166,8 @@ wrote. Explicit forms include
 `{subpath: /data}`, `{pattern: '*.txt'}`, `{regex: '^order-'}`, and
 `{url_pattern: 'https://api.example.com/*'}`. Wrap any of them in `optional`, as
 in `limit: {optional: 1..50}`, for an argument a call may leave out: the
-constraint applies whenever the argument is supplied. Nulls, unknown fields,
+constraint applies whenever the argument is supplied, and to the tool's own
+default when it is left out. Nulls, unknown fields,
 duplicate keys, YAML anchors and aliases are rejected, and an error names the
 tool and argument it is about.
 URL matching alone does not provide SSRF protection.
