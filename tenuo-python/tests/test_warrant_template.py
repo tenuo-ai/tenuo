@@ -98,6 +98,10 @@ def test_supported_constraint_forms(document, value):
         [1, None],
         {"exact": None},
         {"exact": 2**54},
+        10**400,
+        {"exact": 10**400},
+        [1, 10**400],
+        {"range": {"min": 10**400}},
         {"range": {"min": 5, "max": 1}},
         {"range": {"min": float("nan")}},
         {"range": {"min": 2**54}},
@@ -191,6 +195,20 @@ def test_only_plain_numbers_and_true_false_are_typed_in_yaml(tmp_path):
         "quoted": "5",
     }
     assert type(arguments["count"]) is int and arguments["flag"] is True
+
+
+@pytest.mark.parametrize("value", [1e-07, 0.5, 1e15, 123456789.123, -2.5e-10, 100.0, 5, -3, True, False])
+def test_a_number_written_by_this_library_reads_back_as_that_number(value, tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump({"version": 2, "ttl": "30m", "capabilities": {"tool": {"arg": value}}}))
+    read = WarrantTemplate.load(path).document["capabilities"]["tool"]["arg"]
+    assert read == value and type(read) is type(value)
+
+
+def test_an_exponent_without_a_decimal_point_stays_text(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("version: 2\nttl: 30m\ncapabilities:\n  tool:\n    commit: 1234e56\n    short: 1e3\n")
+    assert WarrantTemplate.load(path).document["capabilities"]["tool"] == {"commit": "1234e56", "short": "1e3"}
 
 
 def test_errors_name_the_argument_and_the_line(document, tmp_path):

@@ -27,15 +27,23 @@ def duration(value):
     return seconds
 
 
+def _exact_number(value):
+    """Whether this is a finite number a JSON reader holds exactly."""
+    if type(value) is int:
+        # Checked without converting: a very large int cannot become a float at all.
+        return abs(value) < 1 << 53
+    return type(value) is float and math.isfinite(value) and abs(value) < 1 << 53
+
+
 def _number(value):
-    if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > (1 << 53) - 1:
+    if not _exact_number(value):
         raise DocumentError("range bounds must be finite numbers within the exact JSON integer range")
     return value
 
 
 def _pinned(value):
     """Whether a template can pin this value exactly: true or false, or a finite number it holds exactly."""
-    return isinstance(value, bool) or (type(value) in (int, float) and math.isfinite(value) and abs(value) < 1 << 53)
+    return isinstance(value, bool) or _exact_number(value)
 
 
 def expanded_constraint(value):

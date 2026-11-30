@@ -51,6 +51,15 @@ def test_values_become_the_narrowest_template_syntax():
     assert _template_constraint([str(n) for n in range(11)]) == "any"
 
 
+def test_a_draft_with_very_small_or_large_numbers_loads_as_those_numbers(tmp_path):
+    lines = [event("scale", factor=0.0000001, low=1e-9, big=1e15), event("scale", factor=0.0000001, low=5e-9, big=1e15)]
+    path = tmp_path / "draft.yaml"
+    path.write_text(discover_capabilities(log_lines=lines))
+    arguments = WarrantTemplate.load(path).document["capabilities"]["scale"]
+    assert arguments == {"big": 1e15, "factor": 1e-07, "low": {"range": {"min": 1e-09, "max": 5e-09}}}
+    assert type(arguments["factor"]) is float
+
+
 def test_template_output_loads_and_covers_the_recorded_calls():
     lines = [
         event("refund", order_id="A-1001", amount_cents=500),

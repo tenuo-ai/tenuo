@@ -75,6 +75,16 @@ class TestWarrantCommandsWithoutAWorkspace:
         status, out, err = _tenuo(capsys, "decode", warrant.to_base64(), "--home", home)
         assert status == 0 and str(warrant.id) in out and "tenuo warrant show" in err
 
+    def test_older_spellings_work_after_leading_options(self, capsys, tmp_path):
+        warrant, _ = Warrant.quick_mint(["search"], ttl=300)
+        home = tmp_path / "none"
+        status, out, err = _tenuo(capsys, "--home", home, "--json", "validate", warrant.to_base64(), "--tool", "search")
+        assert status == 0 and json.loads(out)["allowed"] is True and "tenuo warrant check" in err
+        status, out, _ = _tenuo(capsys, "--json", f"--home={home}", "decode", warrant.to_base64())
+        assert status == 0 and json.loads(out)["warrant"]["id"] == str(warrant.id)
+        status, _, err = _tenuo(capsys, "--json", "mint", "--tool", "x")
+        assert status == 2 and "tenuo mint was removed" in err
+
     @pytest.mark.parametrize("command", ["mint", "constrain", "helper"])
     def test_removed_commands_name_what_to_use(self, capsys, command):
         status, out, err = _tenuo(capsys, command, "--tool", "x")

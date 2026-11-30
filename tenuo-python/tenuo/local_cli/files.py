@@ -67,11 +67,14 @@ def read_bytes(path):
 # Only plain decimal numbers, true/false and null are typed; every other scalar is
 # a string. YAML 1.1 would read `NO` as false, `0123` as 83 and `2026-01-01` as a
 # date, and a template that pins such a value must get the text that was written.
+# A float may carry a signed exponent after its decimal point (`1.0e-07`): that is
+# how this library writes a very small or large one, so what it writes reads back.
+# `1e3` and `1234e56`, which could be an ID, stay strings.
 StrictLoader.yaml_implicit_resolvers = {}
 StrictLoader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
 StrictLoader.add_implicit_resolver("tag:yaml.org,2002:int", re.compile(r"^[-+]?(?:0|[1-9][0-9]*)$"), list("-+0123456789"))
 StrictLoader.add_implicit_resolver(
-    "tag:yaml.org,2002:float", re.compile(r"^[-+]?(?:0|[1-9][0-9]*)\.[0-9]+$"), list("-+0123456789")
+    "tag:yaml.org,2002:float", re.compile(r"^[-+]?(?:0|[1-9][0-9]*)\.[0-9]+(?:[eE][-+][0-9]+)?$"), list("-+0123456789")
 )
 StrictLoader.add_implicit_resolver("tag:yaml.org,2002:null", re.compile(r"^(?:~|null|Null|NULL|)$"), ["~", "n", "N", ""])
 
