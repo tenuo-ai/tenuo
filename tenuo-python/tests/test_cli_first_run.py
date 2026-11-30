@@ -161,6 +161,22 @@ def test_a_warrant_or_receipt_file_that_cannot_be_read_is_not_called_missing(tmp
     assert status == 1 and "not a text file" in out and "no such file" not in out
 
 
+def test_a_path_under_an_unknown_users_home_is_an_error_not_a_traceback(issued, tenuo):
+    _, warrant = issued
+    nowhere = "~no-such-user-zz/file"
+    for command in (
+        ["validate", nowhere, "--tool", "get_order"],
+        ["decode", nowhere],
+        ["receipt", "verify", nowhere],
+        ["receipt", "verify", "00" * 100, "--root", nowhere],
+        ["receipt", "chain", nowhere],
+        ["key", "list", "--home", nowhere],
+        ["doctor", "--home", nowhere],
+    ):
+        status, out, err = tenuo(*command)
+        assert status == 1 and "RuntimeError" not in out + err, command
+
+
 def test_validate_and_decode_fail_on_a_file_that_is_not_there(tmp_path, tenuo):
     missing = tmp_path / "nope.warrant"
     status, out, _ = tenuo("validate", missing, "--tool", "get_order")

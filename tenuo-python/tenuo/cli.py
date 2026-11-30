@@ -471,8 +471,8 @@ def _read_if_file(value: str) -> Optional[str]:
         candidate = Path(value).expanduser()
         if not candidate.is_file():
             return None
-    except (OSError, ValueError):
-        # Too long or not valid as a path: an inline warrant or receipt.
+    except (OSError, ValueError, RuntimeError):
+        # Too long or not valid as a path, or "~user" for no such user: not a file.
         return None
     try:
         return candidate.read_text(encoding="utf-8")
@@ -1169,8 +1169,9 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
 
     try:
         lines = [line for line in Path(path).expanduser().read_text(encoding="utf-8").splitlines() if line.strip()]
-    except (OSError, UnicodeDecodeError) as exc:
-        print(f"❌ {path}: {getattr(exc, 'strerror', None) or 'not a receipts file'}")
+    except (OSError, UnicodeDecodeError, RuntimeError) as exc:
+        reason = "no such home directory" if isinstance(exc, RuntimeError) else "not a receipts file"
+        print(f"❌ {path}: {getattr(exc, 'strerror', None) or reason}")
         return False
     if not lines:
         print(f"❌ No receipts in {path}")
@@ -1239,7 +1240,7 @@ def _public_key_hex(value: str) -> str:
     text = value.strip()
     try:
         is_file = Path(text).expanduser().is_file()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         is_file = False
     if is_file:
         from .local_cli.files import load_public_key
@@ -1704,8 +1705,15 @@ def main(argv=None):
         if args.server:
             doctor_server(args.server)
         else:
-            doctor(verbose=args.verbose, home=args.home)
-            if not doctor_workspace(args.home):
+            from .local_cli.files import DocumentError
+
+            try:
+                doctor(verbose=args.verbose, home=args.home)
+                healthy = doctor_workspace(args.home)
+            except DocumentError as exc:
+                print(f"❌ {exc}")
+                healthy = False
+            if not healthy:
                 sys.exit(1)
 
     elif args.command == "constrain":

@@ -36,7 +36,12 @@ class Workspace:
     def __init__(self, path=None):
         # Outside the project by default, so a warrant that scopes agent file
         # tools to the project (e.g. Subpath) also keeps them away from these keys.
-        self.path = Path(path or os.environ.get("TENUO_HOME", "~/.tenuo")).expanduser().absolute()
+        chosen = path or os.environ.get("TENUO_HOME", "~/.tenuo")
+        try:
+            self.path = Path(chosen).expanduser().absolute()
+        except RuntimeError:
+            # "~user" for a user this machine does not have.
+            raise DocumentError(f"{chosen}: no such home directory") from None
 
     @property
     def config(self):
@@ -72,7 +77,10 @@ class Workspace:
 
     def command(self, text):
         """A ``tenuo`` command line that acts on this workspace, wherever it is."""
-        default = Path(os.environ.get("TENUO_HOME", "~/.tenuo")).expanduser().absolute()
+        try:
+            default = Path(os.environ.get("TENUO_HOME", "~/.tenuo")).expanduser().absolute()
+        except RuntimeError:
+            default = None
         return f"tenuo {text}" + ("" if self.path == default else f" --home {shlex.quote(str(self.path))}")
 
     def revocation_list(self, path=None):
