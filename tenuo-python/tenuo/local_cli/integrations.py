@@ -47,6 +47,7 @@ def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
 
 
 def local_mcp_client(*, path=None, warrant, key="agent", **kwargs):
+    from tenuo.approval import ApprovalRequired
     from tenuo.mcp.client import SecureMCPClient
     from .files import DocumentError
     from .runtime import LocalAuthority
@@ -62,8 +63,13 @@ def local_mcp_client(*, path=None, warrant, key="agent", **kwargs):
         async def call_tool(self, tool_name, arguments, warrant_context=True, inject_warrant=None, *args, **options):
             if not warrant_context or not (inject_warrant is None or inject_warrant is True or inject_warrant == "argument"):
                 raise DocumentError("local MCP calls cannot disable warrant enforcement or presentation")
-            with authority.scope(tool_name, arguments):
-                return await super().call_tool(tool_name, arguments, True, inject_warrant, *args, **options)
+            with authority.scope(tool_name, arguments) as snapshot:
+                try:
+                    return await super().call_tool(tool_name, arguments, True, inject_warrant, *args, **options)
+                except ApprovalRequired:
+                    # Held with no one to approve it: the call was not sent, so record that.
+                    authority.record_refusal(snapshot, tool_name, arguments, "approval_required")
+                    raise
 
         def create_protected_tool(self, mcp_tool):
             # Route through call_tool so the workspace is reloaded for this path too.
