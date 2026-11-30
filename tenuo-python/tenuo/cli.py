@@ -818,9 +818,10 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
         print("✅ Chain intact — every link resolves to a receipt in this file.")
         if first_unlinked > 1:
             print(
-                f"⚠️  {first_unlinked} receipts have no predecessor. Expect one per "
-                "signer; more than that means separate streams were merged, or "
-                "chaining was off for some of them."
+                f"⚠️  {first_unlinked} receipts have no predecessor. A chain starts each time a "
+                "tool or gateway process starts, so restarts and several tools add more. "
+                "Separate streams merged into one file, or a chain removed whole, look the "
+                "same: only a receipt missing from inside a chain is detected."
             )
         return True
 
@@ -1165,11 +1166,21 @@ def main(argv=None):
                 log_file=args.input,
                 output_format=args.format,
             )
+        except UnicodeDecodeError:
+            print(f"❌ {args.input}: not a text file", file=sys.stderr)
+            sys.exit(1)
+        except OSError as exc:
+            print(f"❌ {args.input}: {exc.strerror or exc}", file=sys.stderr)
+            sys.exit(1)
         except ValueError as exc:
             print(f"❌ {exc}", file=sys.stderr)
             sys.exit(1)
         if args.output:
-            Path(args.output).write_text(result)
+            try:
+                Path(args.output).write_text(result)
+            except OSError as exc:
+                print(f"❌ {args.output}: {exc.strerror or exc}", file=sys.stderr)
+                sys.exit(1)
             what = "a warrant template" if args.format == "template" else "capabilities"
             print(f"Wrote {what} to {args.output}")
         else:

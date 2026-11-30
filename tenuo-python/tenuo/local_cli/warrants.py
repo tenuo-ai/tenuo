@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import base64
-from pathlib import Path
 
 from .files import (
     DocumentError,
     check_public_material,
+    expand,
     fingerprint,
     meant_as_path,
     name,
@@ -241,7 +241,7 @@ def save(workspace, chain, *, out=None, store=True, replace=False):
     """
     encoded = (encode_chain(chain) + "\n").encode()
     destination = workspace.path / "warrants" / (name(str(chain[-1].id)) + ".warrant")
-    out = Path(out).expanduser() if out else None
+    out = expand(out) if out else None
     targets = ([destination] if store else []) + ([out] if out else [])
     targets = list(dict.fromkeys(targets))
     if not targets:

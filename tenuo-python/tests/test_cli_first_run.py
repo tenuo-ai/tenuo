@@ -409,3 +409,60 @@ def test_doctor_does_not_print_a_signing_key_from_the_environment(tmp_path, tenu
     monkeypatch.setenv("TENUO_SIGNING_KEY", "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3JldA==")
     _, out, _ = tenuo("doctor", "--home", tmp_path / "home")
     assert "set in TENUO_SIGNING_KEY" in out and "c2VjcmV0" not in out
+
+
+def test_discover_reports_a_bad_input_or_output_without_a_traceback(tmp_path, tenuo):
+    log = tmp_path / "audit.log"
+    log.write_text('{"event_type": "authorization_success", "tool": "ping", "constraints": {}}\n')
+    binary = tmp_path / "binary.log"
+    binary.write_bytes(bytes(range(256)))
+    blocker = tmp_path / "a-file"
+    blocker.write_text("x")
+    for argv, named in (
+        (["-i", tmp_path / "missing.log"], "missing.log"),
+        (["-i", tmp_path], "Is a directory"),
+        (["-i", binary], "not a text file"),
+        (["-i", log, "-o", tmp_path], "Is a directory"),
+        (["-i", log, "-o", blocker / "out.yaml"], "out.yaml"),
+    ):
+        status, out, err = tenuo("discover", *argv)
+        assert status == 1 and named in err and "Traceback" not in out + err and "Errno" not in err, argv
+    assert tenuo("discover", "-i", log, "-o", tmp_path / "out.yaml")[0] == 0
+
+
+def test_an_existing_target_is_named_not_a_temporary_file(tmp_path, tenuo):
+    home = tmp_path / "home"
+    tenuo("init", "--dev", "--home", home)
+    target = tmp_path / "orders.yaml"
+    assert tenuo("template", "new", "--out", target, "--home", home)[0] == 0
+    status, _, err = tenuo("template", "new", "--out", target, "--home", home)
+    assert status == 1 and err == f"error: {target}: already exists; it was not overwritten\n"
+
+    add = ("trust", "add", "--name", "peer", "--home", home)
+    assert tenuo(*add, "--file", home / "keys" / "agent.pub")[0] == 0
+    status, _, err = tenuo(*add, "--file", home / "keys" / "approver.pub")
+    assert status == 1 and err == f"error: {home / 'trust' / 'peer.pub'}: already exists; it was not overwritten\n"
+
+
+def test_empty_and_unusable_paths_get_a_message_not_an_exception_name(issued, tenuo, tmp_path):
+    import re
+
+    home, warrant = issued
+    binary = tmp_path / "binary.pub"
+    binary.write_bytes(bytes(range(256)))
+    nowhere = "~no-such-user-zz/file"
+    for command, said in (
+        (["warrant", "show", "--file", ""], "--file: expected a path"),
+        (["warrant", "issue", "--template", "", "--holder", "agent"], "--template: expected a path"),
+        (["template", "new", "--out", ""], "--out: expected a path"),
+        (["template", "validate", "--file", nowhere], "no such home directory"),
+        (["template", "show", "--file", nowhere], "no such home directory"),
+        (["warrant", "issue", "--template", nowhere, "--holder", "agent"], "no such home directory"),
+        (["warrant", "issue", "--template", tmp_path / "orders.yaml", "--holder", "agent", "--no-store", "--out", nowhere], "no such home directory"),
+        (["trust", "add", "--file", nowhere], "no such home directory"),
+        (["revocations", "show", "--file", nowhere], "no such home directory"),
+        (["trust", "add", "--file", binary], "expected a public key"),
+    ):
+        status, _, err = tenuo(*command, "--home", home)
+        assert status == 1 and said in err, (command, err)
+        assert not re.search(r"^error: [A-Z][A-Za-z]+$", err, re.M), (command, err)

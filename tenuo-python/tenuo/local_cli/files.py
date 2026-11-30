@@ -51,12 +51,17 @@ class StrictLoader(yaml.SafeLoader):
         return result
 
 
-def read_bytes(path):
+def expand(path):
+    """``path`` with a leading ``~`` expanded."""
     try:
-        path = Path(path).expanduser()
+        return Path(path).expanduser()
     except RuntimeError:
         # "~user" for a user this machine does not have.
         raise DocumentError(f"{path}: no such home directory") from None
+
+
+def read_bytes(path):
+    path = expand(path)
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
@@ -147,7 +152,7 @@ def fields(data, allowed, required=(), where="document"):
 
 def publish(path, data, *, replace=False):
     """Publish complete bytes with mode 0600; never clobber by default."""
-    path = Path(path).expanduser()
+    path = expand(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
@@ -160,7 +165,10 @@ def publish(path, data, *, replace=False):
                 raise DocumentError(f"{path}: refusing to replace a symlink")
             os.replace(temporary, path)
         else:
-            os.link(temporary, path)
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                raise FileExistsError(f"{path}: already exists; it was not overwritten") from None
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -197,7 +205,7 @@ def load_signing_key(path):
     from tenuo import SigningKey
     from tenuo.keys import load_signing_key_from_file
 
-    resolved = Path(path).expanduser().resolve(strict=True)
+    resolved = expand(path).resolve(strict=True)
     if resolved.suffix.lower() == ".pub":
         raise DocumentError("signing key input points to a public .pub file; use its private .key file")
     raw = read_bytes(resolved)
@@ -211,10 +219,13 @@ def load_signing_key(path):
 def load_public_key(path):
     from tenuo import PublicKey
 
-    resolved = Path(path).expanduser().resolve(strict=True)
+    resolved = expand(path).resolve(strict=True)
     if resolved.suffix.lower() == ".key":
         raise DocumentError("public key input points to a private .key file; use its .pub file")
-    text = read_bytes(resolved).decode().strip()
+    try:
+        text = read_bytes(resolved).decode().strip()
+    except UnicodeDecodeError:
+        raise DocumentError(f"{path}: expected a public key in base64, hex or PEM") from None
     if text and "PRIVATE KEY" in text.splitlines()[0]:
         raise DocumentError("private-key PEM cannot be used as public key input")
     if resolved.suffix.lower() != ".pub" and not text.startswith("-----BEGIN PUBLIC KEY-----"):

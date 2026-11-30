@@ -11,6 +11,7 @@ import yaml
 
 from .files import (
     DocumentError,
+    expand,
     fingerprint,
     keygen,
     load_public_key,
@@ -228,7 +229,6 @@ def refuse_workspace_secret(workspace, path, key):
 
 
 def warrant_command(opts, workspace):
-    from pathlib import Path
     from tenuo.warrant_template import WarrantTemplate, duration
     from .review import brief, review_chain, review_template
     from .files import meant_as_path, names_a_file
@@ -238,7 +238,7 @@ def warrant_command(opts, workspace):
         workspace.config
 
     if opts.action == "issue":
-        path = Path(opts.template or opts.request).expanduser()
+        path = expand(opts.template or opts.request)
         template = WarrantTemplate.load(path)
         data = template.document
         if opts.request:
@@ -247,7 +247,7 @@ def warrant_command(opts, workspace):
             holder = data["holder"]
             # A request names its holder relative to the request file; --holder is relative to the current directory.
             if "/" in holder or "\\" in holder or holder.endswith(".pub"):
-                public_path = Path(holder).expanduser()
+                public_path = expand(holder)
                 holder = str(public_path if public_path.is_absolute() else path.parent / public_path)
         else:
             if data.get("kind") or not opts.holder:
@@ -290,11 +290,7 @@ def warrant_command(opts, workspace):
                 raise DocumentError("expected a warrant as base64, or a path to a warrant file") from None
     path = getattr(opts, "file", None) or given or workspace.path / "warrants" / (opts.id + ".warrant")
     if chain is None and str(path) != "-":
-        try:
-            Path(path).expanduser()
-        except RuntimeError:
-            # "~user" for a user this machine does not have.
-            raise DocumentError(f"{path}: no such home directory") from None
+        expand(path)
     if chain is not None:
         pass
     elif str(path) == "-":
@@ -362,6 +358,11 @@ def run(opts):
     """Run one parsed workspace command, print its result and return the exit status."""
     as_json = getattr(opts, "json", False)
     try:
+        for option, flag in (("file", "--file"), ("out", "--out"), ("template", "--template"), ("request", "--request"), ("parent", "--from")):
+            value = getattr(opts, option, None)
+            if isinstance(value, str) and not value.strip():
+                # An empty value would otherwise be read as "not given" and fail somewhere unrelated.
+                raise DocumentError(f"{flag}: expected a path")
         result = execute(opts, Workspace(getattr(opts, "home", None)))
         status = result.pop("exit_code", 1 if any(c["status"] == "error" for c in result.get("checks", [])) else 0)
     except Exception as exc:

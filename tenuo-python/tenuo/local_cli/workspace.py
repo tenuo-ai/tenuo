@@ -10,6 +10,7 @@ from pathlib import Path
 from .files import (
     DocumentError,
     MissingFile,
+    expand,
     fields,
     fingerprint,
     keygen,
@@ -126,7 +127,7 @@ class Workspace:
         ``key`` is the issuer key the failed command was given, if any.
         """
         default = self.path / "revocations.srl"
-        path = Path(path or default).expanduser()
+        path = expand(path or default)
         try:
             return read_revocation_list(path)
         except MissingFile:
@@ -159,7 +160,7 @@ class Workspace:
         suffix = ".key" if private else ".pub"
         if isinstance(value, str) and "/" not in value and "\\" not in value and not value.endswith(suffix):
             return self.path / "keys" / (name(value) + suffix)
-        return Path(value).expanduser()
+        return expand(value)
 
     def signing_key(self, value):
         return self._key(load_signing_key, self.key_path(value, private=True))

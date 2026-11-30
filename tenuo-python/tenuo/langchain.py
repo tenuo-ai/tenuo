@@ -351,7 +351,7 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
                 result.denial_reason or "authorization denied",
             )
         else:
-            log_authorization_success(bound_warrant, self.name, tool_input)
+            log_authorization_success(str(getattr(bound_warrant, "id", "")), self.name, tool_input)
 
     def _check_authorization(self, tool_input: Dict[str, Any]) -> None:
         """Synchronous authorization check before tool execution."""

@@ -35,6 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the command that creates it. `tenuo warrant issue` no longer keeps a warrant in
   the store when writing `--out` fails. `tenuo doctor` reports workspace keys
   and no longer prints part of a signing key from the environment.
+- **Receipts from the workspace adapters.** A call refused because its warrant was revoked or expired mid-run, and a call held with no one to approve it, now leave a receipt in `TenuoTool.local` and `SecureMCPClient.local`, as they do at the gateway.
+- **LangChain audit events** carry the warrant ID in `warrant_id` instead of the bound warrant's text.
+- **`tenuo discover`** reports a missing or unreadable input and an unwritable output as an error instead of a traceback.
+- **`tenuo` command messages.** Writing over an existing file names that file. An empty path and a path under an unknown user's home are reported as such.
 - **`tenuo receipt`.** `verify` reads one line of a receipts file, and `--root`
   and `--authorizer` take a key as hex, base64 or a `.pub` file. Unreadable
   input raises the new `tenuo.exceptions.InvalidReceipt`.

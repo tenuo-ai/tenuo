@@ -10,7 +10,7 @@ import math
 import re
 from pathlib import Path
 
-from .local_cli.files import DocumentError, check_public_material, fields, load_public_key, load_yaml
+from .local_cli.files import DocumentError, check_public_material, expand, fields, load_public_key, load_yaml
 
 _RANGE = re.compile(r"(-?\d+(?:\.\d+)?)?\.\.(-?\d+(?:\.\d+)?)?")
 
@@ -229,7 +229,7 @@ class WarrantTemplate:
             for key in keys:
                 if not isinstance(key, str) or not key:
                     raise DocumentError("approvals.keys needs public key file paths")
-                path = Path(key).expanduser()
+                path = expand(key)
                 self._approvers.append(load_public_key(path if path.is_absolute() else Path(directory) / path))
             if len({bytes(k.to_bytes()) for k in self._approvers}) != len(keys):
                 raise DocumentError("approver keys must be distinct")
@@ -256,7 +256,7 @@ class WarrantTemplate:
 
     @classmethod
     def load(cls, path):
-        path = Path(path).expanduser()
+        path = expand(path)
         return cls(load_yaml(path), directory=path.parent)
 
     @property
