@@ -2520,6 +2520,9 @@ pub(crate) fn deny_from_error(e: &Error) -> DecisionDto {
     }
 }
 
+// `IntegerNotInRange` is left out on purpose: it comes from checking a chain's
+// links, which happens before the proof is verified, so a receipt for it must
+// not claim possession.
 fn pop_established_before_error(e: &Error) -> bool {
     matches!(
         e,
@@ -2527,7 +2530,6 @@ fn pop_established_before_error(e: &Error) -> bool {
             | Error::PathNotContained { .. }
             | Error::InvalidPath { .. }
             | Error::ValueNotInRange { .. }
-            | Error::IntegerNotInRange { .. }
             | Error::UrlMismatch { .. }
             | Error::UrlNotSafe { .. }
             | Error::ApprovalRequired { .. }
@@ -2763,7 +2765,7 @@ pub(crate) fn map_code(e: &Error) -> &'static str {
         Error::SignatureInvalid(msg) if msg.contains("Proof-of-Possession") => "TENUO_INVALID_POP",
         Error::MissingSignature(_) => "TENUO_INVALID_POP",
         Error::SignatureInvalid(_) => "TENUO_SIGNATURE_INVALID",
-        Error::DepthExceeded(_, _) => "TENUO_DEPTH_EXCEEDED",
+        Error::DepthExceeded(_, _) | Error::IssueDepthExceeded { .. } => "TENUO_DEPTH_EXCEEDED",
         Error::ChainVerificationFailed(_)
         | Error::MonotonicityViolation(_)
         | Error::DelegationAuthorityError { .. }
@@ -3314,6 +3316,40 @@ mod constraint_expr_tests {
             let err = constraint_from_expr(&expr).unwrap_err();
             assert_eq!(err, expected, "{expr}");
         }
+    }
+}
+
+#[cfg(test)]
+mod error_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_chain_link_does_not_claim_possession() {
+        // Raised while a chain's links are checked, before the proof is verified.
+        let refused = Error::IntegerNotInRange {
+            value: 9_007_199_254_740_993,
+            min: None,
+            max: Some(9_007_199_254_740_992.0),
+        };
+        assert!(!pop_established_before_error(&refused));
+        assert_eq!(map_code(&refused), "TENUO_CONSTRAINT_VIOLATION");
+        // A refusal of the call's own arguments comes after the proof.
+        assert!(pop_established_before_error(
+            &Error::ConstraintNotSatisfied {
+                field: "amount".to_string(),
+                reason: "out of range".to_string(),
+            }
+        ));
+    }
+
+    #[test]
+    fn an_issue_depth_refusal_is_a_depth_error() {
+        let refused = Error::IssueDepthExceeded { depth: 4, max: 3 };
+        assert_eq!(map_code(&refused), "TENUO_DEPTH_EXCEEDED");
+        assert_eq!(
+            map_code(&Error::DepthExceeded(4, 3)),
+            "TENUO_DEPTH_EXCEEDED"
+        );
     }
 }
 
