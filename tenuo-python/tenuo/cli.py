@@ -128,7 +128,8 @@ def discover_capabilities(
     Args:
         log_file: Path to audit log file (JSON lines format)
         log_lines: List of log lines (alternative to file)
-        output_format: "yaml" or "python"
+        output_format: "yaml", "python", or "template" (a YAML warrant template
+            that ``tenuo warrant issue --template`` accepts)
 
     Returns:
         Generated capability definitions
@@ -158,6 +159,9 @@ def discover_capabilities(
 
         if tool and "authorization" in event_type.lower():
             tool_calls[tool].append(constraints)
+
+    if output_format == "template":
+        return _format_as_template(tool_calls)
 
     # Analyze and generate capabilities
     capabilities = _analyze_tool_calls(tool_calls)
@@ -290,6 +294,116 @@ def _format_as_yaml(capabilities: Dict[str, Dict[str, Any]]) -> str:
         lines.append("")
 
     return "\n".join(lines)
+
+
+def _template_constraint(values: List[Any]) -> Any:
+    """Warrant-template syntax for the recorded values, in a form the template reader accepts.
+
+    The reader refuses a few values in some forms (an exact string holding a
+    NUL, for one). The proposal is compiled here, and one that is refused falls
+    back to a one-item list and then to ``any``, so one unusual argument never
+    stops a draft from being written.
+    """
+    from tenuo.warrant_template import compile_constraint
+
+    proposal = _propose_constraint(values)
+    fallbacks = [proposal]
+    if isinstance(proposal, (str, dict)) and len(set(map(repr, values))) == 1 and isinstance(values[0], str):
+        fallbacks.append([values[0]])
+    for candidate in fallbacks:
+        try:
+            compile_constraint(candidate)
+            return candidate
+        except Exception:
+            continue
+    return "any"
+
+
+def _propose_constraint(values: List[Any]) -> Any:
+    """Warrant-template syntax for the values one argument was called with.
+
+    One string is matched exactly, a few become a list, absolute paths under
+    one directory become a subpath, and numbers become a range. Anything
+    a template cannot pin (nulls, booleans, lists, objects, mixed types, numbers
+    it cannot hold exactly, many unrelated strings) is left as ``any`` for the
+    reviewer to tighten.
+    """
+    import math
+
+    from tenuo.warrant_template import compile_constraint, expanded_constraint
+
+    if not values or any(v is None for v in values):
+        return "any"
+    if all(isinstance(v, str) for v in values):
+        distinct = sorted(set(values))
+        if len(distinct) == 1:
+            only = distinct[0]
+            return only if expanded_constraint(only) == {"exact": only} else {"exact": only}
+        prefix = _find_common_prefix(distinct)
+        # Only a shared absolute directory is generalised, as a subpath, which
+        # resolves "..". A shared word such as "customer-" would admit every
+        # other customer, and a relative glob would admit "dir/../elsewhere".
+        if len(prefix) > 3 and prefix.startswith("/") and prefix.endswith("/"):
+            subpath = {"subpath": prefix.rstrip("/")}
+            try:
+                covers = all(compile_constraint(subpath).matches(value) for value in distinct)
+            except Exception:
+                covers = False
+            if covers:
+                return subpath
+        return distinct if len(distinct) <= 10 else "any"
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+        limit = (1 << 53) - 1
+        if not all(abs(v) <= limit if isinstance(v, int) else math.isfinite(v) and abs(v) <= limit for v in values):
+            return "any"
+        low, high = min(values), max(values)
+        if all(isinstance(v, int) for v in values):
+            return f"{low}..{high}"
+        return {"range": {"min": low, "max": high}}
+    return "any"
+
+
+def _format_as_template(tool_calls: Dict[str, List[Dict[str, Any]]]) -> str:
+    """A YAML warrant template covering every recorded call."""
+    import yaml
+
+    from tenuo.warrant_template import WarrantTemplate
+
+    if not tool_calls:
+        raise ValueError("no authorization events with a tool name were found in the log")
+    capabilities: Dict[str, Dict[str, Any]] = {}
+    sometimes: List[str] = []
+    for tool, calls in sorted(tool_calls.items()):
+        seen: Dict[str, List[Any]] = defaultdict(list)
+        for call in calls:
+            for field, value in (call or {}).items():
+                seen[field].append(value)
+        capabilities[tool] = {field: _template_constraint(values) for field, values in sorted(seen.items())}
+        sometimes += [
+            # JSON-quoted, so a name from the log cannot break out of the comment line.
+            f"{json.dumps(f'{tool}.{field}')} (in {len(values)} of {len(calls)} calls)"
+            for field, values in sorted(seen.items())
+            if len(values) < len(calls)
+        ]
+    document = {"version": 2, "name": "discovered", "ttl": "30m", "capabilities": capabilities}
+    WarrantTemplate(document)  # refuse to print a template that would not load
+    total = sum(len(calls) for calls in tool_calls.values())
+    header = (
+        "# Generated by: tenuo discover\n"
+        f"# From {total} recorded call(s) to {len(tool_calls)} tool(s). It allows what was seen, so\n"
+        "# tighten anything left as `any` before issuing:\n"
+        "#   tenuo template validate --file THIS_FILE\n"
+        "#   tenuo warrant issue --template THIS_FILE --holder agent\n"
+    )
+    if sometimes:
+        # A warrant requires every listed argument, so this cannot be drafted away.
+        header += (
+            "#\n"
+            "# These arguments were missing from some recorded calls. A warrant requires\n"
+            "# every argument it lists, so those calls would be refused by this draft:\n"
+            + "".join(f"#   {entry}\n" for entry in sometimes)
+        )
+    return header + yaml.safe_dump(document, sort_keys=False)
 
 
 def _format_as_python(capabilities: Dict[str, Dict[str, Any]]) -> str:
@@ -1105,9 +1219,10 @@ def main(argv=None):
     discover_parser.add_argument(
         "--format",
         "-f",
-        choices=["yaml", "python"],
+        choices=["yaml", "python", "template"],
         default="yaml",
-        help="Output format (default: yaml)",
+        help="Output format (default: yaml). 'template' writes a YAML warrant template "
+        "for `tenuo warrant issue --template`.",
     )
 
     # decode command
@@ -1281,10 +1396,14 @@ def main(argv=None):
         sys.exit(1)
 
     if args.command == "discover":
-        result = discover_capabilities(
-            log_file=args.input,
-            output_format=args.format,
-        )
+        try:
+            result = discover_capabilities(
+                log_file=args.input,
+                output_format=args.format,
+            )
+        except ValueError as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            sys.exit(1)
         if args.output:
             Path(args.output).write_text(result)
             print(f"Wrote capabilities to {args.output}")

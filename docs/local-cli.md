@@ -172,6 +172,23 @@ approver inputs with the workspace's own private keys, so a seed saved under a
 public name is refused before it can be published in a warrant. Gates and approvers are embedded
 in the signed warrant; verifiers do not trust the YAML file at runtime.
 
+### Start from what the agent already does
+
+Instead of writing a template by hand, draft one from recorded calls. Tenuo's
+audit events are JSON lines on stdout; save them while the agent does the task,
+then:
+
+```bash
+tenuo discover --input audit.log --format template --output task.yaml
+tenuo template validate --file task.yaml
+```
+
+The draft allows what was recorded: one value exactly, a few as a list, absolute
+paths under one directory as a `subpath`, numbers as a range. Anything it could not
+pin is left as `any`, so read it and tighten it before issuing. A warrant
+requires every argument it lists, so the draft names any argument that was
+missing from some of the recorded calls.
+
 ## Issue, inspect and replace warrants
 
 ```bash

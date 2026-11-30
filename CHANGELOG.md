@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Local workspace in the `tenuo` command.** `tenuo init --dev` creates `~/.tenuo` with separate issuer, agent and approver keys, trusted issuers and a signed revocation list. `tenuo key`, `trust`, `revocations`, `template` and `warrant` manage it, and `tenuo doctor` checks it. See `docs/local-cli.md`.
 - **YAML warrant templates.** `tenuo.WarrantTemplate` and `tenuo template` describe tools, argument limits, lifetime and approval gates in a file; `tenuo warrant issue` signs a warrant from one.
 - **`TenuoTool.local`, `SecureMCPClient.local` and `MCPVerifier.local`** load the warrant, key, trust and revocations from the workspace before each call.
+- **`tenuo discover --format template`** drafts a YAML warrant template from recorded calls, ready for `tenuo warrant issue`.
 
 ### Changed
 - **`tenuo init` creates the workspace.** It no longer writes `TENUO_ROOT_KEY` to `.env` or generates `tenuo_config.py`. `tenuo mint` still reads `TENUO_ROOT_KEY` when you set it.
