@@ -58,7 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **HTTP authorizer:** a request whose checked fields have no single value is
   refused with 400 and `ambiguous_request`: a JSON body that repeats a key, or
   a query parameter or header that a route reads and the request gives more
-  than once.
+  than once. Behind Envoy, set `encode_raw_headers: true` when a route reads a
+  header, so a repeated header reaches the authorizer as it reaches the
+  backend; the shipped Envoy configurations now do.
 - **TypeScript:** a null argument is checked under its name like any other
   value, and a null inside a list is checked in its place. A call that sent an
   argument the warrant does not name as `null` was accepted before and is

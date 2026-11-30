@@ -288,6 +288,11 @@ a query parameter or header that a route reads and the request gives more than
 once, are answered with 400 and `ambiguous_request`. A repeated parameter that
 no route reads is left to the service.
 
+Keep `encode_raw_headers: true` when a route reads a header (`from: header`).
+Without it Envoy joins a repeated header into one comma-separated value for
+the check, while the backend still receives each one. The authorizer then sees
+a single value and cannot tell that the header was repeated.
+
 ```
 +---------+     +---------+  check: /ext_authz/<path>  +-------------+     +---------+
 | Client  |---->|  Envoy  |--------------------------->| Tenuo Authz |     | Backend |
@@ -327,6 +332,7 @@ static_resources:
               "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
               transport_api_version: V3
               failure_mode_allow: false        # fail closed
+              encode_raw_headers: true         # repeated headers arrive separately
               with_request_body:               # only needed for `from: body` extraction
                 max_request_bytes: 65536
                 allow_partial_message: false
