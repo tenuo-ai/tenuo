@@ -141,7 +141,7 @@ def test_init_is_not_suggested_where_it_cannot_create_a_workspace(tmp_path, tenu
     link.symlink_to(tmp_path / "gone")
     locked = tmp_path / "locked"
     locked.mkdir(mode=0o555)
-    blocked = [link]
+    blocked = [link, link / "home"]
     if os.geteuid() != 0:  # root can write anywhere
         blocked.append(locked / "home")
     for home in blocked:

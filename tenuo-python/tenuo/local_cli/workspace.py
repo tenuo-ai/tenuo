@@ -78,7 +78,8 @@ class Workspace:
                 f"{self.path} is a link to a directory that is not there; "
                 "restore its target, or use another path with --home"
             )
-        parent = next(parent for parent in self.path.parents if parent.exists())
+        # A link to nowhere counts as there: mkdir cannot create a directory through it.
+        parent = next(parent for parent in self.path.parents if parent.exists() or parent.is_symlink())
         if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
             return f"no workspace at {self.path}, and none can be created there: {parent} is not a writable directory"
         return None
