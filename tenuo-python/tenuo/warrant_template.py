@@ -52,6 +52,50 @@ def expanded_constraint(value):
     return copy.deepcopy(value)
 
 
+def _template_syntax(constraint):
+    """The template form a native constraint looks like, before checking that it means the same."""
+    name = type(constraint).__name__
+    if name in ("Wildcard", "AnyValue"):
+        return "any"
+    if name == "Exact":
+        value = constraint.value
+        if isinstance(value, str) and expanded_constraint(value) == {"exact": value}:
+            return value
+        return {"exact": value}
+    if name == "OneOf":
+        values = list(constraint.values)
+        return values if all(isinstance(v, str) for v in values) else {"one_of": values}
+    if name == "Range":
+        bounds = [constraint.min, constraint.max]
+        if all(b is None or float(b).is_integer() for b in bounds):
+            return "..".join("" if b is None else str(int(b)) for b in bounds)
+        return {"range": {k: v for k, v in zip(("min", "max"), bounds) if v is not None}}
+    if name == "Subpath":
+        return {"subpath": constraint.root}
+    keys = {"Pattern": "pattern", "Regex": "regex", "UrlPattern": "url_pattern"}
+    if name in keys:
+        return {keys[name]: constraint.pattern}
+    return None
+
+
+def constraint_document(constraint):
+    """Template syntax for a native constraint, or its repr when templates can't express it.
+
+    The template form is used only if compiling it gives back the same
+    constraint. A typed exact value, a non-string list, an exclusive or
+    unbounded range and a subpath with options all keep the SDK's text, so
+    what is shown never grants something different when copied into a template.
+    """
+    try:
+        candidate = _template_syntax(constraint)
+        if candidate is not None and repr(compile_constraint(candidate)) == repr(constraint):
+            return candidate
+    except Exception:
+        # Building or compiling the template form failed, so it cannot stand in for the constraint.
+        pass
+    return repr(constraint)
+
+
 def compile_constraint(value):
     """Compile readable syntax through existing native constraint constructors."""
     from tenuo import Exact, OneOf, Pattern, Range, Regex, Subpath, UrlPattern, Wildcard
