@@ -722,6 +722,8 @@ impl Warrant {
             ));
         }
 
+        self.validate_protocol_ceilings()?;
+
         // Validate expiry (informational check in some contexts, but good to validate structure)
         if self.is_expired() {
             // We usually don't fail validation for expiry alone (as historical validation is valid),
@@ -829,6 +831,31 @@ impl Warrant {
         Ok(())
     }
 
+    /// Protocol ceilings on delegation depth and lifetime (protocol-spec-v1 §9).
+    ///
+    /// The builders apply the same two limits at issuance. Checking them here
+    /// applies them to every decoded and verified warrant, whoever built it.
+    fn validate_protocol_ceilings(&self) -> Result<()> {
+        if self.payload.depth > MAX_DELEGATION_DEPTH {
+            return Err(Error::DepthExceeded(
+                self.payload.depth,
+                MAX_DELEGATION_DEPTH,
+            ));
+        }
+
+        let lifetime = self.lifetime_secs();
+        if lifetime > crate::MAX_WARRANT_TTL_SECS {
+            return Err(Error::InvalidTtl(format!(
+                "warrant lifetime {} seconds exceeds protocol maximum of {} seconds ({} days)",
+                lifetime,
+                crate::MAX_WARRANT_TTL_SECS,
+                crate::MAX_WARRANT_TTL_SECS / 86400
+            )));
+        }
+
+        Ok(())
+    }
+
     /// Validate structural invariants that are safe to check without a wall-clock.
     ///
     /// This is a subset of [`Warrant::validate`] covering version, type consistency,
@@ -849,6 +876,8 @@ impl Warrant {
                 "warrant expires_at must be strictly greater than issued_at".to_string(),
             ));
         }
+
+        self.validate_protocol_ceilings()?;
 
         match self.payload.warrant_type {
             WarrantType::Execution => {

@@ -132,3 +132,124 @@ fn test_max_extension_key_length() {
         "expected exceeds limit error for key length"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Protocol ceilings on decoded and verified warrants
+// ---------------------------------------------------------------------------
+
+const CEILING_ISSUED_AT: u64 = 1_704_067_200;
+
+/// Sign a hand-built payload, bypassing the builders and their limits.
+fn sign_raw_payload(payload: &payload::WarrantPayload, signing_key: &SigningKey) -> Warrant {
+    let mut payload_bytes = Vec::new();
+    ciborium::ser::into_writer(payload, &mut payload_bytes).expect("serialize payload");
+
+    // SigningKey::sign prepends the warrant context.
+    let mut preimage = Vec::with_capacity(1 + payload_bytes.len());
+    preimage.push(1); // envelope_version
+    preimage.extend_from_slice(&payload_bytes);
+
+    Warrant {
+        payload: payload.clone(),
+        signature: signing_key.sign(&preimage),
+        payload_bytes,
+        envelope_version: 1,
+    }
+}
+
+fn raw_warrant(root: &SigningKey, depth: u32, max_depth: u8, lifetime_secs: u64) -> Warrant {
+    let mut tools = std::collections::BTreeMap::new();
+    tools.insert("tool".to_string(), ConstraintSet::new());
+    let payload = payload::WarrantPayload {
+        version: 1,
+        warrant_type: warrant::WarrantType::Execution,
+        id: warrant::WarrantId::from_bytes([7u8; 16]),
+        tools,
+        holder: root.public_key(),
+        issuer: root.public_key(),
+        issued_at: CEILING_ISSUED_AT,
+        expires_at: CEILING_ISSUED_AT + lifetime_secs,
+        max_depth,
+        depth,
+        parent_hash: None,
+        extensions: std::collections::BTreeMap::new(),
+        issuable_tools: None,
+        max_issue_depth: None,
+        constraint_bounds: None,
+        clearance: None,
+        session_id: None,
+        agent_id: None,
+        required_approvers: None,
+        min_approvals: None,
+    };
+    sign_raw_payload(&payload, root)
+}
+
+fn verify_alone(root: &SigningKey, warrant: &Warrant) -> Result<()> {
+    let authorizer = Authorizer::new().with_trusted_root(root.public_key());
+    authorizer
+        .verify_chain_as_of(
+            std::slice::from_ref(warrant),
+            (CEILING_ISSUED_AT + 60) as i64,
+        )
+        .map(|_| ())
+}
+
+#[test]
+fn test_depth_at_the_ceiling_is_accepted() {
+    let root = SigningKey::generate();
+    let warrant = raw_warrant(&root, MAX_DELEGATION_DEPTH, MAX_DELEGATION_DEPTH as u8, 600);
+
+    let bytes = wire::encode(&warrant).expect("encode");
+    wire::decode(&bytes).expect("depth 64 must decode");
+    verify_alone(&root, &warrant).expect("depth 64 must verify");
+}
+
+#[test]
+fn test_depth_above_the_ceiling_is_rejected() {
+    let root = SigningKey::generate();
+    let depth = MAX_DELEGATION_DEPTH + 1;
+    let warrant = raw_warrant(&root, depth, depth as u8, 600);
+
+    let bytes = wire::encode(&warrant).expect("encode");
+    let err = wire::decode(&bytes).expect_err("depth 65 must not decode");
+    assert!(
+        matches!(err, Error::DepthExceeded(d, max) if d == depth && max == MAX_DELEGATION_DEPTH),
+        "unexpected decode error: {err}"
+    );
+
+    let err = verify_alone(&root, &warrant).expect_err("depth 65 must not verify");
+    assert!(
+        err.to_string().contains("depth"),
+        "unexpected verification error: {err}"
+    );
+}
+
+#[test]
+fn test_lifetime_at_the_ceiling_is_accepted() {
+    let root = SigningKey::generate();
+    let warrant = raw_warrant(&root, 0, 3, MAX_WARRANT_TTL_SECS);
+
+    let bytes = wire::encode(&warrant).expect("encode");
+    wire::decode(&bytes).expect("a 90-day lifetime must decode");
+    verify_alone(&root, &warrant).expect("a 90-day lifetime must verify");
+}
+
+#[test]
+fn test_lifetime_above_the_ceiling_is_rejected() {
+    let root = SigningKey::generate();
+    let warrant = raw_warrant(&root, 0, 3, MAX_WARRANT_TTL_SECS + 1);
+
+    let bytes = wire::encode(&warrant).expect("encode");
+    let err = wire::decode(&bytes).expect_err("a longer lifetime must not decode");
+    assert!(
+        matches!(err, Error::InvalidTtl(_)),
+        "unexpected decode error: {err}"
+    );
+
+    let err = verify_alone(&root, &warrant).expect_err("a longer lifetime must not verify");
+    assert!(
+        err.to_string().contains("lifetime"),
+        "unexpected verification error: {err}"
+    );
+}

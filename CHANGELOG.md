@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **`tenuo init` creates the workspace.** It no longer writes `TENUO_ROOT_KEY` to `.env` or generates `tenuo_config.py`. `tenuo mint` still reads `TENUO_ROOT_KEY` when you set it.
 
+- **Verification applies the depth and lifetime ceilings.** Decoding and chain verification now reject a warrant whose `depth` is above 64 or whose lifetime (`expires_at - issued_at`) is above 90 days. The builders already refuse both, so warrants issued with the SDK are unaffected.
 - **Protocol documents match the implementation.** `docs/spec/protocol-spec-v1.md` (Rev 5) and `docs/spec/wire-format-v1.md` (Rev 7) now give the signed message for proof-of-possession, approvals and revocation objects, the value shapes the encoder writes, the `*` tool entry, argument matching and approval gates. No wire bytes changed. In `docs/spec/test-vectors.md` (Rev 4), vectors A.6, A.16 and A.20.1 have new values and A.9.2 uses type ID 200; an implementation that checks those vectors needs the new values.
 
 ### Fixed
