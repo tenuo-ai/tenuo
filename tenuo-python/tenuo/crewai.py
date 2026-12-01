@@ -267,6 +267,13 @@ def _is_agent_adapter(agent: Any) -> bool:
     return isinstance(agent, BaseAgentAdapter)
 
 
+def _hook_tool_defaults(context: Any, args: Any) -> Dict[str, Any]:
+    """Values the tool will use for arguments the model left out."""
+    from ._defaults import tool_defaults
+
+    return tool_defaults(getattr(context, "tool", None), args if isinstance(args, dict) else {})
+
+
 def _hook_argument_type_mismatches(context: Any, args: Any) -> List[str]:
     """Arguments the tool's schema would convert before the tool runs.
 
@@ -934,7 +941,9 @@ class CrewAIGuard:
             try:
                 if guard._blocks_converted_arguments(context, tool_name, args, effective_role):
                     return False
-                result = guard._authorize(tool_name, args, agent_role=effective_role)
+                result = guard._authorize(
+                    tool_name, args, agent_role=effective_role, defaults=_hook_tool_defaults(context, args)
+                )
             except Exception as e:
                 return guard._block_on_exception(tool_name, args, effective_role, e)
 
@@ -1075,7 +1084,9 @@ class CrewAIGuard:
         try:
             if self._blocks_converted_arguments(context, tool_name, args, effective_role):
                 return False
-            result = await self._authorize_async(tool_name, args, agent_role=effective_role)
+            result = await self._authorize_async(
+                tool_name, args, agent_role=effective_role, defaults=_hook_tool_defaults(context, args)
+            )
         except Exception as e:
             return self._block_on_exception(tool_name, args, effective_role, e)
 
@@ -1261,6 +1272,7 @@ class CrewAIGuard:
         args: Dict[str, Any],
         *,
         agent_role: Optional[str] = None,
+        defaults: Optional[Dict[str, Any]] = None,
     ) -> Optional[DenialResult]:
         """Check authorization for a tool call.
 
@@ -1296,6 +1308,7 @@ class CrewAIGuard:
                     approval_handler=self._approval_handler,
                     approvals=self._approvals,
                     warrant_chain=self._parents_for_call(roots),
+                    defaults=defaults,
                 )
             except _APPROVAL_ERRORS as e:
                 # A refused, missing or unverifiable approval is raised, not
@@ -1348,6 +1361,7 @@ class CrewAIGuard:
         args: Dict[str, Any],
         *,
         agent_role: Optional[str] = None,
+        defaults: Optional[Dict[str, Any]] = None,
     ) -> Optional[DenialResult]:
         """Async variant of :meth:`_authorize`.
 
@@ -1387,6 +1401,7 @@ class CrewAIGuard:
                     approval_handler=self._approval_handler,
                     approvals=self._approvals,
                     warrant_chain=self._parents_for_call(roots),
+                    defaults=defaults,
                 )
             except _APPROVAL_ERRORS as e:
                 # A refused, missing or unverifiable approval is raised, not

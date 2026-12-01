@@ -13,6 +13,7 @@ import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, Callable, Dict, List, Literal, Optional, Union
 
+from .._defaults import extracted_defaults, schema_defaults
 from .._enforcement import EnforcementResult, enforce_tool_call_async
 from ..meta import argument_json, signed_arguments
 from ..approval import ApprovalHandler
@@ -510,6 +511,19 @@ class SecureMCPClient:
                 )
                 raise
 
+    def _tool_defaults(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Values the listed tool will use for arguments this call leaves out."""
+        for tool in self._tools or ():
+            if getattr(tool, "name", None) == tool_name:
+                return self._checked_names(tool_name, schema_defaults(tool_input_schema(tool), arguments))
+        return {}
+
+    def _checked_names(self, tool_name: str, defaults: Dict[str, Any]) -> Dict[str, Any]:
+        """Name each default as the warrant does: by extracted field when a config maps arguments."""
+        if defaults and self.compiled_config:
+            return extracted_defaults(self.compiled_config, tool_name, defaults)
+        return defaults
+
     async def get_tools(self) -> List[MCPTool]:
         """
         Get available MCP tools.
@@ -626,6 +640,7 @@ class SecureMCPClient:
             bound_warrant=bound_warrant,
             # Dry run: nothing executes, so nothing is consumed.
             consumption_store=False,
+            defaults=self._tool_defaults(tool_name, pop_args),
         )
 
         if self._control_plane is not None:
@@ -853,6 +868,7 @@ class SecureMCPClient:
                 # With the warrant sent, the server is the enforcement point
                 # that consumes. Without it, this check is the only one.
                 consumption_store=False if injection_mode != "none" else None,
+                defaults=self._tool_defaults(tool_name, pop_args),
             )
             if self._control_plane is not None:
                 try:
@@ -935,6 +951,7 @@ class SecureMCPClient:
                     consumption_store=(
                         False if _warrant_injection_mode(self.inject_warrant) != "none" else None
                     ),
+                    defaults=self._checked_names(tool_name, schema_defaults(input_schema, pop_args)),
                 )
                 if self._control_plane is not None:
                     try:

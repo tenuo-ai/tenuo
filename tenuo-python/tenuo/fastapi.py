@@ -524,6 +524,7 @@ class TenuoGuard:
         parents: Optional[List] = None,
         approvals: Optional[List] = None,
         replay_admissions: Optional[Any] = None,
+        defaults: Optional[Dict[str, Any]] = None,
     ) -> EnforcementResult:
         """
         Adapter for FastAPI's client-side PoP pattern.
@@ -580,6 +581,7 @@ class TenuoGuard:
                 approvals=approvals,
                 check_replay=True,
                 replay_admissions=replay_admissions,
+                defaults=defaults,
             )
             from tenuo.receipts import collect_enforcement_receipt
             collect_enforcement_receipt(
@@ -709,6 +711,7 @@ class TenuoGuard:
                 parents=parents,
                 approvals=decoded_approvals,
                 replay_admissions=replay_admissions,
+                defaults=_handler_defaults(request, auth_args),
             )
         except ApprovalRequired as approval_required:
             req = approval_required.request
@@ -950,6 +953,39 @@ def _default_extract_args(request: Request) -> Dict[str, Any]:
         else:
             record(key, _coerce(field, request.query_params[key]))
     return args
+
+
+def _handler_defaults(request: Request, sent: Dict[str, Any]) -> Dict[str, Any]:
+    """Defaults FastAPI passes the handler for query parameters the request leaves out.
+
+    A warrant that marks one optional checks its default as if it had been sent.
+    """
+    from ._defaults import COMPUTED, readable_default
+
+    dependant = getattr(request.scope.get("route"), "dependant", None)
+    found: Dict[str, Any] = {}
+    for field in _declared_params(dependant, "query_params"):
+        key = field.alias
+        # Only a value in the query string stops FastAPI from using the
+        # default. The same name from the path or from an extractor is another
+        # value, and the shared check refuses the two under one name.
+        if key in request.query_params:
+            continue
+        if getattr(field, "required", False):
+            continue
+        if getattr(getattr(field, "field_info", None), "default_factory", None) is not None:
+            value: Any = COMPUTED
+        else:
+            try:
+                value = readable_default(field.get_default())
+            except Exception:
+                value = COMPUTED
+        # The endpoint and a dependency can declare the same name with different
+        # defaults; each receives its own, so no single value can be checked.
+        if key in found and not (found[key] is not COMPUTED and _same_argument_view(found[key], value)):
+            value = COMPUTED
+        found[key] = value
+    return found
 
 
 def _is_async_callable(fn: Any) -> bool:

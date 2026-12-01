@@ -2160,8 +2160,25 @@ Unsupported optional parent predicates cannot confer authority through
 delegation, including when a child makes the argument required.
 
 Omission is distinct from explicit null. The engine checks the arguments it is
-given; it does not resolve tool defaults. If a default must satisfy the policy,
-normalize the default into the invocation before authorization and execution.
+given; it does not resolve tool defaults. The Python adapters do. When a call
+leaves out an optional argument and the tool has its own default for it, the
+adapter checks that default against the constraint as if the caller had sent
+it:
+
+```python
+# Warrant: export allows limit 1..200 and lets a call leave it out.
+def export(table: str, limit: int = 50): ...         # {"table": "orders"} runs with 50
+def export_all(table: str, limit: int = 100000): ... # {"table": "orders"} is refused
+```
+
+The refusal names the argument and the default, and the caller can send a value
+the warrant allows. A default of `None` counts as left out. A default the
+adapter cannot read, such as one computed when the tool runs, is refused until
+the call sends a value. This applies to FastAPI query parameters, FastMCP tools,
+the MCP client, A2A skills, Temporal activities, AutoGen, LangChain, LangGraph,
+CrewAI, OpenAI and Google ADK; `@guard` checks every default of the function it
+wraps. If you call the engine directly, add the tool's defaults to the
+arguments before the check.
 Optional declarations still require verifier support for the entire value
 constraint. Unknown types, including those inside composite constraints, and
 CEL constraints on builds without CEL support are rejected even when omitted.

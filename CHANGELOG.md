@@ -65,6 +65,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value, and a null inside a list is checked in its place. A call that sent an
   argument the warrant does not name as `null` was accepted before and is
   refused now: name the argument in `allow`, or leave it out of the call.
+- **Python adapters check a tool's default for an optional argument.** When a
+  call leaves out an argument the warrant marks optional and the tool has its
+  own default for it, that default is checked against the argument's
+  constraint, and the call is refused when it does not fit. This covers FastAPI
+  query parameters, FastMCP, the MCP client, A2A skills and their own
+  constraints, Temporal activities, AutoGen, LangChain, LangGraph, CrewAI,
+  OpenAI and Google ADK; `@guard` already checked every default. A default of
+  `None` counts as left out.
 - **`tenuo-control`** does not print an enrollment token given in
   `TENUO_ENROLLMENT_TOKEN`, and release builds require that variable. The
   Kubernetes manifest reads it from the `tenuo-enrollment-token` secret.
