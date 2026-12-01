@@ -73,6 +73,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   constraints, Temporal activities, AutoGen, LangChain, LangGraph, CrewAI,
   OpenAI and Google ADK; `@guard` already checked every default. A default of
   `None` counts as left out.
+- **HTTP authorizer waits for its first revocation list.** With a control
+  plane and a trusted root configured, requests are refused with
+  `revocation_unavailable` until a signed revocation list has been accepted,
+  and `/ready` answers 503 until then. Earlier releases decided requests
+  without a list for the first 60 seconds. `--revocation-startup-grace`
+  (`TENUO_REVOCATION_STARTUP_GRACE`, seconds, default 0, at most 300) sets that
+  time.
 - **`tenuo-control`** does not print an enrollment token given in
   `TENUO_ENROLLMENT_TOKEN`, and release builds require that variable. The
   Kubernetes manifest reads it from the `tenuo-enrollment-token` secret.
@@ -83,6 +90,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
+- **HTTP authorizer start-up:** an authorizer connected to a control plane is
+  not ready until it has fetched the signed revocation list, which it does
+  right after registering. Use `/ready` as the readiness probe, as the chart
+  and the shipped manifests do. If the control plane is unreachable when a pod
+  starts, the pod stays not ready; `TENUO_REVOCATION_STARTUP_GRACE=60` restores
+  the earlier behaviour.
 - **Remote token-budget leases:** the HTTP lease adapter requires an issuer
   that supports `POST /v1/triggers/{id}/acquire`. Upgrade the lease service
   before upgrading its SDK clients from 0.3.8. An incompatible service

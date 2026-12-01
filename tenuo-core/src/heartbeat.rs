@@ -1743,12 +1743,23 @@ async fn register_with_retry(
                 );
                 config.status.set_error(e.to_string());
                 if attempt == 1 {
+                    let waiting_for_list = config
+                        .revocation_tracker
+                        .as_ref()
+                        .is_some_and(|tracker| !tracker.has_accepted());
+                    let effect = if waiting_for_list {
+                        "requests are refused until a signed revocation list is \
+                         fetched, once any start-up grace ends,"
+                    } else {
+                        "authorization is unaffected"
+                    };
                     eprintln!(
                         "[tenuo] WARN: cannot reach control plane at {} ({}). \
-                         Retrying in the background; authorization is unaffected and \
+                         Retrying in the background; {} and \
                          audit events are buffered (up to {}).",
                         config.control_plane_url,
                         e,
+                        effect,
                         audit_buffer_cap(config.audit_batch_size),
                     );
                 }

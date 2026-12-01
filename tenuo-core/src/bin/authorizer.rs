@@ -113,6 +113,17 @@ struct Cli {
     #[arg(long, env = "TENUO_REVOCATION_FLOOR")]
     revocation_floor: Option<PathBuf>,
 
+    /// Seconds after start during which requests are decided before the first
+    /// signed revocation list has been accepted. The default, 0, refuses
+    /// requests until a list is accepted. At most 300.
+    #[arg(
+        long,
+        env = "TENUO_REVOCATION_STARTUP_GRACE",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(u64).range(0..=MAX_SRL_STARTUP_GRACE_SECS)
+    )]
+    revocation_startup_grace: u64,
+
     // === Control Plane Configuration ===
     /// One-token onboarding for a control plane.
     /// Base64url-encoded JSON blob that encodes the control plane endpoint,
@@ -582,8 +593,8 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 use tracing::{debug, error, info, warn};
 
-/// Fixed warm-up: allow only when the tracker has never accepted a list.
-const SRL_WARMUP: Duration = Duration::from_secs(60);
+/// Upper bound for `--revocation-startup-grace`.
+const MAX_SRL_STARTUP_GRACE_SECS: u64 = 300;
 const DEFAULT_SRL_MAX_AGE_SECS: u64 = 300;
 const SRL_FRESHNESS_SLACK_SECS: u64 = 60;
 
@@ -604,8 +615,9 @@ struct AppState {
     started_at: std::time::Instant,
     /// Decision-time SRL freshness. `None` when no tracker was requested.
     revocation_tracker: Option<Arc<tenuo::revocation_tracker::RevocationTracker>>,
-    /// Allow requests only while no list has ever been accepted, up to this bound.
-    srl_warmup: Duration,
+    /// How long after start a request is decided before the first list is
+    /// accepted. Zero refuses until a list is accepted.
+    srl_startup_grace: Duration,
 }
 
 struct HeartbeatShutdown {
@@ -956,7 +968,7 @@ async fn prepare_serve(
         metrics,
         started_at: std::time::Instant::now(),
         revocation_tracker,
-        srl_warmup: SRL_WARMUP,
+        srl_startup_grace: Duration::from_secs(cli.revocation_startup_grace),
     });
 
     Ok(ServeReady {
@@ -1052,7 +1064,7 @@ fn with_health_routes(router: Router<Arc<AppState>>) -> Router<Arc<AppState>> {
     router
         .route("/health", axum::routing::get(health_check))
         .route("/healthz", axum::routing::get(health_check))
-        .route("/ready", axum::routing::get(health_check))
+        .route("/ready", axum::routing::get(ready_check))
         .route("/status", axum::routing::get(status_handler))
 }
 
@@ -1157,18 +1169,29 @@ fn srl_max_age(heartbeat_interval_secs: u64) -> Duration {
     )
 }
 
-/// Fail closed unless a fresh list is present. Warm-up covers only
-/// "never fetched yet" — a stale or failed tracker still denies.
+/// Fail closed unless a fresh list is present. The start-up grace covers only
+/// "never accepted yet": a stale or failed tracker still denies.
 fn srl_freshness_allows(
     tracker: &tenuo::revocation_tracker::RevocationTracker,
-    warmup_active: bool,
+    grace_active: bool,
 ) -> Result<(), tenuo::revocation_tracker::RevocationError> {
     if tracker.has_accepted() {
         tracker.latest(chrono::Utc::now()).map(|_| ())
-    } else if warmup_active {
+    } else if grace_active {
         Ok(())
     } else {
         Err(tenuo::revocation_tracker::RevocationError::Unavailable)
+    }
+}
+
+/// True while the authorizer waits for its first revocation list and would
+/// refuse every request for that reason.
+fn awaiting_first_revocation_list(state: &AppState) -> bool {
+    match &state.revocation_tracker {
+        Some(tracker) => {
+            !tracker.has_accepted() && state.started_at.elapsed() >= state.srl_startup_grace
+        }
+        None => false,
     }
 }
 
@@ -1496,6 +1519,26 @@ async fn health_check() -> impl axum::response::IntoResponse {
             "service": "tenuo-authorizer"
         })),
     )
+}
+
+/// Readiness endpoint for Kubernetes probes.
+///
+/// Answers 503 while the authorizer waits for its first signed revocation
+/// list, so traffic is held back instead of refused. After that it answers
+/// 200 like `/health`.
+async fn ready_check(State(state): State<Arc<AppState>>) -> Response {
+    if awaiting_first_revocation_list(&state) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "starting",
+                "service": "tenuo-authorizer",
+                "reason": "waiting for the first signed revocation list"
+            })),
+        )
+            .into_response();
+    }
+    health_check().await.into_response()
 }
 
 /// Registration and runtime status endpoint.
@@ -1987,8 +2030,10 @@ async fn handle_request(
     let total_start = std::time::Instant::now();
 
     if let Some(tracker) = &state.revocation_tracker {
-        if let Err(e) = srl_freshness_allows(tracker, state.started_at.elapsed() < state.srl_warmup)
-        {
+        if let Err(e) = srl_freshness_allows(
+            tracker,
+            state.started_at.elapsed() < state.srl_startup_grace,
+        ) {
             warn!(
                 request_id = %request_id,
                 event = "authorization_denied",
@@ -2531,7 +2576,7 @@ routes:
             metrics: None,
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
-            srl_warmup: Duration::from_secs(60),
+            srl_startup_grace: Duration::ZERO,
         });
         build_router(state, false)
     }
@@ -3076,11 +3121,20 @@ routes:
         authorizer: Authorizer,
         tracker: Arc<tenuo::revocation_tracker::RevocationTracker>,
         started_at: std::time::Instant,
-        warmup: Duration,
+        grace: Duration,
     ) -> Router {
+        build_router(tracked_state(authorizer, tracker, started_at, grace), false)
+    }
+
+    fn tracked_state(
+        authorizer: Authorizer,
+        tracker: Arc<tenuo::revocation_tracker::RevocationTracker>,
+        started_at: std::time::Instant,
+        grace: Duration,
+    ) -> Arc<AppState> {
         let config = GatewayConfig::from_yaml(GATEWAY_YAML).unwrap();
         let compiled = CompiledGatewayConfig::compile(config).unwrap();
-        let state = Arc::new(AppState {
+        Arc::new(AppState {
             authorizer: Arc::new(tokio::sync::RwLock::new(authorizer)),
             config: compiled,
             debug_mode: true,
@@ -3090,9 +3144,27 @@ routes:
             metrics: None,
             started_at,
             revocation_tracker: Some(tracker),
-            srl_warmup: warmup,
-        });
-        build_router(state, false)
+            srl_startup_grace: grace,
+        })
+    }
+
+    fn accept_empty_list(
+        tracker: &tenuo::revocation_tracker::RevocationTracker,
+        issuer: &SigningKey,
+    ) {
+        let now = chrono::Utc::now();
+        tracker
+            .accept(
+                tenuo::revocation_tracker::RevocationUpdate {
+                    srl: tenuo::revocation::SignedRevocationList::builder()
+                        .version(1)
+                        .build(issuer)
+                        .unwrap(),
+                    fetched_at: now,
+                },
+                now,
+            )
+            .unwrap();
     }
 
     async fn deploy_request(root_key: &SigningKey, app: Router) -> (StatusCode, Value) {
@@ -3166,7 +3238,7 @@ routes:
             metrics: None,
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
-            srl_warmup: Duration::from_secs(60),
+            srl_startup_grace: Duration::ZERO,
         });
         let warrant = tenuo::Warrant::builder()
             .capability("transfer", ConstraintSet::new())
@@ -3242,7 +3314,7 @@ routes:
     }
 
     #[test]
-    fn warmup_allows_only_when_never_fetched() {
+    fn startup_grace_covers_only_a_list_never_accepted() {
         let issuer = SigningKey::generate();
         let tracker = tenuo::revocation_tracker::RevocationTracker::with_in_memory_floors(
             vec![issuer.public_key()],
@@ -3269,12 +3341,67 @@ routes:
         assert!(tracker.has_accepted());
         assert!(
             srl_freshness_allows(&tracker, true).is_err(),
-            "stale list must deny even during warm-up"
+            "stale list must deny even during the start-up grace"
         );
     }
 
+    #[test]
+    fn startup_grace_defaults_to_zero_and_is_bounded() {
+        let cli = Cli::try_parse_from(["tenuo-authorizer", "info"]).unwrap();
+        assert_eq!(cli.revocation_startup_grace, 0);
+
+        let cli = Cli::try_parse_from([
+            "tenuo-authorizer",
+            "--revocation-startup-grace",
+            "60",
+            "info",
+        ])
+        .unwrap();
+        assert_eq!(cli.revocation_startup_grace, 60);
+
+        assert!(Cli::try_parse_from([
+            "tenuo-authorizer",
+            "--revocation-startup-grace",
+            "301",
+            "info",
+        ])
+        .is_err());
+    }
+
     #[tokio::test]
-    async fn warmup_never_fetched_allows_request() {
+    async fn no_list_at_start_denies_by_default() {
+        let root_key = SigningKey::generate();
+        let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let tracker = empty_tracker(&root_key.public_key());
+        let app = build_test_app_tracked(
+            authorizer,
+            tracker,
+            std::time::Instant::now(),
+            Duration::ZERO,
+        );
+        let (status, body) = deploy_request(&root_key, app).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], "revocation_unavailable");
+    }
+
+    #[tokio::test]
+    async fn accepted_list_allows_request() {
+        let root_key = SigningKey::generate();
+        let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let tracker = empty_tracker(&root_key.public_key());
+        accept_empty_list(&tracker, &root_key);
+        let app = build_test_app_tracked(
+            authorizer,
+            tracker,
+            std::time::Instant::now(),
+            Duration::ZERO,
+        );
+        let (status, body) = deploy_request(&root_key, app).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn startup_grace_allows_request_before_first_list() {
         let root_key = SigningKey::generate();
         let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
         let tracker = empty_tracker(&root_key.public_key());
@@ -3290,7 +3417,7 @@ routes:
     }
 
     #[tokio::test]
-    async fn warmup_expired_without_list_denies() {
+    async fn startup_grace_expired_without_list_denies() {
         let root_key = SigningKey::generate();
         let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
         let tracker = empty_tracker(&root_key.public_key());
@@ -3301,6 +3428,55 @@ routes:
         let (status, body) = deploy_request(&root_key, app).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"], "revocation_unavailable");
+    }
+
+    /// `/ready` holds traffic back while requests would be refused for want
+    /// of a first list; `/health` keeps answering so the process is not killed.
+    #[tokio::test]
+    async fn ready_waits_for_first_revocation_list() {
+        let root_key = SigningKey::generate();
+        let tracker = empty_tracker(&root_key.public_key());
+        let state = tracked_state(
+            Authorizer::new().with_trusted_root(root_key.public_key()),
+            tracker.clone(),
+            std::time::Instant::now(),
+            Duration::ZERO,
+        );
+
+        let (status, body) = get(build_health_router(state.clone()), "/ready").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["status"], "starting", "{body}");
+        let (status, _) = get(build_health_router(state.clone()), "/health").await;
+        assert_eq!(status, StatusCode::OK);
+
+        accept_empty_list(&tracker, &root_key);
+        let (status, body) = get(build_health_router(state), "/ready").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "healthy", "{body}");
+    }
+
+    #[tokio::test]
+    async fn ready_follows_the_startup_grace() {
+        let root_key = SigningKey::generate();
+        let during = tracked_state(
+            Authorizer::new().with_trusted_root(root_key.public_key()),
+            empty_tracker(&root_key.public_key()),
+            std::time::Instant::now(),
+            Duration::from_secs(60),
+        );
+        let (status, _) = get(build_health_router(during), "/ready").await;
+        assert_eq!(status, StatusCode::OK);
+
+        let after = tracked_state(
+            Authorizer::new().with_trusted_root(root_key.public_key()),
+            empty_tracker(&root_key.public_key()),
+            std::time::Instant::now()
+                .checked_sub(Duration::from_secs(120))
+                .unwrap(),
+            Duration::from_secs(60),
+        );
+        let (status, _) = get(build_health_router(after), "/ready").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     // ----------------------------------------------------------------
@@ -3325,7 +3501,7 @@ routes:
             metrics: None,
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
-            srl_warmup: Duration::from_secs(60),
+            srl_startup_grace: Duration::ZERO,
         })
     }
 
@@ -3781,7 +3957,7 @@ routes:
             metrics: None,
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
-            srl_warmup: Duration::from_secs(60),
+            srl_startup_grace: Duration::ZERO,
         });
         let app = build_router(state, false);
 
