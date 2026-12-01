@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **HTTP authorizer start-up:** an authorizer connected to a control plane is
+  not ready until it has fetched the signed revocation list, which it does
+  right after registering. Use `/ready` as the readiness probe, as the chart
+  and the shipped manifests do. If the control plane is unreachable when a pod
+  starts, the pod stays not ready; `TENUO_REVOCATION_STARTUP_GRACE=60` restores
+  the earlier behaviour.
+
 ### Added
 - **Local workspace in the `tenuo` command.** `tenuo init --dev` creates `~/.tenuo` with separate issuer, agent and approver keys, trusted issuers and a signed revocation list. `tenuo key`, `trust`, `revocations`, `template` and `warrant` manage it, and `tenuo doctor` checks it. See `docs/local-cli.md`.
 - **YAML warrant templates.** `tenuo.WarrantTemplate` and `tenuo template` describe tools, argument limits, lifetime and approval gates in a file; `tenuo warrant issue` signs a warrant from one.
@@ -73,6 +82,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   constraints, Temporal activities, AutoGen, LangChain, LangGraph, CrewAI,
   OpenAI and Google ADK; `@guard` already checked every default. A default of
   `None` counts as left out.
+- **HTTP authorizer waits for its first revocation list.** With a control
+  plane and a trusted root configured, requests are refused with
+  `revocation_unavailable` until a signed revocation list has been accepted,
+  and `/ready` answers 503 until then. Earlier releases decided requests
+  without a list for the first 60 seconds. `--revocation-startup-grace`
+  (`TENUO_REVOCATION_STARTUP_GRACE`, seconds, default 0, at most 300) sets that
+  time.
 - **`tenuo-control`** does not print an enrollment token given in
   `TENUO_ENROLLMENT_TOKEN`, and release builds require that variable. The
   Kubernetes manifest reads it from the `tenuo-enrollment-token` secret.

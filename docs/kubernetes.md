@@ -216,6 +216,22 @@ containers:
 
 > Health and status endpoints are served only on the health port (`--health-port`, default 9091), never on the authorization port. Behind Envoy or Istio HTTP ext_authz the client's path is forwarded to the authorizer and a 200 means ALLOW, so health routes on port 9090 would let clients reach `/health` and friends on your backend without a warrant. Point probes at the `health` port. `--legacy-health-on-main-port` restores the old routes for a migration window and logs a warning; do not use it behind ext_authz without a `path_prefix`.
 
+### Revocation List at Start-up
+
+An authorizer connected to a control plane with a trusted root fetches the
+signed revocation list as soon as it registers, and again on every heartbeat.
+Until the first list is accepted it refuses every request with
+`revocation_unavailable`, and `/ready` answers 503, so a readiness probe on
+`/ready` keeps traffic away from a pod that cannot decide yet. `/health` answers
+200 throughout. A list loaded with `--revocation-list` counts as the first list.
+
+If the control plane cannot be reached when a pod starts, the pod stays not
+ready until it can. To have a new pod decide requests during its first seconds
+without a list, set `--revocation-startup-grace <seconds>`
+(`TENUO_REVOCATION_STARTUP_GRACE`, at most 300). A warrant revoked earlier is
+accepted during that time. The default is 0. Earlier releases behaved as if it
+were 60.
+
 ### As Gateway
 
 See [Proxy Configurations](./enforcement#proxy-configurations) for Envoy and Istio configs.
@@ -419,6 +435,7 @@ X-Tenuo-Deny-Reason: constraint_violation: path=/etc/passwd not in Pattern(/data
 | `missing_pop` | No PoP signature | Ensure keypair is set in context |
 | `invalid_pop` | Wrong keypair | Check keypair matches warrant holder |
 | `chain_invalid` | Broken delegation chain | Verify issuer chain |
+| `revocation_unavailable` | No signed revocation list yet, or the last one is too old | Check that the authorizer reaches the control plane; see [Revocation List at Start-up](#revocation-list-at-start-up) |
 
 ### CLI Debugging
 
