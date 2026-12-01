@@ -2137,6 +2137,10 @@ async fn handle_request(
                     request_id.clone(),
                     arguments_json.clone(),
                     approval_records,
+                )
+                .bind_request(
+                    &extraction_result.constraints,
+                    Some(leaf_warrant.authorized_holder()),
                 ),
             )
             .await;
@@ -2290,6 +2294,10 @@ async fn handle_request(
                     request_id.clone(),
                     arguments_json,
                     None,
+                )
+                .bind_request(
+                    &extraction_result.constraints,
+                    Some(leaf_warrant.authorized_holder()),
                 ),
             )
             .await;
@@ -2970,6 +2978,135 @@ routes:
 
         let body = parse_body(resp).await;
         assert_eq!(body["authorized"], true);
+    }
+
+    fn build_test_app_audited(
+        authorizer: Authorizer,
+    ) -> (Router, tokio::sync::mpsc::Receiver<AuthorizationEvent>) {
+        let config = GatewayConfig::from_yaml(GATEWAY_YAML).unwrap();
+        let compiled = CompiledGatewayConfig::compile(config).unwrap();
+        let (tx, rx) = create_audit_channel(8);
+        let state = Arc::new(AppState {
+            authorizer: Arc::new(tokio::sync::RwLock::new(authorizer)),
+            config: compiled,
+            debug_mode: true,
+            audit_tx: Some(tx),
+            control_plane_status: None,
+            authorizer_id: Arc::new(tokio::sync::RwLock::new(None)),
+            metrics: None,
+            started_at: std::time::Instant::now(),
+            revocation_tracker: None,
+            srl_startup_grace: Duration::ZERO,
+        });
+        (build_router(state, false), rx)
+    }
+
+    /// The receipt event names the call with the same hash an approval for
+    /// that call carries, and holds the argument bytes the hash covers.
+    #[tokio::test]
+    async fn allowed_call_event_is_bound_to_the_call() {
+        let root_key = SigningKey::generate();
+        let approver_key = SigningKey::generate();
+        let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let (app, mut events) = build_test_app_audited(authorizer);
+
+        let warrant = create_gated_warrant(&root_key, &approver_key.public_key());
+        let args: HashMap<String, ConstraintValue> = [(
+            "service".to_string(),
+            ConstraintValue::String("api".to_string()),
+        )]
+        .into();
+        let pop = warrant.sign(&root_key, "deploy", &args).unwrap();
+        let approval = create_approval(&warrant, "deploy", &args, &approver_key);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/api")
+            .header("X-Tenuo-Warrant", encode_warrant_header(&warrant))
+            .header("X-Tenuo-PoP", encode_pop_header(&pop))
+            .header("X-Tenuo-Approvals", encode_approvals_header(&[approval]))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let event = events.try_recv().expect("an allow event");
+        assert_eq!(event.decision, "allow");
+        let expected = compute_request_hash(
+            &warrant.id().to_string(),
+            "deploy",
+            &args,
+            Some(warrant.authorized_holder()),
+        );
+        assert_eq!(event.request_hash, Some(hex::encode(expected)));
+        let approvals = event.approvals.expect("approval records");
+        assert_eq!(Some(approvals[0].request_hash.clone()), event.request_hash);
+
+        let args_cbor = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            event.request_args_cbor.expect("argument bytes"),
+        )
+        .unwrap();
+        assert_eq!(
+            tenuo::approval::request_hash_from_args_cbor(
+                &event.warrant_id,
+                &event.tool,
+                &args_cbor,
+                Some(warrant.authorized_holder()),
+            ),
+            expected
+        );
+    }
+
+    /// A refused call is bound too. A request refused before any arguments
+    /// are read has no call to name.
+    #[tokio::test]
+    async fn refused_call_event_is_bound_when_arguments_were_read() {
+        let root_key = SigningKey::generate();
+        let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let (app, mut events) = build_test_app_audited(authorizer);
+
+        // A valid warrant for another tool: refused after the arguments are read.
+        let warrant = tenuo::Warrant::builder()
+            .capability("other_tool", ConstraintSet::new())
+            .ttl(std::time::Duration::from_secs(300))
+            .holder(root_key.public_key())
+            .build(&root_key)
+            .unwrap();
+        let args: HashMap<String, ConstraintValue> = [(
+            "service".to_string(),
+            ConstraintValue::String("api".to_string()),
+        )]
+        .into();
+        let pop = warrant.sign(&root_key, "deploy", &args).unwrap();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/api")
+            .header("X-Tenuo-Warrant", encode_warrant_header(&warrant))
+            .header("X-Tenuo-PoP", encode_pop_header(&pop))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let event = events.try_recv().expect("a deny event");
+        assert_eq!(event.decision, "deny");
+        let expected = compute_request_hash(
+            &warrant.id().to_string(),
+            "deploy",
+            &args,
+            Some(warrant.authorized_holder()),
+        );
+        assert_eq!(event.request_hash, Some(hex::encode(expected)));
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/api")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let event = events.try_recv().expect("a deny event");
+        assert_eq!(event.request_hash, None);
+        assert_eq!(event.request_args_cbor, None);
     }
 
     #[tokio::test]

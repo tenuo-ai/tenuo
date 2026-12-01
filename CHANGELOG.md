@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`tenuo warrant check` and `tenuo warrant revoke`.** `check` says whether a warrant allows one tool call, without running it, and reports when the call would need an approval. `revoke` adds a warrant to the signed revocation list by file, base64 or ID. The `warrant` commands take the warrant as a path or as base64, without `--file`.
 
 ### Changed
+- **Authorizer receipts name the call.** The receipt signature now also covers
+  the request ID and, for the HTTP authorizer, the request hash: the SHA-256
+  over the warrant, the tool, the arguments that were checked and the holder
+  that approvals already use. The event carries the hash as `request_hash` and
+  the canonical argument bytes as `request_args_cbor`, and
+  `tenuo::approval::request_hash_from_args_cbor` recomputes the hash from them.
+  The added fields are keys `"7"` and `"8"` of the signed payload; verify a
+  receipt against the `signing_payload` bytes it carries, as before. Rust:
+  `AuthorizationEvent` has two new public fields and `bind_request`.
 - **`tenuo init` creates the workspace.** It no longer writes `TENUO_ROOT_KEY` to `.env` or generates `tenuo_config.py`.
 - **One set of warrant commands.** `tenuo decode` is now `tenuo warrant show` and `tenuo validate` is now `tenuo warrant check`; the older spellings still run and say so. Their output is the YAML or `--json` of the workspace commands, and a refused call exits 3 instead of 1. `tenuo warrant verify` names why a warrant is not valid.
 
