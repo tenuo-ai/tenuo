@@ -3455,6 +3455,56 @@ routes:
         assert_eq!(body["status"], "healthy", "{body}");
     }
 
+    /// Without a control plane there is no list to wait for. The real
+    /// start-up path builds no tracker, so requests and `/ready` behave as
+    /// before, with or without a list loaded from a file.
+    #[tokio::test]
+    async fn no_control_plane_never_waits_for_a_list() {
+        let root_key = SigningKey::generate();
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("gateway.yaml");
+        std::fs::write(&config_path, GATEWAY_YAML).unwrap();
+        let list_path = dir.path().join("revocations.srl");
+        let list = tenuo::revocation::SignedRevocationList::builder()
+            .version(1)
+            .build(&root_key)
+            .unwrap();
+        std::fs::write(&list_path, list.to_bytes().unwrap()).unwrap();
+
+        for with_list in [false, true] {
+            let mut cli = Cli::try_parse_from([
+                "tenuo-authorizer",
+                "--trusted-keys",
+                &hex::encode(root_key.public_key().to_bytes()),
+                "serve",
+                "--config",
+                config_path.to_str().unwrap(),
+            ])
+            .unwrap();
+            // The test environment must not supply a control plane.
+            cli.connect_token = None;
+            cli.control_plane_url = None;
+            cli.api_key = None;
+            cli.authorizer_name = None;
+            cli.revocation_list = with_list.then(|| list_path.clone());
+            assert_eq!(cli.revocation_startup_grace, 0);
+
+            let (authorizer, version) =
+                build_authorizer(&cli.trusted_keys, &cli.revocation_list).unwrap();
+            let ready = prepare_serve(authorizer, version, &config_path, &cli)
+                .await
+                .unwrap();
+            assert!(!ready.control_plane_enabled);
+            assert!(ready.state.revocation_tracker.is_none());
+
+            let (status, body) = get(build_health_router(ready.state.clone()), "/ready").await;
+            assert_eq!(status, StatusCode::OK, "with_list={with_list}: {body}");
+            let (status, body) =
+                deploy_request(&root_key, build_router(ready.state.clone(), false)).await;
+            assert_eq!(status, StatusCode::OK, "with_list={with_list}: {body}");
+        }
+    }
+
     #[tokio::test]
     async fn ready_follows_the_startup_grace() {
         let root_key = SigningKey::generate();
