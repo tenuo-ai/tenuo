@@ -7,13 +7,11 @@ draft's own syntax, the result, and the section that decides it.
 How to read the tables:
 
 - A result is what the draft's text gives today.
-- "Open" means no rule deciding the case was found in the text. The draft's
-  author may know where it is decided.
+- "Open" means the text has no rule that decides the case.
 - For AAT, a step is the verification step that denies, and an id such as
   J.19.8 is the vector in the -02 suite that covers the rule.
-- The hulea column has been reviewed by that draft's author. The asor
-  column is a reading of the text that its author has not reviewed yet
-  ([status](README.md#status-and-how-to-add-to-it)).
+- The asor and hulea columns have been reviewed by the authors of those
+  drafts ([status](README.md#status-and-how-to-add-to-it)).
 - Numbers in parentheses are sections of the draft in that column.
 
 ## Depth
@@ -97,7 +95,7 @@ and uses decimal strings for amounts.
 
 | Case | What it tests | AAT -02 | asor -03 | hulea -01 |
 |---|---|---|---|---|
-| CC-11 | A set is narrowed to the empty set | DENY, step 4o | Open | DENY, `malformed` |
+| CC-11 | A set is narrowed to the empty set | DENY, step 4o | DENY; `ceiling_exceeded` if an empty `one_of` is well-formed, which -03 does not say | DENY, `malformed` |
 | CC-12 | A child writes 1.0 where its parent wrote 1 | PERMIT | DENY, `non_canonical`; written as 1, the child narrows | DENY, `not_attenuated` |
 | CC-13 | An object is pinned with a one-element set | PERMIT | PERMIT | PERMIT |
 | CC-14 | An object is pinned with a single-value constraint | DENY, step 4o | No such type; CC-13 is the equivalent | PERMIT |
