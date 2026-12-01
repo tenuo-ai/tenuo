@@ -344,7 +344,10 @@ fn seal_receipt(
     else {
         return;
     };
-    let action = format!("tool:{}", event.tool);
+    // A version 1 receipt names the tool as the warrant does, so a verifier
+    // can check the request hash and the proof of possession against it. The
+    // event signature keeps its `tool:` form.
+    let action = event.tool.clone();
     let request_id = event.request_id.clone();
     let mut payload = match (event.decision, evidence.pop_signature) {
         ("allow", Some(pop)) => {
@@ -2814,7 +2817,7 @@ mod tests {
         let payload = receipt.verify_signature().expect("receipt verifies");
         assert_eq!(payload.authorizer_id.as_deref(), Some("auth-1"));
         assert_eq!(payload.warrant_chain, b"fake-chain");
-        assert_eq!(payload.action, "tool:transfer");
+        assert_eq!(payload.action, "transfer");
         assert_eq!(payload.outcome, crate::receipt::Outcome::Allow);
         assert_eq!(
             payload.timestamp,
