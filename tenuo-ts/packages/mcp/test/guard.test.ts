@@ -35,7 +35,7 @@ describe("@tenuo/mcp v2 adapter", () => {
 
   it.each(["register", "handler"])("%s checks tool defaults before execution", async (adapter) => {
     const fixtures = JSON.parse(readFileSync(new URL(
-      "../../../../tenuo-core/tests/fixtures/optional_arguments.json", import.meta.url,
+      "./fixtures/optional_arguments.json", import.meta.url,
     ), "utf8")) as Record<string, string>;
     const key = new Uint8Array(32).fill(7);
     const issuer = SdkContext.fromIssuerSecret(key, []);

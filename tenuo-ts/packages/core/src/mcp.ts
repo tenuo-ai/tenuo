@@ -178,23 +178,53 @@ export function createMcp(context: WasmContext, decide: Decide, host?: object): 
 // a computed/undefined default or turn a non-finite number into null.
 function serializeDefaults(defaults: Readonly<Record<string, unknown>>): string {
   const seen = new Set<object>();
-  function check(value: unknown, depth: number): void {
+  function serialize(value: unknown, depth: number): string {
     if (value === null || typeof value === "string" || typeof value === "boolean"
-        || (typeof value === "number" && Number.isFinite(value))) return;
+        || (typeof value === "number" && Number.isFinite(value))) return JSON.stringify(value);
+    const array = Array.isArray(value);
     if (typeof value !== "object" || depth > 32 || seen.has(value)
-        || (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype
-          && Object.getPrototypeOf(value) !== null)) {
+        || (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)
+          && Object.getPrototypeOf(value) !== null)
+        || "toJSON" in value) {
       throw new TenuoConfigurationError("tool defaults must be concrete JSON values; send computed defaults explicitly");
     }
     seen.add(value);
-    for (const item of Object.values(value)) check(item, depth + 1);
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    for (const key of Reflect.ownKeys(descriptors)) {
+      const descriptor = Reflect.get(descriptors, key) as PropertyDescriptor;
+      if (typeof key !== "string" || !("value" in descriptor)
+          || (!descriptor.enumerable && !(array && key === "length"))) {
+        throw new TenuoConfigurationError("tool defaults must contain only enumerable data properties");
+      }
+    }
+    // Serialize descriptor values directly. Never re-read the original object
+    // or let JSON.stringify invoke an accessor or serialization hook on it.
+    let text: string;
+    if (array) {
+      const length = descriptors.length!.value as number;
+      if (Object.keys(descriptors).length !== length + 1) {
+        throw new TenuoConfigurationError("tool defaults must contain dense JSON arrays");
+      }
+      const items: string[] = [];
+      for (let index = 0; index < length; index++) {
+        const descriptor = descriptors[String(index)];
+        if (descriptor === undefined) {
+          throw new TenuoConfigurationError("tool defaults must contain dense JSON arrays");
+        }
+        items.push(serialize(descriptor.value, depth + 1));
+      }
+      text = `[${items.join(",")}]`;
+    } else {
+      text = `{${Object.entries(descriptors).map(([key, descriptor]) =>
+        `${JSON.stringify(key)}:${serialize(descriptor.value, depth + 1)}`).join(",")}}`;
+    }
     seen.delete(value);
+    return text;
   }
   if (defaults === null || typeof defaults !== "object" || Array.isArray(defaults)) {
     throw new TenuoConfigurationError("tool defaults must be a JSON object");
   }
-  check(defaults, 0);
-  return JSON.stringify(defaults);
+  return serialize(defaults, 0);
 }
 
 /** A private immutable input snapshot, not an authorization token. */
