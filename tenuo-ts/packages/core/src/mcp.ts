@@ -100,6 +100,7 @@ export async function verifyPresented(
     approvals,
     options?.allow,
     options?.requestId,
+    options?.defaults === undefined ? undefined : serializeDefaults(options.defaults),
   );
   // Rust already signed this envelope. Emit before the nonce store can
   // refuse a replay — otherwise an attacker leaves no audit artifact.
@@ -156,6 +157,7 @@ export function createMcp(context: WasmContext, decide: Decide, host?: object): 
       }
       return async (args, extra) => {
         const authorized = await mcp.verify(name, args, extra?._meta ?? extra?.meta, {
+          ...(policy?.defaults !== undefined ? { defaults: policy.defaults } : {}),
           ...(policy?.allow !== undefined ? { allow: policy.allow } : {}),
           ...(policy?.onReceipt !== undefined ? { onReceipt: policy.onReceipt } : {}),
           ...(policy?.nonceStore !== undefined ? { nonceStore: policy.nonceStore } : {}),
@@ -170,6 +172,29 @@ export function createMcp(context: WasmContext, decide: Decide, host?: object): 
     },
   };
   return mcp;
+}
+
+// Defaults must be concrete JSON values: JSON.stringify must not silently drop
+// a computed/undefined default or turn a non-finite number into null.
+function serializeDefaults(defaults: Readonly<Record<string, unknown>>): string {
+  const seen = new Set<object>();
+  function check(value: unknown, depth: number): void {
+    if (value === null || typeof value === "string" || typeof value === "boolean"
+        || (typeof value === "number" && Number.isFinite(value))) return;
+    if (typeof value !== "object" || depth > 32 || seen.has(value)
+        || (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype
+          && Object.getPrototypeOf(value) !== null)) {
+      throw new TenuoConfigurationError("tool defaults must be concrete JSON values; send computed defaults explicitly");
+    }
+    seen.add(value);
+    for (const item of Object.values(value)) check(item, depth + 1);
+    seen.delete(value);
+  }
+  if (defaults === null || typeof defaults !== "object" || Array.isArray(defaults)) {
+    throw new TenuoConfigurationError("tool defaults must be a JSON object");
+  }
+  check(defaults, 0);
+  return JSON.stringify(defaults);
 }
 
 /** A private immutable input snapshot, not an authorization token. */
@@ -223,8 +248,9 @@ function tenuoEnvelope(
   return presentedEnvelope(block);
 }
 
-const HANDLER_POLICY_KEYS = new Set(["allow", "onReceipt", "nonceStore", "onNonceStoreError"]);
+const HANDLER_POLICY_KEYS = new Set(["defaults", "allow", "onReceipt", "nonceStore", "onNonceStoreError"]);
 const VERIFY_OPTION_KEYS = new Set([
+  "defaults",
   "allow",
   "onReceipt",
   "nonceStore",
@@ -258,7 +284,7 @@ function isHandlerPolicy(value: unknown): value is McpHandlerPolicy {
   const hasReceipt = "onReceipt" in record && typeof record.onReceipt === "function";
   const hasNonce = "nonceStore" in record && record.nonceStore !== null && typeof record.nonceStore === "object";
   const hasStoreError = "onNonceStoreError" in record && typeof record.onNonceStoreError === "function";
-  return keys.length === 0 || hasAllow || hasReceipt || hasNonce || hasStoreError;
+  return keys.includes("defaults") || keys.length === 0 || hasAllow || hasReceipt || hasNonce || hasStoreError;
 }
 
 function admitPop(

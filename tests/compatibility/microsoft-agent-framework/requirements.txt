@@ -140,7 +140,7 @@ pygments==2.21.0
     # via pytest
 pyjwt==2.15.1
     # via msal
-pytest==9.0.1
+pytest==9.0.3
     # via -r tests/compatibility/microsoft-agent-framework/requirements.in
 python-dateutil==4.0.0
     # via arrow
