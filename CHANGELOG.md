@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **HTTP authorizer start-up:** an authorizer connected to a control plane is
+  not ready until it has fetched the signed revocation list, which it does
+  right after registering. Use `/ready` as the readiness probe, as the chart
+  and the shipped manifests do. If the control plane is unreachable when a pod
+  starts, the pod stays not ready; `TENUO_REVOCATION_STARTUP_GRACE=60` restores
+  the earlier behaviour.
+
 ### Added
 - **Local workspace in the `tenuo` command.** `tenuo init --dev` creates `~/.tenuo` with separate issuer, agent and approver keys, trusted issuers and a signed revocation list. `tenuo key`, `trust`, `revocations`, `template` and `warrant` manage it, and `tenuo doctor` checks it. See `docs/local-cli.md`.
 - **YAML warrant templates.** `tenuo.WarrantTemplate` and `tenuo template` describe tools, argument limits, lifetime and approval gates in a file; `tenuo warrant issue` signs a warrant from one.
@@ -90,12 +99,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes
 
-- **HTTP authorizer start-up:** an authorizer connected to a control plane is
-  not ready until it has fetched the signed revocation list, which it does
-  right after registering. Use `/ready` as the readiness probe, as the chart
-  and the shipped manifests do. If the control plane is unreachable when a pod
-  starts, the pod stays not ready; `TENUO_REVOCATION_STARTUP_GRACE=60` restores
-  the earlier behaviour.
 - **Remote token-budget leases:** the HTTP lease adapter requires an issuer
   that supports `POST /v1/triggers/{id}/acquire`. Upgrade the lease service
   before upgrading its SDK clients from 0.3.8. An incompatible service
