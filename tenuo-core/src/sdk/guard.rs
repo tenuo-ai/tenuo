@@ -110,20 +110,10 @@ pub(crate) fn verified_received_pop<'a>(
 ) -> Option<&'a Signature> {
     // PoP is verified only after chain/temporal checks and tool lookup.
     // Embed it only for denials that run after that point.
-    match denial.protocol_code() {
-        Some(
-            crate::ErrorCode::ConstraintViolation
-            | crate::ErrorCode::ApprovalRequired
-            | crate::ErrorCode::InsufficientApprovals
-            | crate::ErrorCode::ApprovalInvalid
-            | crate::ErrorCode::ApproverNotAuthorized
-            | crate::ErrorCode::ApprovalExpired
-            | crate::ErrorCode::UnsupportedApprovalVersion
-            | crate::ErrorCode::ApprovalPayloadInvalid
-            | crate::ErrorCode::ApprovalRequestHashMismatch,
-        ) => Some(pop),
-        _ => None,
-    }
+    denial
+        .protocol_code()
+        .filter(|code| crate::receipt::denial_follows_pop(*code))
+        .map(|_| pop)
 }
 
 impl Guard {
