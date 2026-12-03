@@ -22,7 +22,7 @@ pytest.importorskip("cryptography")
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, ExtensionOID, NameOID
 
 from tenuo import Authorizer, Exact, Range, SigningKey
 from tenuo.exceptions import AuthorizationError, DepthExceeded, SignatureInvalid
@@ -70,6 +70,15 @@ class CA:
     def leaf(self, identity, *, ids=None, is_ca=False, usage=True, critical=True, eku=None, expires=600, starts=-10):
         key = ec.generate_private_key(ec.SECP256R1())
         now = datetime.now(timezone.utc)
+        names = [x509.UniformResourceIdentifier(i) for i in (ids if ids is not None else [identity])]
+        # cryptography 51 rejects empty SANs at construction. Encode the empty
+        # DER sequence directly so the malformed peer still reaches TLS/SVID
+        # validation instead of failing while this adversarial fixture is built.
+        san = (
+            x509.SubjectAlternativeName(names)
+            if names
+            else x509.UnrecognizedExtension(ExtensionOID.SUBJECT_ALTERNATIVE_NAME, b"\x30\x00")
+        )
         cert = (
             x509.CertificateBuilder()
             .subject_name(x509.Name([]))
@@ -79,12 +88,7 @@ class CA:
             .not_valid_before(now + timedelta(seconds=starts))
             .not_valid_after(now + timedelta(seconds=expires))
             .add_extension(x509.BasicConstraints(is_ca, None), True)
-            .add_extension(
-                x509.SubjectAlternativeName(
-                    [x509.UniformResourceIdentifier(i) for i in (ids if ids is not None else [identity])]
-                ),
-                True,
-            )
+            .add_extension(san, True)
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self.key.public_key()), False)
         )
         if usage:
