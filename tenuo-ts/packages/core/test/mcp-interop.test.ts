@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createTenuo, TenuoError, under, max } from "../src/index.ts";
-import { exportSession } from "../src/testkit.ts";
+import { exportSession, verifyReceipt } from "../src/testkit.ts";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "interop", "mint_session.py");
 
@@ -90,6 +90,28 @@ describe.skipIf(pythonBin === undefined)("Python ↔ TypeScript MCP wire", () =>
       code: "TENUO_CONSTRAINT_VIOLATION",
     });
     expect(runs).toBe(0);
+  });
+
+  it("keeps receipt request hashes bound to signed arguments when defaults change the decision", async () => {
+    const { server, call } = optionalCall();
+    const receipts: string[] = [];
+    const onReceipt = (receipt: string) => { receipts.push(receipt); };
+    await server.mcp.verify(call.name, call.arguments, call._meta, { onReceipt });
+    await server.mcp.verify(call.name, call.arguments, call._meta, {
+      defaults: { limit: 50 }, onReceipt,
+    });
+    await expect(server.mcp.verify(call.name, call.arguments, call._meta, {
+      defaults: { limit: 1000000 }, onReceipt,
+    })).rejects.toMatchObject({ code: "TENUO_CONSTRAINT_VIOLATION" });
+
+    expect(receipts).toHaveLength(3);
+    const decoded = receipts.map(verifyReceipt);
+    expect(decoded.map((receipt) => receipt.outcome)).toEqual(["allow", "allow", "deny"]);
+    expect(decoded[0]!.request_hash).toHaveLength(64);
+    for (const receipt of decoded) {
+      expect(receipt.authentic).toBe(true);
+      expect(receipt.request_hash).toBe(decoded[0]!.request_hash);
+    }
   });
 
   it("checks defaults against the host ceiling too", async () => {
