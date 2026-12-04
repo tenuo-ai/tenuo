@@ -2409,11 +2409,11 @@ fn main() {
     println!("implementation's `ApprovalPayload` and `SignedApproval` types.");
     println!();
 
-    // Use pre-defined IDs and nonce for determinism
-    const APPROVAL_NONCE: [u8; 16] = [
-        0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7,
-        0xB8,
-    ];
+    // Public, deterministic fixture bytes, never a production nonce.
+    let approval_nonce: [u8; 16] = hex::decode("a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8")
+        .expect("valid test-vector nonce hex")
+        .try_into()
+        .expect("16-byte test-vector nonce");
     const A24_WARRANT_ID: &str = "tnu_wrt_019471f8000070008000000000002101";
     const A24_EXTERNAL_ID: &str = "arn:aws:iam::123456789012:user/security-admin";
 
@@ -2432,7 +2432,7 @@ fn main() {
 
     let approval_payload = tenuo::approval::ApprovalPayload::new(
         request_hash,
-        APPROVAL_NONCE,
+        approval_nonce,
         A24_EXTERNAL_ID.to_string(),
         chrono::DateTime::from_timestamp(ISSUED_AT as i64, 0).expect("valid timestamp"),
         chrono::DateTime::from_timestamp(EXPIRES_AT as i64, 0).expect("valid timestamp"),
@@ -2494,7 +2494,7 @@ fn main() {
     println!("|-------|-------|");
     println!("| `version` | 1 |");
     println!("| `request_hash` | `{}` |", hex::encode(request_hash));
-    println!("| `nonce` | `{}` |", hex::encode(APPROVAL_NONCE));
+    println!("| `nonce` | `{}` |", hex::encode(approval_nonce));
     println!("| `external_id` | `{}` |", A24_EXTERNAL_ID);
     println!("| `approved_at` | `{}` |", ISSUED_AT);
     println!("| `expires_at` | `{}` |", EXPIRES_AT);
