@@ -57,6 +57,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Verification applies the depth ceiling.** Decoding and chain verification now reject a warrant whose `depth` is above 64. The builders refuse it at issuance, and issuing an execution warrant from an issuer warrant now applies the same limit. Warrants issued with the SDK stay within it. A warrant built by other code with a `depth` above 64 no longer decodes or verifies.
 - **Protocol documents match the implementation.** `docs/spec/protocol-spec-v1.md` (Rev 5) and `docs/spec/wire-format-v1.md` (Rev 7) now give the signed message for proof-of-possession, approvals and revocation objects, the value shapes the encoder writes, the `*` tool entry, argument matching and approval gates. No wire bytes changed. In `docs/spec/test-vectors.md` (Rev 4), vectors A.6, A.16, A.20.1, A.22.b and A.24 have new values and A.9.2 uses type ID 200; an implementation that checks those vectors needs the new values.
 
+### Added
+
+- **MCP Tasks (SEP-2663).** A task is bound to the warrant that created it.
+  `tasks/get`, `tasks/update` and `tasks/cancel` must present that warrant,
+  held by the same key, with a PoP over the method name and the request
+  params. Unknown tasks and other callers' tasks get the same denial.
+  - Core: `task_binding::verify_task_request` and `TaskBinding`, exposed to
+    Python as `tenuo_core.verify_task_request` and `tenuo_core.TaskBinding`.
+  - `TenuoMiddleware` binds tasks and guards `tasks/*` on FastMCP 4 with
+    `fastmcp-tasks`. It takes a `task_bindings=` store for multi-process
+    servers. FastMCP 3 serves its tasks protocol outside middleware, so it
+    is not covered.
+  - `MCPVerifier.verify_task_request` audits and receipts each decision like
+    a tool call, with the method as the tool name.
+  - `SecureMCPClient(tasks=True)` (MCP SDK 2.x) negotiates the 2026-07-28
+    protocol, polls tasked calls to their result, and adds `call_tool_task`,
+    which returns a `TenuoTask` handle that signs each request.
+  See [Long-Running Tasks](docs/mcp.md#long-running-tasks).
+
 ### Fixed
 
 - **FastAPI dependency compatibility.** The `fastapi` extra constrains OpenTelemetry API below 1.46 until FastAPI supports its keyword-only logging API, preventing request handling from failing before authorization.
