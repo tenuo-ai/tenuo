@@ -168,8 +168,8 @@ SignedWarrant {
 
 - Issuer warrants MUST have an empty `tools` map
 - `constraint_bounds` limits what constraints can be granted to issued warrants
-- `max_issue_depth` limits the `max_depth` of issued warrants (not their `depth`)
-- Issuer warrants can be attenuated to other issuer warrants (same rules apply)
+- `max_issue_depth` limits the `max_depth` of issued warrants (not their `depth`). Verifiers MUST reject an execution warrant whose `max_depth` exceeds its issuer warrant's `max_issue_depth`
+- Issuer warrants can be attenuated to other issuer warrants (same rules apply). A child issuer warrant MUST carry a `max_issue_depth` no greater than its parent's when the parent has one
 
 **Example:** An issuer warrant with:
 ```json

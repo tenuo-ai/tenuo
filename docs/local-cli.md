@@ -21,7 +21,9 @@ tenuo doctor
 `init --dev` automatically prepares three separate identities: the issuer (the
 root that signs warrants), the agent, and an approver. It trusts the issuer and creates
 an empty signed revocation list. Plain `init` creates the layout without keys or
-trust. Initialization refuses an existing directory; it never rotates keys.
+trust and prints the commands that add them: `tenuo key new`, `tenuo trust add`
+and `tenuo revocations create`. Initialization refuses an existing directory; it
+never rotates keys.
 
 The default workspace is `~/.tenuo/`, outside your project. Change it with
 `TENUO_HOME` or `--home PATH`.
@@ -99,18 +101,22 @@ fingerprints through a trusted channel before adding trust.
 ## Revocation
 
 ```bash
+tenuo warrant revoke ~/.tenuo/agent.warrant
+tenuo warrant revoke --id tnu_wrt_REPLACE_WITH_REAL_ID
 tenuo revocations show
-tenuo revocations add --id tnu_wrt_REPLACE_WITH_REAL_ID
 ```
 
-Updates preserve revoked IDs and increment the signed list version. Writes are
+`warrant revoke` takes a warrant file, a base64 warrant or an ID; the ID need
+not belong to a warrant stored here. `tenuo revocations add --id ID` does the
+same for several IDs at once or for a list kept in another file. Updates preserve revoked IDs and increment the signed list version. Writes are
 atomic; concurrent local updates are serialized. Readers also accept
 legacy base64-encoded lists. A missing or invalid configured list is an error.
 Revocation takes effect when a verifier receives the updated list; the CLI does
 not distribute files to other machines.
 
 Results go to stdout and errors to stderr. Every workspace command takes
-`--json` to print one JSON object and `--home PATH` to use another workspace.
+`--json` to print one JSON object and `--home PATH` to use another workspace,
+before or after the command.
 `tenuo doctor` checks the installation and, when a workspace exists, its trust,
 signed revocation data and private-key permissions, and explains development
 isolation limits. Errors return a nonzero exit status.
@@ -150,12 +156,20 @@ For a standalone request, add `kind: warrant-request` and `holder: agent` (or a
 public key path). An optional `reason` helps review. No registered policy is
 required. Requests are unsigned proposals, not warrants.
 
-Constraints support `any`, strings for exact matching, string lists for one-of,
-and numeric ranges such as `1..12000`, `..5000`, or `1..`. Explicit forms include
+Constraints support `any`, a value for exact matching, a list for one-of, and
+numeric ranges such as `1..12000`, `..5000`, or `1..`. An exact value is a
+string, a number or `true`/`false`: `count: 5` matches the number 5 and
+`count: "5"` matches the string. Only plain decimal numbers and `true`/`false`
+are read as typed values; `NO`, `0123` and `2026-01-01` stay the text you
+wrote. Explicit forms include
 `{exact: any}` for the literal string `any`, `{range: {min: 1, max: 5000}}`,
 `{subpath: /data}`, `{pattern: '*.txt'}`, `{regex: '^order-'}`, and
-`{url_pattern: 'https://api.example.com/*'}`. Numeric limits use ranges; booleans,
-nulls, unknown fields, duplicate keys, YAML anchors and aliases are rejected.
+`{url_pattern: 'https://api.example.com/*'}`. Wrap any of them in `optional`, as
+in `limit: {optional: 1..50}`, for an argument a call may leave out: the
+constraint applies whenever the argument is supplied, and to the tool's own
+default when it is left out. Nulls, unknown fields,
+duplicate keys, YAML anchors and aliases are rejected, and an error names the
+tool and argument it is about.
 URL matching alone does not provide SSRF protection.
 
 Python code uses the same parser and native SDK builders:
@@ -179,15 +193,33 @@ audit events are JSON lines on stdout; save them while the agent does the task,
 then:
 
 ```bash
-tenuo discover --input audit.log --format template --output task.yaml
+tenuo discover --input audit.log --output task.yaml
 tenuo template validate --file task.yaml
 ```
 
-The draft allows what was recorded: one value exactly, a few as a list, absolute
-paths under one directory as a `subpath`, numbers as a range. Anything it could not
-pin is left as `any`, so read it and tighten it before issuing. A warrant
-requires every argument it lists, so the draft names any argument that was
-missing from some of the recorded calls.
+To record calls before the agent has a warrant for them, run it once in observe
+mode with a placeholder warrant. Every call goes through and is logged as it
+would have been decided. The workspace adapters (`TenuoTool.local` and the
+others) always enforce, so use the plain adapter for this run:
+
+```python
+from tenuo import SigningKey, Warrant, configure
+from tenuo.langchain import TenuoTool
+
+key = SigningKey.generate()
+configure(mode="observe", issuer_key=key, trusted_roots=[key.public_key], dev_mode=True)
+recording = Warrant.mint_builder().capability("recording").holder(key.public_key).ttl(3600).mint(key)
+tools = [TenuoTool(tool, bound_warrant=recording.bind(key)) for tool in my_tools]
+```
+
+```bash
+python agent.py > audit.log
+```
+
+The draft allows what was recorded: one value exactly, a few strings as a list,
+absolute paths under one directory as a `subpath`, several numbers as a range. Anything it could not
+pin is left as `any`, so read it and tighten it before issuing. An argument
+that some of the recorded calls left out is marked `optional`.
 
 ## Issue, inspect and replace warrants
 
@@ -195,8 +227,9 @@ missing from some of the recorded calls.
 tenuo warrant issue --template orders.yaml --holder agent --out ~/.tenuo/agent.warrant
 tenuo warrant issue --request one-task.yaml
 tenuo warrant list
-tenuo warrant show --file ~/.tenuo/agent.warrant
-tenuo warrant verify --file ~/.tenuo/agent.warrant
+tenuo warrant show ~/.tenuo/agent.warrant
+tenuo warrant verify ~/.tenuo/agent.warrant
+tenuo warrant check ~/.tenuo/agent.warrant --tool get_order --args '{"order_id": "A-1001"}'
 ```
 
 Issuance saves a native root-first warrant stack in `warrants/<id>.warrant`.
@@ -206,11 +239,20 @@ relative to that document; a `--holder` path resolves from the current
 directory. `holder: agent` resolves the workspace's public key. Issuance never
 reads the agent's private key.
 
-`show --file PATH` or `show --id ID` decodes the signed authority without trust.
-`show --file -` accepts a pasted stack on stdin. `verify` separately checks the
-full chain against current local trust, expiry and the signed revocation list.
-It exits 3 when verification fails. `list` inventories this workspace's files;
-it is not a global inventory of every issued warrant.
+`show`, `check`, `verify`, `review`, `revoke` and `reissue` take the warrant as
+a path, as base64, as `--id ID` for one stored in the workspace, or as `-` to
+read a pasted stack from stdin. `show` decodes the signed authority without
+trust. `verify` checks the full chain against current local trust, expiry and
+the signed revocation list; it exits 3 and names the reason when that fails.
+`list` inventories this workspace's files; it is not a global inventory of
+every issued warrant.
+
+`check` says whether the warrant allows one tool call, without running the
+tool. It checks expiry, the tool and its argument limits and, when a workspace
+exists, trust and revocations, and it reports when the call would need an
+approval. It exits 3 with the reason when the call is refused. It does not
+check proof of possession: the answer is about the warrant, not about who
+presents it.
 
 ```bash
 tenuo warrant reissue --id tnu_wrt_REAL_ID --ttl 1h
@@ -307,9 +349,14 @@ writes into the workspace's own `warrants/` store. Updating files
 is an operator action: an agent must not be able to edit them.
 
 Decisions generate native signed receipts in
-the configured `receipts.jsonl` using the existing SDK receipt machinery. The
+the configured `receipts.jsonl` using the existing SDK receipt machinery. A call
+that ran, a call the warrant refused, a call held with no one to approve it and
+a call refused because the warrant was revoked or expired each leave one. The
 receipts one tool writes in a process link into one chain, which
-`tenuo receipt chain` checks.
+`tenuo receipt chain` checks. Each tool, and each restart, starts a new chain,
+and the check says how many it found. `--authorizer` takes the key that signs them as a
+file, for example `--authorizer ~/.tenuo/keys/agent.pub`.
+
 Local adapters always enforce, whatever mode the SDK is configured with, and never read the
 issuer or approver private key. This is an in-process guardrail: expose
 effects through a separately protected service if agent code can bypass wrappers.

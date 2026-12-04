@@ -33,6 +33,12 @@ Python, and WASM crate versions or `tenuo.__version__` diverge, or if either
 TypeScript package does not start with the same `MAJOR.MINOR.PATCH`. Runnable
 TypeScript examples must pin that package version as well.
 
+## Upstream sample checks
+
+- [Microsoft Agent Framework](microsoft-agent-framework.md): pinned task-scoped
+  authority middleware sample tested against the published `tenuo==0.3.9` wheel,
+  with allowed and denied tool calls and no model credentials.
+
 ## Supported Versions
 
 | Integration | Minimum (pyproject) | Recommended | Latest Tested | Status | Notes |

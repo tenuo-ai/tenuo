@@ -826,6 +826,7 @@ def test_missing_fields_scope_and_expiry_cap(provider, setup):
         TaskGrant({}),
         TaskGrant({"refund": {}}),  # A tool with no argument constraints would allow any call.
         TaskGrant({"refund": {"_allow_unknown": True}}),  # A setting, not a constraint: the same thing.
+        TaskGrant({"refund": {"_optional": []}}),  # Also a setting, not a constraint.
         TaskGrant({"refund": {"payment_id": Exact("p1")}}, ttl_seconds=0),
         TaskGrant({"refund": {"payment_id": Exact("p1")}}, max_depth=99),
         TaskGrant(
@@ -851,6 +852,27 @@ def test_unlisted_arguments_are_refused_unless_the_grant_says_otherwise(provider
         assert allowed(root, warrant, holder, "refund", {"payment_id": "p1"})
         assert allowed(root, warrant, holder, "refund", {"payment_id": "p1", "note": "x"}) is unlisted_allowed
         assert not allowed(root, warrant, holder, "refund", {"payment_id": "p2", "note": "x"})
+
+
+def test_the_arguments_a_grant_lets_a_call_omit_are_copied_when_it_is_checked():
+    """The list of optional names is the policy's too. Changing it later must not widen the warrant."""
+    from tenuo import Warrant, Wildcard
+    from tenuo.oauth import _validated
+
+    names = ["note"]
+    shared = {"refund": {"payment_id": Exact("p1"), "note": Wildcard(), "_optional": names}}
+    checked = _validated(TaskGrant(shared))
+    names.append("payment_id")
+    assert checked.capabilities["refund"]["_optional"] == ("note",)
+
+    key = SigningKey.generate()
+    warrant = (
+        Warrant.mint_builder().holder(key.public_key).ttl(60)
+        .capability("refund", **checked.capabilities["refund"])
+        .mint(key)
+    )
+    assert warrant.optional_fields("refund") == ["note"]
+    assert warrant.check_constraints("refund", {"note": "x"}) is not None, "payment_id is still required"
 
 
 def test_a_grant_is_copied_when_it_is_checked(provider, setup):

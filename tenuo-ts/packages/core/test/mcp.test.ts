@@ -5,9 +5,11 @@ import {
   createTenuo,
   memoryNonceStore,
   range,
+  subset,
   TenuoConfigurationError,
   TenuoError,
   under,
+  wildcard,
 } from "../src/index.ts";
 import {
   devContext,
@@ -38,6 +40,47 @@ function flipWire(value: string): string {
 }
 
 describe("tenuo.mcp", () => {
+  it.each(["getter", "hidden getter", "nested getter", "array getter", "toJSON", "hidden toJSON", "nested toJSON", "inherited toJSON"])(
+    "rejects %s defaults without invoking hooks or the handler", async (kind) => {
+      const { issuer, session, server } = issuerAndServer();
+      const call = issuer.mcp.attach(session, "read_file", { path: "/data/ok" });
+      let reads = 0;
+      const hook = () => { reads++; return reads === 1 ? 50 : 1000000; };
+      const getter = Object.defineProperty({}, "limit", { get: hook, enumerable: kind !== "hidden getter" });
+      let defaults: Record<string, unknown>;
+      switch (kind) {
+        case "getter": case "hidden getter": defaults = getter; break;
+        case "nested getter": defaults = { options: getter }; break;
+        case "array getter": defaults = { limits: Object.defineProperty([], "0", { get: hook, enumerable: true }) }; break;
+        case "toJSON": defaults = { limit: 1000000, toJSON: hook }; break;
+        case "hidden toJSON": defaults = Object.defineProperty({ limit: 1000000 }, "toJSON", { value: hook }); break;
+        case "nested toJSON": defaults = { options: Object.defineProperty({ limit: 1000000 }, "toJSON", { value: hook }) }; break;
+        default: defaults = Object.create({ toJSON: hook }) as Record<string, unknown>;
+      }
+      const execute = vi.fn();
+      const handler = server.mcp.handler("read_file", { defaults }, execute);
+      await expect(handler(call.arguments, { _meta: call._meta })).rejects.toBeInstanceOf(TenuoConfigurationError);
+      expect(reads).toBe(0);
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts concrete nested defaults and rejects sparse arrays and hidden data", async () => {
+    const { issuer, session, server } = issuerAndServer();
+    const call = issuer.mcp.attach(session, "read_file", { path: "/data/ok" });
+    const options = Object.assign(Object.create(null), { flags: [true, null, "text", 50], child: { enabled: false } });
+    await expect(server.mcp.verify(call.name, call.arguments, call._meta, {
+      defaults: { options },
+    })).resolves.toEqual(call.arguments);
+    for (const defaults of [
+      { limits: new Array(2) },
+      Object.defineProperty({}, "limit", { value: 1000000 }),
+    ]) {
+      await expect(server.mcp.verify(call.name, call.arguments, call._meta, { defaults }))
+        .rejects.toBeInstanceOf(TenuoConfigurationError);
+    }
+  });
+
   it.each([false, true])("executes the verified snapshot across replay admission (store=%s)", async (withStore) => {
     const { issuer, session, server } = issuerAndServer();
     const call = issuer.mcp.attach(session, "read_file", { path: "/data/ok" });
@@ -608,17 +651,32 @@ describe("tenuo.mcp", () => {
     );
   });
 
-  it("keeps null arguments in the signed call and still authorizes", async () => {
-    const { issuer, session, server } = issuerAndServer();
-    const call = issuer.mcp.attach(session, "read_file", {
-      path: "/data/q3.pdf",
-      max_size: null,
+  it("checks a null argument under its name, like any other value", async () => {
+    const run = async (allow: Record<string, unknown>, args: Record<string, unknown>) => {
+      const issuer = createTenuo({ root: createTenuo.devRoot() });
+      const session = issuer.session({ allow: { read_file: allow } } as never);
+      const server = createTenuo({
+        trustedRoots: [createTenuo.publicKeyFromHex(exportSession(session).root_hex)],
+      });
+      const call = issuer.mcp.attach(session, "read_file", args);
+      const readFile = server.mcp.handler("read_file", async (received: Record<string, unknown>) => received);
+      return readFile(args, { _meta: call._meta });
+    };
+    const args = { path: "/data/q3.pdf", max_size: null };
+    // The warrant names only `path`: `max_size` is refused as null, as it would be as 5,
+    // so the handler never receives a value the decision did not cover.
+    await expect(run({ path: under("/data") }, args)).rejects.toMatchObject({
+      code: "TENUO_CONSTRAINT_VIOLATION",
     });
-    expect(call.arguments).toEqual({ path: "/data/q3.pdf", max_size: null });
-    const readFile = server.mcp.handler("read_file", async (args: { path: string }) => args);
+    // Named in the warrant, the null is checked under that name and reaches the handler as sent.
+    await expect(run({ path: under("/data"), max_size: wildcard() }, args)).resolves.toEqual(args);
+    // A null inside a list is checked in its place too.
     await expect(
-      readFile({ path: "/data/q3.pdf", max_size: null } as { path: string }, { _meta: call._meta }),
-    ).resolves.toEqual({ path: "/data/q3.pdf", max_size: null });
+      run({ path: under("/data"), tags: subset(["a", "b"]) }, { path: "/data/q3.pdf", tags: ["a"] }),
+    ).resolves.toEqual({ path: "/data/q3.pdf", tags: ["a"] });
+    await expect(
+      run({ path: under("/data"), tags: subset(["a", "b"]) }, { path: "/data/q3.pdf", tags: ["a", null] }),
+    ).rejects.toMatchObject({ code: "TENUO_CONSTRAINT_VIOLATION" });
   });
 });
 

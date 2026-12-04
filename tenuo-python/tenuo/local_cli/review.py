@@ -386,6 +386,7 @@ def review_template(template):
             gated[tool] = ("exempt", exempt)
     return review(
         template._capabilities,
+        optional=template._optional,
         ttl_seconds=template.ttl_seconds,
         gated=gated,
         delegable=True,

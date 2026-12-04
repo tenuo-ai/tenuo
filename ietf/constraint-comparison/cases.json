@@ -7,7 +7,7 @@
   },
   "status": {
     "aat": "run through the -02 reference verifier",
-    "asor": "read from the draft text; not yet reviewed by the draft's author",
+    "asor": "read from the draft text; reviewed by the draft's author",
     "hulea": "read from the draft text; reviewed by the draft's author"
   },
   "conventions": [
@@ -16,7 +16,7 @@
     "asor: parent and child are agent_delegation authorization details; request is an informal description of the action.",
     "hulea: parent and child are Permissions; request is the requested authorization detail; type_profile_admitted lists the members the Type Profile admits.",
     "child_text carries the child as literal JSON text where the spelling of a number matters.",
-    "result is PERMIT, DENY, OPEN (no rule deciding the case was found in the text; the draft's author may know one) or N/A (the draft has no such construct).",
+    "result is PERMIT, DENY, OPEN (the text has no rule deciding the case) or N/A (the draft has no such construct).",
     "The aat results come from the -02 reference verifier; step is the Section 8 step that denies. The asor and hulea results are read from the draft text, have not been run against an implementation, and are their authors' to correct."
   ],
   "cases": [
@@ -1224,8 +1224,10 @@
           "scope": "crm.export",
           "format": "pdf"
         },
-        "result": "OPEN",
-        "basis": "No rule was found on whether an empty one_of is well-formed; the subset rule of Section 4.3 holds for it, and no value then satisfies it"
+        "result": "DENY",
+        "outcome": "ceiling_exceeded",
+        "basis": "Section 6 step 8: no value is a member of an empty one_of, so the action violates the constraint",
+        "note": "The text does not say whether an empty one_of is well-formed. If it is not, the token is rejected instead, so the result is DENY either way."
       },
       "hulea": {
         "type_profile_admitted": [],

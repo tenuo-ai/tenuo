@@ -109,16 +109,19 @@ class SdkContext {
      * @param {any} approvals
      * @param {any} tool_allow
      * @param {string | null} [request_id]
+     * @param {string | null} [defaults_json]
      * @returns {any}
      */
-    authorizePresented(warrants, tool, args_json, pop, approvals, tool_allow, request_id) {
+    authorizePresented(warrants, tool, args_json, pop, approvals, tool_allow, request_id, defaults_json) {
         const ptr0 = passStringToWasm0(tool, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         const ptr1 = passStringToWasm0(pop, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len1 = WASM_VECTOR_LEN;
         var ptr2 = isLikeNone(request_id) ? 0 : passStringToWasm0(request_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         var len2 = WASM_VECTOR_LEN;
-        const ret = wasm.sdkcontext_authorizePresented(this.__wbg_ptr, warrants, ptr0, len0, args_json, ptr1, len1, approvals, tool_allow, ptr2, len2);
+        var ptr3 = isLikeNone(defaults_json) ? 0 : passStringToWasm0(defaults_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len3 = WASM_VECTOR_LEN;
+        const ret = wasm.sdkcontext_authorizePresented(this.__wbg_ptr, warrants, ptr0, len0, args_json, ptr1, len1, approvals, tool_allow, ptr2, len2, ptr3, len3);
         return ret;
     }
     /**

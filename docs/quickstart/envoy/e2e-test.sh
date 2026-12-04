@@ -82,6 +82,12 @@ if ! grep -q 'path_prefix: /ext_authz' envoy.yaml || grep -q 'path_prefix' "$GEN
   echo "expected envoy.yaml to set path_prefix and the generated copy to drop it" >&2
   exit 1
 fi
+# Without this Envoy joins a repeated header into one value for the check while
+# the backend receives each one, so the authorizer could not refuse it.
+if ! grep -Eq '^[[:space:]]*encode_raw_headers: true' envoy.yaml; then
+  echo "expected envoy.yaml to set encode_raw_headers: true" >&2
+  exit 1
+fi
 
 TENUO_TRUSTED_KEYS="$(demo init)"
 export TENUO_TRUSTED_KEYS

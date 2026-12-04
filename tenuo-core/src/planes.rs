@@ -1438,6 +1438,7 @@ impl DataPlane {
                 // attenuate capabilities, not escalate them. Self-delegation is harmless.
             }
             (WarrantType::Issuer, WarrantType::Issuer) => {
+                parent.validate_issue_depth(child)?;
                 // For issuer warrants, validate issuable_tools
                 if let (Some(parent_tools), Some(child_tools)) =
                     (parent.issuable_tools(), child.issuable_tools())
@@ -1471,6 +1472,7 @@ impl DataPlane {
                 )?;
             }
             (WarrantType::Issuer, WarrantType::Execution) => {
+                parent.validate_issue_depth(child)?;
                 // ISSUER -> EXECUTION: Validate issuance constraints
                 // 1. Child tool must be in issuer's issuable_tools
                 if let Some(issuable_tools) = parent.issuable_tools() {
@@ -2792,6 +2794,7 @@ impl Authorizer {
                 // attenuate capabilities, not escalate them. Self-delegation is harmless.
             }
             (WarrantType::Issuer, WarrantType::Issuer) => {
+                parent.validate_issue_depth(child)?;
                 // For issuer warrants, validate issuable_tools
                 if let (Some(parent_tools), Some(child_tools)) =
                     (parent.issuable_tools(), child.issuable_tools())
@@ -2825,6 +2828,7 @@ impl Authorizer {
                 )?;
             }
             (WarrantType::Issuer, WarrantType::Execution) => {
+                parent.validate_issue_depth(child)?;
                 // ISSUER -> EXECUTION: Validate issuance constraints
                 // This is the primary use case: an issuer warrant creates execution warrants
 

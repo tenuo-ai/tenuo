@@ -110,3 +110,46 @@ fn test_enrollment_flow() {
 
     // 6. Cleanup happens automatically via Drop
 }
+
+#[test]
+fn a_supplied_enrollment_token_is_not_printed() {
+    const TOKEN: &str = "supplied-token-that-must-stay-out-of-the-output";
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--bin",
+            "tenuo-control",
+            "--features",
+            "control-plane data-plane server http-client",
+        ])
+        .status()
+        .expect("Failed to build binaries");
+    assert!(status.success(), "Build failed");
+
+    let mut control = Command::new("target/debug/tenuo-control")
+        .env("TENUO_BIND_ADDR", "127.0.0.1:8085")
+        .env("TENUO_ENROLLMENT_TOKEN", TOKEN)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Failed to start control plane");
+
+    // Everything it prints at startup is out once it is listening.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::net::TcpStream::connect("127.0.0.1:8085").is_err() {
+        if std::time::Instant::now() > deadline {
+            let _ = control.kill();
+            panic!("control plane did not start listening");
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    control.kill().expect("Failed to stop control plane");
+    let output = control.wait_with_output().expect("Failed to read output");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!said.contains(TOKEN), "the token was printed:\n{said}");
+    assert!(said.contains("set from TENUO_ENROLLMENT_TOKEN"), "{said}");
+}

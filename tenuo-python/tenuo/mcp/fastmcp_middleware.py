@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from .._defaults import schema_defaults
 from .server import MCPVerificationResult, MCPVerifier
 
 _MCP_INSTALL = 'pip install "tenuo[mcp]"'
@@ -131,13 +132,7 @@ def _strip_tenuo_meta(
     )
 
 
-async def _tool_input_schema(fastmcp_context: Any, name: str) -> Optional[dict[str, Any]]:
-    """The registered tool's input JSON Schema, or ``None`` when unavailable.
-
-    FastMCP validates arguments against this schema after the middleware
-    chain, converting values of other JSON types. The verifier uses it to
-    refuse such values instead of authorizing one value and running another.
-    """
+async def _registered_tool(fastmcp_context: Any, name: str) -> Any:
     server = getattr(fastmcp_context, "fastmcp", None)
     get_tool = getattr(server, "get_tool", None)
     if not callable(get_tool):
@@ -148,8 +143,22 @@ async def _tool_input_schema(fastmcp_context: Any, name: str) -> Optional[dict[s
             tool = await tool
     except Exception:
         return None
+    return tool
+
+
+def _schema_of(tool: Any) -> Optional[dict[str, Any]]:
     schema = getattr(tool, "parameters", None)
     return dict(schema) if isinstance(schema, dict) else None
+
+
+async def _tool_input_schema(fastmcp_context: Any, name: str) -> Optional[dict[str, Any]]:
+    """The registered tool's input JSON Schema, or ``None`` when unavailable.
+
+    FastMCP validates arguments against this schema after the middleware
+    chain, converting values of other JSON types and filling in defaults.
+    The verifier uses it to check the values the tool will run with.
+    """
+    return _schema_of(await _registered_tool(fastmcp_context, name))
 
 
 class _DenialToolResult(ToolResult):
@@ -240,8 +249,11 @@ class TenuoMiddleware(Middleware):
         meta = resolve_tool_call_meta_for_verify(
             params, context.fastmcp_context
         )
-        input_schema = await _tool_input_schema(context.fastmcp_context, name)
-        result = self._verifier.verify(name, arguments, meta=meta, input_schema=input_schema)
+        tool = await _registered_tool(context.fastmcp_context, name)
+        input_schema = _schema_of(tool)
+        sent = [key for key in arguments if key != "_tenuo"]
+        defaults = schema_defaults(input_schema, sent, fn=getattr(tool, "fn", None))
+        result = self._verifier.verify(name, arguments, meta=meta, input_schema=input_schema, defaults=defaults)
         if not result.allowed:
             return _denial_tool_return(result)
         new_message = _strip_tenuo_meta(params, result.clean_arguments, resolved_meta=meta)

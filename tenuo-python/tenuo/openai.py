@@ -99,6 +99,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     Optional,
     Tuple,
     Union,
@@ -545,6 +546,7 @@ def verify_tool_call(
     *,
     warrant_chain: Optional[List[Warrant]] = None,
     _reservations: Optional[List[Any]] = None,
+    defaults: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     """Verify a tool call against guardrails and/or warrant.
 
@@ -615,6 +617,7 @@ def verify_tool_call(
             approval_handler=approval_handler,
             approvals=approvals,
             warrant_chain=warrant_chain,
+            defaults=defaults,
         )
 
         if not result.allowed:
@@ -707,6 +710,7 @@ async def verify_tool_call_async(
     *,
     warrant_chain: Optional[List[Warrant]] = None,
     _reservations: Optional[List[Any]] = None,
+    defaults: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     """Async variant of verify_tool_call — uses enforce_tool_call_async for Tier 2.
 
@@ -730,6 +734,7 @@ async def verify_tool_call_async(
             approval_handler=approval_handler,
             approvals=approvals,
             warrant_chain=warrant_chain,
+            defaults=defaults,
         )
 
         if not result.allowed:
@@ -1010,6 +1015,54 @@ def _parsed_arguments_schema(call: Any) -> Optional[Dict[str, Any]]:
     return dict(schema) if isinstance(schema, dict) else None
 
 
+def _schema_defaults(schema: Any, arguments: Any) -> Dict[str, Any]:
+    """Values the tool's schema supplies for arguments the model left out."""
+    from ._defaults import schema_defaults
+
+    return schema_defaults(schema, arguments if isinstance(arguments, dict) else {})
+
+
+def _request_tool_schemas(request: Mapping[str, Any]) -> Dict[str, Any]:
+    """Parameter schemas of the tools a request offers, by tool name.
+
+    Reads ``tools`` in the Chat Completions and Responses shapes and the
+    legacy ``functions`` list.
+    """
+    found: Dict[str, Any] = {}
+    for key in ("tools", "functions"):
+        offered = request.get(key)
+        if not isinstance(offered, (list, tuple)):
+            continue
+        for tool in offered:
+            if not isinstance(tool, Mapping):
+                continue
+            function = tool.get("function")
+            described = function if isinstance(function, Mapping) else tool
+            name, parameters = described.get("name"), described.get("parameters")
+            if isinstance(name, str) and isinstance(parameters, Mapping):
+                found[name] = parameters
+    return found
+
+
+def _tool_call_defaults(call: Any, tools: Optional[Mapping[str, Any]], tool_name: str, arguments: Any) -> Dict[str, Any]:
+    """Values the application will use for arguments the model left out.
+
+    A ``parse()`` call carries the validated model, so its left-out fields are
+    read from it. Otherwise the defaults come from the schema the request
+    declared for the tool.
+    """
+    from ._defaults import model_defaults
+
+    sent = arguments if isinstance(arguments, dict) else {}
+    holder = getattr(call, "function", None) or call
+    parsed = getattr(holder, "parsed_arguments", None) if holder is not None else None
+    if parsed is not None and not isinstance(parsed, (dict, list, str)):
+        found = model_defaults(parsed, sent)
+        if found:
+            return found
+    return _schema_defaults((tools or {}).get(tool_name), sent)
+
+
 def _require_declared_argument_types(tool_name: str, schema: Any, arguments: Any) -> None:
     """Deny arguments whose JSON type the tool's schema would convert."""
     from ._arg_types import argument_type_mismatches
@@ -1147,32 +1200,37 @@ class GuardedCompletions:
         never reaches the caller.
         """
         stream = kwargs.get("stream", False)
+        tools = _request_tool_schemas(kwargs)
         result = self._original.create(*args, **kwargs)
 
         if inspect.isawaitable(result):
-            return self._guard_awaitable(result, stream)
+            return self._guard_awaitable(result, stream, tools)
         if stream:
             # Return guarded stream
-            return self._guard_stream(result)
+            return self._guard_stream(result, tools)
         # Non-streaming: verify after response
-        return self._guard_response(result)
+        return self._guard_response(result, tools)
 
     def parse(self, *args, **kwargs) -> Any:
         """Wrapped structured-output parse(); tool calls are verified like create()."""
+        tools = _request_tool_schemas(kwargs)
         result = self._original.parse(*args, **kwargs)
         if inspect.isawaitable(result):
-            return self._guard_awaitable(result, False)
-        return self._guard_response(result)
+            return self._guard_awaitable(result, False, tools)
+        return self._guard_response(result, tools)
 
-    async def _guard_awaitable(self, awaitable: Any, stream: bool) -> Any:
+    async def _guard_awaitable(self, awaitable: Any, stream: bool, tools: Optional[Mapping[str, Any]] = None) -> Any:
         """Await an async client result, then apply the async guards."""
         result = await awaitable
         if stream:
-            return self._guard_stream_async(result)
-        return self._guard_response(result)
+            return self._guard_stream_async(result, tools)
+        return self._guard_response(result, tools)
 
-    def _guard_response(self, response: Any) -> Any:
-        """Verify tool calls in a non-streaming response."""
+    def _guard_response(self, response: Any, tools: Optional[Mapping[str, Any]] = None) -> Any:
+        """Verify tool calls in a non-streaming response.
+
+        ``tools`` holds the parameter schemas the request declared, by tool name.
+        """
         if not hasattr(response, "choices") or not response.choices:
             return response
 
@@ -1180,12 +1238,14 @@ class GuardedCompletions:
         # response is rejected, since no tool has run.
         reservations: List[Any] = []
         try:
-            return self._guard_choices(response, reservations)
+            return self._guard_choices(response, reservations, tools)
         except BaseException:
             _release_all(reservations)
             raise
 
-    def _guard_choices(self, response: Any, reservations: List[Any]) -> Any:
+    def _guard_choices(
+        self, response: Any, reservations: List[Any], tools: Optional[Mapping[str, Any]] = None
+    ) -> Any:
         for choice in response.choices:
             if not hasattr(choice, "message") or not choice.message:
                 continue
@@ -1200,6 +1260,7 @@ class GuardedCompletions:
                         "function",
                         getattr(function_call, "arguments", None),
                         reservations=reservations,
+                        tools=tools,
                     )
                     _attach_idempotency_key(function_call, key)
                 except (ToolDenied, WarrantDenied, OpenAIConstraintViolation, MalformedToolCall) as e:
@@ -1215,7 +1276,7 @@ class GuardedCompletions:
             verified_calls = []
             for tool_call in message.tool_calls:
                 try:
-                    self._verify_single_tool_call(tool_call, reservations)
+                    self._verify_single_tool_call(tool_call, reservations, tools)
                     verified_calls.append(tool_call)
                 except (ToolDenied, WarrantDenied, OpenAIConstraintViolation, MalformedToolCall) as e:
                     self._handle_denial(e)
@@ -1229,7 +1290,12 @@ class GuardedCompletions:
 
         return response
 
-    def _verify_single_tool_call(self, tool_call: Any, reservations: Optional[List[Any]] = None) -> None:
+    def _verify_single_tool_call(
+        self,
+        tool_call: Any,
+        reservations: Optional[List[Any]] = None,
+        tools: Optional[Mapping[str, Any]] = None,
+    ) -> None:
         """Verify a single tool call (function, custom, or any other type)."""
         tool_name, kind, raw = _chat_tool_call_parts(tool_call)
         key = self._verify_call(
@@ -1239,6 +1305,8 @@ class GuardedCompletions:
             getattr(tool_call, "id", None),
             reservations,
             schema=_parsed_arguments_schema(tool_call),
+            call=tool_call,
+            tools=tools,
         )
         _attach_idempotency_key(tool_call, key)
 
@@ -1264,6 +1332,8 @@ class GuardedCompletions:
         call_id: Optional[str] = None,
         reservations: Optional[List[Any]] = None,
         schema: Optional[Dict[str, Any]] = None,
+        call: Any = None,
+        tools: Optional[Mapping[str, Any]] = None,
     ) -> Optional[str]:
         """Authorize one chat tool call and audit the decision (allow or deny).
 
@@ -1287,6 +1357,7 @@ class GuardedCompletions:
                 self._approvals,
                 warrant_chain=self._warrant_chain,
                 _reservations=reservations,
+                defaults=_tool_call_defaults(call, tools, tool_name, arguments),
             )
         except (ToolDenied, WarrantDenied, OpenAIConstraintViolation, MalformedToolCall) as e:
             self._record_decision(tool_name, arguments, e)
@@ -1302,6 +1373,8 @@ class GuardedCompletions:
         call_id: Optional[str] = None,
         reservations: Optional[List[Any]] = None,
         schema: Optional[Dict[str, Any]] = None,
+        call: Any = None,
+        tools: Optional[Mapping[str, Any]] = None,
     ) -> Optional[str]:
         """Async variant of _verify_call (awaits approval handlers)."""
         arguments: Dict[str, Any] = {}
@@ -1322,6 +1395,7 @@ class GuardedCompletions:
                 self._approvals,
                 warrant_chain=self._warrant_chain,
                 _reservations=reservations,
+                defaults=_tool_call_defaults(call, tools, tool_name, arguments),
             )
         except (ToolDenied, WarrantDenied, OpenAIConstraintViolation, MalformedToolCall) as e:
             self._record_decision(tool_name, arguments, e)
@@ -1394,7 +1468,7 @@ class GuardedCompletions:
         except Exception:
             logger.warning("Control plane emission failed for '%s'; audit event lost", tool_name, exc_info=True)
 
-    def _guard_stream(self, stream: Iterator) -> Iterator:
+    def _guard_stream(self, stream: Iterator, tools: Optional[Mapping[str, Any]] = None) -> Iterator:
         """Buffer-verify-emit pattern for streaming responses.
 
         SECURITY: This is the critical TOCTOU protection. We MUST:
@@ -1447,7 +1521,7 @@ class GuardedCompletions:
             for index, buffer in buffers.items():
                 try:
                     key = self._verify_call(
-                        buffer.name, buffer.kind, buffer.arguments_buffer, buffer.id, reservations
+                        buffer.name, buffer.kind, buffer.arguments_buffer, buffer.id, reservations, tools=tools
                     )
                     if key is not None:
                         keys[index] = key
@@ -1626,9 +1700,12 @@ class GuardedCompletions:
         Equivalent to ``await create(...)`` on an async client.
         """
         stream = kwargs.get("stream", False)
-        return await self._guard_awaitable(self._original.create(*args, **kwargs), stream)
+        tools = _request_tool_schemas(kwargs)
+        return await self._guard_awaitable(self._original.create(*args, **kwargs), stream, tools)
 
-    async def _guard_stream_async(self, stream: AsyncIterator) -> AsyncIterator:
+    async def _guard_stream_async(
+        self, stream: AsyncIterator, tools: Optional[Mapping[str, Any]] = None
+    ) -> AsyncIterator:
         """Async buffer-verify-emit pattern for streaming responses.
 
         SECURITY: Same TOCTOU protection as sync version.
@@ -1663,7 +1740,7 @@ class GuardedCompletions:
             for index, buffer in buffers.items():
                 try:
                     key = await self._verify_call_async(
-                        buffer.name, buffer.kind, buffer.arguments_buffer, buffer.id, reservations
+                        buffer.name, buffer.kind, buffer.arguments_buffer, buffer.id, reservations, tools=tools
                     )
                     if key is not None:
                         keys[index] = key
@@ -1756,24 +1833,29 @@ class GuardedResponses:
                 "Use stream=False, or chat.completions.create(stream=True).",
                 "CFG_004",
             )
+        tools = _request_tool_schemas(kwargs)
         response = self._original.create(*args, **kwargs)
         if inspect.isawaitable(response):
-            return self._guard_response_async(response)
-        return self._guard_response(response)
+            return self._guard_response_async(response, tools)
+        return self._guard_response(response, tools)
 
     def parse(self, *args, **kwargs) -> Any:
         """Wrapped structured-output parse(); output items are verified like create()."""
+        tools = _request_tool_schemas(kwargs)
         response = self._original.parse(*args, **kwargs)
         if inspect.isawaitable(response):
-            return self._guard_response_async(response)
-        return self._guard_response(response)
+            return self._guard_response_async(response, tools)
+        return self._guard_response(response, tools)
 
-    async def _guard_response_async(self, awaitable: Any) -> Any:
+    async def _guard_response_async(self, awaitable: Any, tools: Optional[Mapping[str, Any]] = None) -> Any:
         """Await an async client result, then verify it."""
-        return self._guard_response(await awaitable)
+        return self._guard_response(await awaitable, tools)
 
-    def _guard_response(self, response: Any) -> Any:
-        """Verify tool calls in a Responses API response."""
+    def _guard_response(self, response: Any, tools: Optional[Mapping[str, Any]] = None) -> Any:
+        """Verify tool calls in a Responses API response.
+
+        ``tools`` holds the parameter schemas the request declared, by tool name.
+        """
         # Responses API uses response.output for tool calls
         if not hasattr(response, "output"):
             return response
@@ -1791,7 +1873,7 @@ class GuardedResponses:
             for item in output:
                 if _is_app_executed_item(item):
                     try:
-                        self._verify_function_call(item, reservations)
+                        self._verify_function_call(item, reservations, tools)
                         verified_items.append(item)
                     except (ToolDenied, WarrantDenied, OpenAIConstraintViolation) as e:
                         self._handle_denial(e)
@@ -1811,7 +1893,12 @@ class GuardedResponses:
 
         return response
 
-    def _verify_function_call(self, item: Any, reservations: Optional[List[Any]] = None) -> None:
+    def _verify_function_call(
+        self,
+        item: Any,
+        reservations: Optional[List[Any]] = None,
+        tools: Optional[Mapping[str, Any]] = None,
+    ) -> None:
         """Verify an app-executed Responses item (function, custom, shell, patch, computer...)."""
         tool_name = getattr(item, "name", "") or getattr(item, "type", "") or ""
         arguments: Dict[str, Any] = {}
@@ -1834,6 +1921,7 @@ class GuardedResponses:
                 self._approvals,
                 warrant_chain=self._warrant_chain,
                 _reservations=reservations,
+                defaults=_tool_call_defaults(item, tools, tool_name, arguments),
             )
             _attach_idempotency_key(item, key)
             self._emit_audit(tool_name, arguments, "ALLOW", "passed all checks")
@@ -3360,6 +3448,7 @@ def _tenuo_tool_input_guardrail() -> Any:
         from ._arg_types import argument_type_mismatches, tool_input_schema
 
         mismatched: List[str] = []
+        tool_defaults: Dict[str, Any] = {}
         try:
             agent = getattr(data, "agent", None)
             if agent is None:
@@ -3372,6 +3461,7 @@ def _tenuo_tool_input_guardrail() -> Any:
             if candidate is None:
                 raise OpenAIConfigurationError("Cannot resolve the invoked tool's input schema", "CFG_006")
             mismatched = argument_type_mismatches(tool_input_schema(candidate), arguments)
+            tool_defaults = _schema_defaults(tool_input_schema(candidate), arguments)
         except Exception:
             return _deny(guard, on_denial, tool_name, arguments, "cannot resolve or check the tool input schema", "tier1")
         if mismatched:
@@ -3396,6 +3486,7 @@ def _tenuo_tool_input_guardrail() -> Any:
                 guard.approval_handler,
                 guard.approvals,
                 warrant_chain=guard.warrant_chain,
+                defaults=tool_defaults,
             )
         except WarrantDenied as e:
             return _deny(guard, on_denial, tool_name, arguments, str(e), "tier2")

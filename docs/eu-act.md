@@ -212,7 +212,7 @@ Article 12 requires high-risk AI systems to log events automatically to enable p
 
 ### How Tenuo helps
 
-Every authorization decision is a cryptographically signed receipt: every allow, every deny, every human approval. These records come from enforcement itself rather than a separate logging system, so they are complete by construction. An operation cannot execute without generating a record. The receipt includes the warrant chain, the tool called, the arguments presented, and the verification outcome.
+Every authorization decision is a cryptographically signed receipt: every allow, every deny, every human approval. These records come from enforcement itself rather than a separate logging system, so they are complete by construction. An operation cannot execute without generating a record. The signature covers the warrant chain, the tool called, the verification outcome, the time and the request ID. The HTTP authorizer also signs a hash of the arguments it checked, so a stored receipt can be matched to the exact call. The arguments themselves and the reason for a refusal are recorded with the receipt, outside the signature.
 
 This covers the authorization dimension of Article 12 automatically. Unlike a separate audit pipeline, the authorization log cannot be selectively disabled without disabling enforcement — there is no logging path to misconfigure independently.
 

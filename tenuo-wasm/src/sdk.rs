@@ -713,9 +713,18 @@ impl SdkContext {
         approvals: JsValue,
         tool_allow: JsValue,
         request_id: Option<String>,
+        defaults_json: Option<String>,
     ) -> JsValue {
         self.authorize_presented_inner(
-            warrants, tool, args_json, pop, approvals, tool_allow, None, request_id,
+            warrants,
+            tool,
+            args_json,
+            pop,
+            approvals,
+            tool_allow,
+            None,
+            request_id,
+            defaults_json,
         )
     }
 
@@ -857,7 +866,7 @@ impl SdkContext {
             approvals: ApprovalDiagnosticsDto::status("not_evaluated"),
         };
 
-        let constraints = constraint_view(&args, tool, &chain);
+        let constraints = constraint_view(&args);
         if let Err(e) = leaf.check_constraints(tool, &constraints) {
             let d = deny_from_error(&e);
             out.constraints.status = "unsatisfied";
@@ -1200,7 +1209,7 @@ pub fn sdk_diagnose_constraints(
     init_panic_hook();
     let warrant = parse_warrant(wire)?;
     let args = canonical_args(&args_json).map_err(|e| JsError::new(&e))?;
-    let constraints = constraint_view(&args, tool, std::slice::from_ref(&warrant));
+    let constraints = constraint_view(&args);
     let diagnostics = warrant
         .diagnose_constraints(tool, &constraints)
         .map_err(|e| JsError::new(&e.to_string()))?;
@@ -1581,7 +1590,7 @@ impl SdkContext {
             }
         };
 
-        let constraints = constraint_view(&args, tool, &session.chain);
+        let constraints = constraint_view(&args);
         let result = match as_of {
             Some(t) => self.authorizer.check_chain_with_pop_args_as_of(
                 &session.chain,
@@ -1670,6 +1679,7 @@ impl SdkContext {
         tool_allow: JsValue,
         as_of: Option<i64>,
         request_id: Option<String>,
+        defaults_json: Option<String>,
     ) -> JsValue {
         init_panic_hook();
         let timestamp = as_of.unwrap_or_else(|| Utc::now().timestamp());
@@ -1832,7 +1842,48 @@ impl SdkContext {
             }
         };
 
-        let constraints = constraint_view(&args, tool, &chain);
+        let mut constraints = constraint_view(&args);
+        if let Some(defaults_json) = defaults_json {
+            let defaults = match canonical_args(&JsValue::from_str(&defaults_json)) {
+                Ok(defaults) => defaults,
+                Err(e) => {
+                    return self.finish_decision(
+                        &chain,
+                        tool,
+                        timestamp,
+                        &request_id,
+                        request_hash,
+                        policy_hash,
+                        DecisionDto {
+                            outcome: "deny".into(),
+                            code: Some("TENUO_CANONICALIZATION".into()),
+                            field: None,
+                            message: Some(e),
+                            args: None,
+                            tool: None,
+                            required: None,
+                            received: None,
+                            receipt: None,
+                        },
+                        Some(&signature),
+                        false,
+                        Some("canonicalization"),
+                    )
+                }
+            };
+            // Match Python: required fields still have to be sent, and only
+            // defaults of fields the leaf marks optional join the checked view.
+            // PoP and approval hashes continue to cover the original call.
+            for field in chain.last().expect("nonempty chain").optional_fields(tool) {
+                if !args.contains_key(field) {
+                    if let Some(value) = defaults.get(field) {
+                        if !matches!(value, ConstraintValue::Null) {
+                            constraints.insert(field.to_owned(), value.clone());
+                        }
+                    }
+                }
+            }
+        }
         let result = match as_of {
             Some(t) => self.authorizer.check_chain_with_pop_args_as_of(
                 &chain,
@@ -2520,6 +2571,9 @@ pub(crate) fn deny_from_error(e: &Error) -> DecisionDto {
     }
 }
 
+// `IntegerNotInRange` is left out on purpose: it comes from checking a chain's
+// links, which happens before the proof is verified, so a receipt for it must
+// not claim possession.
 fn pop_established_before_error(e: &Error) -> bool {
     matches!(
         e,
@@ -2762,7 +2816,7 @@ pub(crate) fn map_code(e: &Error) -> &'static str {
         Error::SignatureInvalid(msg) if msg.contains("Proof-of-Possession") => "TENUO_INVALID_POP",
         Error::MissingSignature(_) => "TENUO_INVALID_POP",
         Error::SignatureInvalid(_) => "TENUO_SIGNATURE_INVALID",
-        Error::DepthExceeded(_, _) => "TENUO_DEPTH_EXCEEDED",
+        Error::DepthExceeded(_, _) | Error::IssueDepthExceeded { .. } => "TENUO_DEPTH_EXCEEDED",
         Error::ChainVerificationFailed(_)
         | Error::MonotonicityViolation(_)
         | Error::DelegationAuthorityError { .. }
@@ -2779,6 +2833,7 @@ pub(crate) fn map_code(e: &Error) -> &'static str {
         | Error::PathNotContained { .. }
         | Error::InvalidPath { .. }
         | Error::ValueNotInRange { .. }
+        | Error::IntegerNotInRange { .. }
         | Error::UrlMismatch { .. }
         | Error::UrlNotSafe { .. } => "TENUO_CONSTRAINT_VIOLATION",
         Error::Unauthorized(_) => "TENUO_TOOL_NOT_AUTHORIZED",
@@ -2862,39 +2917,14 @@ fn canonical_args(value: &JsValue) -> Result<HashMap<String, ConstraintValue>, S
     js_to_args(value)
 }
 
-/// Preserve optional values from every presented policy. Required-only fields
-/// retain legacy null normalization; the proof always covers all raw values.
-fn constraint_view(
-    args: &HashMap<String, ConstraintValue>,
-    tool: &str,
-    chain: &[Warrant],
-) -> HashMap<String, ConstraintValue> {
-    args.iter()
-        .filter_map(|(key, value)| match value {
-            _ if chain
-                .iter()
-                .any(|warrant| warrant.optional_fields(tool).any(|field| field == key)) =>
-            {
-                Some((key.clone(), value.clone()))
-            }
-            ConstraintValue::Null => None,
-            ConstraintValue::List(items) => {
-                Some((key.clone(), ConstraintValue::List(clean_nulls(items))))
-            }
-            other => Some((key.clone(), other.clone())),
-        })
-        .collect()
-}
-
-fn clean_nulls(items: &[ConstraintValue]) -> Vec<ConstraintValue> {
-    items
-        .iter()
-        .filter_map(|item| match item {
-            ConstraintValue::Null => None,
-            ConstraintValue::List(nested) => Some(ConstraintValue::List(clean_nulls(nested))),
-            other => Some(other.clone()),
-        })
-        .collect()
+/// The arguments the warrant and the host's own limits are checked against:
+/// the call exactly as the handler receives it and as the proof covers it.
+///
+/// A null is a value like any other. An argument given as null is checked
+/// under its name, and a null inside a list is checked in its place, so the
+/// decision is never made over a different call than the one that runs.
+fn constraint_view(args: &HashMap<String, ConstraintValue>) -> HashMap<String, ConstraintValue> {
+    args.clone()
 }
 
 fn canonical_token(bytes: &[u8]) -> String {
@@ -3312,6 +3342,40 @@ mod constraint_expr_tests {
             let err = constraint_from_expr(&expr).unwrap_err();
             assert_eq!(err, expected, "{expr}");
         }
+    }
+}
+
+#[cfg(test)]
+mod error_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_chain_link_does_not_claim_possession() {
+        // Raised while a chain's links are checked, before the proof is verified.
+        let refused = Error::IntegerNotInRange {
+            value: 9_007_199_254_740_993,
+            min: None,
+            max: Some(9_007_199_254_740_992.0),
+        };
+        assert!(!pop_established_before_error(&refused));
+        assert_eq!(map_code(&refused), "TENUO_CONSTRAINT_VIOLATION");
+        // A refusal of the call's own arguments comes after the proof.
+        assert!(pop_established_before_error(
+            &Error::ConstraintNotSatisfied {
+                field: "amount".to_string(),
+                reason: "out of range".to_string(),
+            }
+        ));
+    }
+
+    #[test]
+    fn an_issue_depth_refusal_is_a_depth_error() {
+        let refused = Error::IssueDepthExceeded { depth: 4, max: 3 };
+        assert_eq!(map_code(&refused), "TENUO_DEPTH_EXCEEDED");
+        assert_eq!(
+            map_code(&Error::DepthExceeded(4, 3)),
+            "TENUO_DEPTH_EXCEEDED"
+        );
     }
 }
 

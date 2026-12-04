@@ -15,6 +15,8 @@ import type {
 export type McpToolResult = CallToolResult | InputRequiredResult;
 
 export type GuardToolOptions = {
+  /** Server-owned JSON defaults for omitted optional warrant fields. */
+  readonly defaults?: Readonly<Record<string, unknown>>;
   readonly allow?: AllowPolicy;
   readonly onReceipt?: (receipt: string) => void | Promise<void>;
   readonly nonceStore?: NonceStore;
@@ -188,6 +190,7 @@ async function runGuarded(
   let authorized: Record<string, unknown>;
   try {
     authorized = await tenuo.mcp.verify(name, args, requestMeta(ctx), {
+      ...(options?.defaults !== undefined ? { defaults: options.defaults } : {}),
       ...(options?.allow !== undefined ? { allow: options.allow } : {}),
       ...(options?.onReceipt !== undefined ? { onReceipt: options.onReceipt } : {}),
       ...(options?.nonceStore !== undefined ? { nonceStore: options.nonceStore } : {}),
@@ -240,6 +243,7 @@ function isServerContext(value: unknown): boolean {
 }
 
 const GUARD_OPTION_KEYS = new Set([
+  "defaults",
   "allow",
   "onReceipt",
   "nonceStore",
@@ -254,6 +258,7 @@ const REGISTER_KEYS = new Set([
   "annotations",
   "icons",
   "_meta",
+  "defaults",
   "allow",
   "onReceipt",
   "nonceStore",
@@ -276,6 +281,7 @@ function assertRegisterConfig(config: object): void {
 
 function tenuoOptions(config: GuardToolOptions): GuardToolOptions {
   return {
+    ...(config.defaults !== undefined ? { defaults: config.defaults } : {}),
     ...(config.allow !== undefined ? { allow: config.allow } : {}),
     ...(config.onReceipt !== undefined ? { onReceipt: config.onReceipt } : {}),
     ...(config.nonceStore !== undefined ? { nonceStore: config.nonceStore } : {}),
@@ -320,7 +326,7 @@ function isGuardOptions(value: unknown): value is GuardToolOptions {
   const hasNonce = "nonceStore" in record && record.nonceStore !== null && typeof record.nonceStore === "object";
   const hasStoreError = "onNonceStoreError" in record && typeof record.onNonceStoreError === "function";
   const hasHandlerError = "onHandlerError" in record && typeof record.onHandlerError === "function";
-  return keys.length === 0 || hasAllow || hasReceipt || hasNonce || hasStoreError || hasHandlerError;
+  return keys.includes("defaults") || keys.length === 0 || hasAllow || hasReceipt || hasNonce || hasStoreError || hasHandlerError;
 }
 
 function isTaskHandler(value: unknown): boolean {

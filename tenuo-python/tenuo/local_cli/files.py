@@ -22,6 +22,10 @@ class DocumentError(ValueError):
     """A local document cannot be interpreted safely."""
 
 
+class MissingFile(DocumentError, FileNotFoundError):
+    """A file the workspace needs is not there. The message says how to create it."""
+
+
 class Refused(DocumentError):
     """An explicit operation was refused without changing authority."""
 
@@ -47,19 +51,88 @@ class StrictLoader(yaml.SafeLoader):
         return result
 
 
+def expand(path):
+    """``path`` with a leading ``~`` expanded."""
+    try:
+        return Path(path).expanduser()
+    except RuntimeError:
+        # "~user" for a user this machine does not have.
+        raise DocumentError(f"{path}: no such home directory") from None
+
+
 def read_bytes(path):
-    with Path(path).expanduser().open("rb") as stream:
+    path = expand(path)
+    with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
         raise DocumentError(f"{path}: file exceeds 4 MiB")
     return raw
 
 
+# Only plain decimal numbers, true/false and null are typed; every other scalar is
+# a string. YAML 1.1 would read `NO` as false, `0123` as 83 and `2026-01-01` as a
+# date, and a template that pins such a value must get the text that was written.
+# A float may carry a signed exponent after its decimal point (`1.0e-07`): that is
+# how this library writes a very small or large one, so what it writes reads back.
+# `1e3` and `1234e56`, which could be an ID, stay strings.
+StrictLoader.yaml_implicit_resolvers = {}
+StrictLoader.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+StrictLoader.add_implicit_resolver("tag:yaml.org,2002:int", re.compile(r"^[-+]?(?:0|[1-9][0-9]*)$"), list("-+0123456789"))
+StrictLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:float", re.compile(r"^[-+]?(?:0|[1-9][0-9]*)\.[0-9]+(?:[eE][-+][0-9]+)?$"), list("-+0123456789")
+)
+StrictLoader.add_implicit_resolver("tag:yaml.org,2002:null", re.compile(r"^(?:~|null|Null|NULL|)$"), ["~", "n", "N", ""])
+
+
+def names_a_file(value):
+    """Whether ``value`` is the path of a file.
+
+    A path this user may not look at is an error, never an inline value or a
+    missing file.
+    """
+    import stat
+
+    try:
+        mode = os.stat(os.path.expanduser(value)).st_mode
+    except PermissionError as exc:
+        raise DocumentError(f"{value}: {exc.strerror}") from None
+    except (OSError, ValueError):
+        # Not there, or too long or not valid as a path: an inline value.
+        return False
+    return stat.S_ISREG(mode)
+
+
+def read_if_file(value):
+    """The text of the file ``value`` names, or None when it names no file.
+
+    A file that exists but cannot be read is an error, never an inline value.
+    """
+    if not names_a_file(value):
+        return None
+    try:
+        return Path(os.path.expanduser(value)).read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise DocumentError(f"{value}: not a text file") from None
+    except OSError as exc:
+        raise DocumentError(f"{value}: {exc.strerror or 'cannot be read'}") from None
+
+
+def meant_as_path(text):
+    """Whether an inline value can only be a mistyped path.
+
+    Warrants and receipts are long and written in hex or base64, so a short
+    value, or one with other characters, was meant to name a file.
+    """
+    return len(text) < 128 or re.search(r"[^A-Za-z0-9+/=_-]", text) is not None
+
+
 def load_yaml(path):
     try:
         data = yaml.load(read_bytes(path), Loader=StrictLoader)
     except yaml.YAMLError as exc:
-        raise DocumentError(f"{path}: invalid YAML") from exc
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark is not None else ""
+        raise DocumentError(f"{path}: invalid YAML{where}") from exc
     if not isinstance(data, dict):
         raise DocumentError(f"{path}: expected a YAML mapping")
     return data
@@ -79,7 +152,7 @@ def fields(data, allowed, required=(), where="document"):
 
 def publish(path, data, *, replace=False):
     """Publish complete bytes with mode 0600; never clobber by default."""
-    path = Path(path).expanduser()
+    path = expand(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
@@ -92,7 +165,10 @@ def publish(path, data, *, replace=False):
                 raise DocumentError(f"{path}: refusing to replace a symlink")
             os.replace(temporary, path)
         else:
-            os.link(temporary, path)
+            try:
+                os.link(temporary, path)
+            except FileExistsError:
+                raise FileExistsError(f"{path}: already exists; it was not overwritten") from None
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -129,7 +205,7 @@ def load_signing_key(path):
     from tenuo import SigningKey
     from tenuo.keys import load_signing_key_from_file
 
-    resolved = Path(path).expanduser().resolve(strict=True)
+    resolved = expand(path).resolve(strict=True)
     if resolved.suffix.lower() == ".pub":
         raise DocumentError("signing key input points to a public .pub file; use its private .key file")
     raw = read_bytes(resolved)
@@ -143,10 +219,13 @@ def load_signing_key(path):
 def load_public_key(path):
     from tenuo import PublicKey
 
-    resolved = Path(path).expanduser().resolve(strict=True)
+    resolved = expand(path).resolve(strict=True)
     if resolved.suffix.lower() == ".key":
         raise DocumentError("public key input points to a private .key file; use its .pub file")
-    text = read_bytes(resolved).decode().strip()
+    try:
+        text = read_bytes(resolved).decode().strip()
+    except UnicodeDecodeError:
+        raise DocumentError(f"{path}: expected a public key in base64, hex or PEM") from None
     if text and "PRIVATE KEY" in text.splitlines()[0]:
         raise DocumentError("private-key PEM cannot be used as public key input")
     if resolved.suffix.lower() != ".pub" and not text.startswith("-----BEGIN PUBLIC KEY-----"):
@@ -175,7 +254,10 @@ def check_public_material(signing_key, public_keys):
 def read_revocation_list(path):
     from tenuo import SignedRevocationList
 
-    raw = read_bytes(path)
+    try:
+        raw = read_bytes(path)
+    except FileNotFoundError:
+        raise MissingFile(f"{path}: no revocation list") from None
     try:
         return SignedRevocationList.from_bytes(raw)
     except Exception:

@@ -140,3 +140,52 @@ def test_local_client_always_presents_its_warrant(local_mcp):
     for injection in (False, "none"):
         with pytest.raises(ValueError):
             SecureMCPClient.local(path=workspace.path, warrant=path, command="x", inject_warrant=injection)
+
+
+@pytest.mark.asyncio
+async def test_a_client_call_that_is_held_or_revoked_leaves_a_receipt(local_mcp, tmp_path):
+    import tenuo_core
+    from tenuo.approval import ApprovalRequired
+    from tenuo.exceptions import RevokedError
+
+    workspace, path, document = local_mcp
+    document["approvals"] = {
+        "keys": [str(workspace.path / "keys" / "approver.pub")],
+        "required": {"refund": {"unless": {"amount_cents": "1..5000"}}},
+    }
+    warrant = WarrantTemplate(document).mint(workspace.signing_key("issuer"), workspace.public_key("agent"))
+    publish(path, (encode_chain([warrant]) + "\n").encode(), replace=True)
+    script = tmp_path / "server.py"
+    marker = tmp_path / "effects.txt"
+    script.write_text(
+        "from pathlib import Path\nfrom fastmcp import FastMCP\n"
+        "from tenuo.mcp import MCPVerifier, TenuoMiddleware\n"
+        f"server = FastMCP('local-test', middleware=[TenuoMiddleware(MCPVerifier.local(path={str(workspace.path)!r}))])\n"
+        "@server.tool()\ndef refund(order_id: str, amount_cents: int) -> str:\n"
+        f"    with Path({str(marker)!r}).open('a') as out: out.write(str(amount_cents) + '\\n')\n"
+        "    return 'refunded'\nserver.run(show_banner=False)\n"
+    )
+    async with SecureMCPClient.local(
+        path=workspace.path, warrant=path, command=sys.executable, args=[str(script)], env=dict(os.environ)
+    ) as client:
+        await client.call_tool("refund", {"order_id": "A-1001", "amount_cents": 500})
+        # Gated, with no approvals and no approval handler: it does not reach the server.
+        # A whole-number float is normalised before it is signed; the receipt must commit
+        # to the same arguments as the approval request, or the two cannot be matched.
+        with pytest.raises(ApprovalRequired) as held:
+            await client.call_tool("refund", {"order_id": "A-1001", "amount_cents": 9000.0})
+        update_revocations(workspace.path / "revocations.srl", workspace.signing_key("issuer"), [warrant.id])
+        with pytest.raises(RevokedError):
+            await client.call_tool("refund", {"order_id": "A-1001", "amount_cents": 500})
+    assert marker.read_text().splitlines() == ["500"]
+    # The server here holds no key, so every receipt in the file is the client's.
+    lines = (workspace.path / "receipts.jsonl").read_text().splitlines()
+    payloads = [tenuo_core.verify_receipt(json.loads(line)["receipt"]) for line in lines]
+    assert [(p.outcome, p.decision_code) for p in payloads] == [
+        ("allow", None),
+        ("deny", "approval-required"),
+        ("deny", "warrant-revoked"),
+    ]
+    committed, requested = payloads[1].request_hash, held.value.request.request_hash
+    as_hex = lambda value: value if isinstance(value, str) else bytes(value).hex()  # noqa: E731
+    assert as_hex(committed) == as_hex(requested)

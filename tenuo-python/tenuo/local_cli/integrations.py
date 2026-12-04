@@ -1,9 +1,21 @@
 """Optional framework factories; imports happen only for the selected adapter."""
 
 
+def _requested(held, arguments):
+    """The arguments an approval request was made for.
+
+    The SDK may normalise them before hashing the request (a whole-number float
+    becomes an integer). A receipt for the held call commits to these, so it
+    carries the same request hash as the approval request it belongs to.
+    """
+    requested = getattr(getattr(held, "request", None), "arguments", None)
+    return requested if isinstance(requested, dict) else arguments
+
+
 def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
     from contextvars import ContextVar
 
+    from tenuo.approval import ApprovalRequired
     from tenuo.langchain import TenuoTool
     from .files import DocumentError
     from .runtime import LocalAuthority
@@ -20,18 +32,25 @@ def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
             return list(current.get().roots)
 
         def _check_authorization(self, arguments):
-            with authority.scope() as snapshot:
+            with authority.scope(self.name, arguments) as snapshot:
                 token = current.set(snapshot)
                 try:
                     super()._check_authorization(arguments)
+                except ApprovalRequired as held:
+                    # Held with no one to approve it: the call does not run, so record that.
+                    authority.record_refusal(snapshot, self.name, _requested(held, arguments), "approval_required")
+                    raise
                 finally:
                     current.reset(token)
 
         async def _acheck_authorization(self, arguments):
-            with authority.scope() as snapshot:
+            with authority.scope(self.name, arguments) as snapshot:
                 token = current.set(snapshot)
                 try:
                     await super()._acheck_authorization(arguments)
+                except ApprovalRequired as held:
+                    authority.record_refusal(snapshot, self.name, _requested(held, arguments), "approval_required")
+                    raise
                 finally:
                     current.reset(token)
 
@@ -39,6 +58,7 @@ def local_langchain_tool(tool, *, path=None, warrant, key="agent", **kwargs):
 
 
 def local_mcp_client(*, path=None, warrant, key="agent", **kwargs):
+    from tenuo.approval import ApprovalRequired
     from tenuo.mcp.client import SecureMCPClient
     from .files import DocumentError
     from .runtime import LocalAuthority
@@ -54,8 +74,13 @@ def local_mcp_client(*, path=None, warrant, key="agent", **kwargs):
         async def call_tool(self, tool_name, arguments, warrant_context=True, inject_warrant=None, *args, **options):
             if not warrant_context or not (inject_warrant is None or inject_warrant is True or inject_warrant == "argument"):
                 raise DocumentError("local MCP calls cannot disable warrant enforcement or presentation")
-            with authority.scope():
-                return await super().call_tool(tool_name, arguments, True, inject_warrant, *args, **options)
+            with authority.scope(tool_name, arguments) as snapshot:
+                try:
+                    return await super().call_tool(tool_name, arguments, True, inject_warrant, *args, **options)
+                except ApprovalRequired as held:
+                    # Held with no one to approve it: the call was not sent, so record that.
+                    authority.record_refusal(snapshot, tool_name, _requested(held, arguments), "approval_required")
+                    raise
 
         def create_protected_tool(self, mcp_tool):
             # Route through call_tool so the workspace is reloaded for this path too.

@@ -73,6 +73,14 @@ def test_whole_tool_gate(tmp_path, document):
         ["one", "two"],
         "any",
         {"subpath": "/data"},
+        5,
+        1.5,
+        True,
+        False,
+        [1, 2],
+        [True, "a", 3],
+        {"exact": 5},
+        {"optional": 5},
     ],
 )
 def test_supported_constraint_forms(document, value):
@@ -84,9 +92,16 @@ def test_supported_constraint_forms(document, value):
     "value",
     [
         None,
-        True,
-        1,
+        2**54,
+        float("inf"),
         [],
+        [1, None],
+        {"exact": None},
+        {"exact": 2**54},
+        10**400,
+        {"exact": 10**400},
+        [1, 10**400],
+        {"range": {"min": 10**400}},
         {"range": {"min": 5, "max": 1}},
         {"range": {"min": float("nan")}},
         {"range": {"min": 2**54}},
@@ -141,3 +156,67 @@ def test_template_commands_work_without_initialized_workspace(tmp_path, capsys):
     assert main(["template", "show", "--file", str(path), "--expanded"]) == 0
     assert "signed: false" in capsys.readouterr().out
     assert main(["template", "new", "--out", str(path)]) == 1
+
+
+def test_a_bare_number_or_boolean_is_that_exact_value(document):
+    document["capabilities"] = {"tool": {"count": 5, "dry_run": True, "label": "5", "level": [1, 2]}}
+    key = SigningKey.generate()
+    warrant = WarrantTemplate(document).mint(key, key.public_key)
+
+    def allowed(**change):
+        call = {"count": 5, "dry_run": True, "label": "5", "level": 1, **change}
+        return warrant.check_constraints("tool", call) is None
+
+    assert allowed() and allowed(count=5.0) and allowed(level=2)
+    # A number is not the string that looks like it, and true is not 1.
+    assert not allowed(count="5") and not allowed(count=6) and not allowed(count=True)
+    assert not allowed(dry_run=False) and not allowed(dry_run=1) and not allowed(dry_run="true")
+    assert not allowed(label=5) and not allowed(level=3) and not allowed(level="1")
+
+
+def test_only_plain_numbers_and_true_false_are_typed_in_yaml(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text(
+        "version: 2\nttl: 30m\ncapabilities:\n  tool:\n"
+        "    country: NO\n    answer: yes\n    code: 0123\n    day: 2026-01-01\n    big: 1_000\n"
+        "    sci: 1e3\n    count: 5\n    ratio: 0.5\n    flag: true\n    quoted: \"5\"\n"
+    )
+    arguments = WarrantTemplate.load(path).document["capabilities"]["tool"]
+    assert arguments == {
+        "country": "NO",
+        "answer": "yes",
+        "code": "0123",
+        "day": "2026-01-01",
+        "big": "1_000",
+        "sci": "1e3",
+        "count": 5,
+        "ratio": 0.5,
+        "flag": True,
+        "quoted": "5",
+    }
+    assert type(arguments["count"]) is int and arguments["flag"] is True
+
+
+@pytest.mark.parametrize("value", [1e-07, 0.5, 1e15, 123456789.123, -2.5e-10, 100.0, 5, -3, True, False])
+def test_a_number_written_by_this_library_reads_back_as_that_number(value, tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text(yaml.safe_dump({"version": 2, "ttl": "30m", "capabilities": {"tool": {"arg": value}}}))
+    read = WarrantTemplate.load(path).document["capabilities"]["tool"]["arg"]
+    assert read == value and type(read) is type(value)
+
+
+def test_an_exponent_without_a_decimal_point_stays_text(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text("version: 2\nttl: 30m\ncapabilities:\n  tool:\n    commit: 1234e56\n    short: 1e3\n")
+    assert WarrantTemplate.load(path).document["capabilities"]["tool"] == {"commit": "1234e56", "short": "1e3"}
+
+
+def test_errors_name_the_argument_and_the_line(document, tmp_path):
+    document["capabilities"] = {"refund": {"order_id": "A-1", "amount": {"range": {"min": 5, "max": 1}}}}
+    with pytest.raises(DocumentError, match=r"^capabilities\.refund\.amount: range min must not exceed max$"):
+        WarrantTemplate(document)
+
+    path = tmp_path / "bad.yaml"
+    path.write_text("version: 2\nttl: 30m\ncapabilities:\n  tool: [unclosed\n")
+    with pytest.raises(DocumentError, match=r"invalid YAML at line \d+$"):
+        WarrantTemplate.load(path)

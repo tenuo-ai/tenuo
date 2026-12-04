@@ -100,6 +100,7 @@ export async function verifyPresented(
     approvals,
     options?.allow,
     options?.requestId,
+    options?.defaults === undefined ? undefined : serializeDefaults(options.defaults),
   );
   // Rust already signed this envelope. Emit before the nonce store can
   // refuse a replay — otherwise an attacker leaves no audit artifact.
@@ -156,6 +157,7 @@ export function createMcp(context: WasmContext, decide: Decide, host?: object): 
       }
       return async (args, extra) => {
         const authorized = await mcp.verify(name, args, extra?._meta ?? extra?.meta, {
+          ...(policy?.defaults !== undefined ? { defaults: policy.defaults } : {}),
           ...(policy?.allow !== undefined ? { allow: policy.allow } : {}),
           ...(policy?.onReceipt !== undefined ? { onReceipt: policy.onReceipt } : {}),
           ...(policy?.nonceStore !== undefined ? { nonceStore: policy.nonceStore } : {}),
@@ -170,6 +172,59 @@ export function createMcp(context: WasmContext, decide: Decide, host?: object): 
     },
   };
   return mcp;
+}
+
+// Defaults must be concrete JSON values: JSON.stringify must not silently drop
+// a computed/undefined default or turn a non-finite number into null.
+function serializeDefaults(defaults: Readonly<Record<string, unknown>>): string {
+  const seen = new Set<object>();
+  function serialize(value: unknown, depth: number): string {
+    if (value === null || typeof value === "string" || typeof value === "boolean"
+        || (typeof value === "number" && Number.isFinite(value))) return JSON.stringify(value);
+    const array = Array.isArray(value);
+    if (typeof value !== "object" || depth > 32 || seen.has(value)
+        || (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)
+          && Object.getPrototypeOf(value) !== null)
+        || "toJSON" in value) {
+      throw new TenuoConfigurationError("tool defaults must be concrete JSON values; send computed defaults explicitly");
+    }
+    seen.add(value);
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    for (const key of Reflect.ownKeys(descriptors)) {
+      const descriptor = Reflect.get(descriptors, key) as PropertyDescriptor;
+      if (typeof key !== "string" || !("value" in descriptor)
+          || (!descriptor.enumerable && !(array && key === "length"))) {
+        throw new TenuoConfigurationError("tool defaults must contain only enumerable data properties");
+      }
+    }
+    // Serialize descriptor values directly. Never re-read the original object
+    // or let JSON.stringify invoke an accessor or serialization hook on it.
+    let text: string;
+    if (array) {
+      const length = descriptors.length!.value as number;
+      if (Object.keys(descriptors).length !== length + 1) {
+        throw new TenuoConfigurationError("tool defaults must contain dense JSON arrays");
+      }
+      const items: string[] = [];
+      for (let index = 0; index < length; index++) {
+        const descriptor = descriptors[String(index)];
+        if (descriptor === undefined) {
+          throw new TenuoConfigurationError("tool defaults must contain dense JSON arrays");
+        }
+        items.push(serialize(descriptor.value, depth + 1));
+      }
+      text = `[${items.join(",")}]`;
+    } else {
+      text = `{${Object.entries(descriptors).map(([key, descriptor]) =>
+        `${JSON.stringify(key)}:${serialize(descriptor.value, depth + 1)}`).join(",")}}`;
+    }
+    seen.delete(value);
+    return text;
+  }
+  if (defaults === null || typeof defaults !== "object" || Array.isArray(defaults)) {
+    throw new TenuoConfigurationError("tool defaults must be a JSON object");
+  }
+  return serialize(defaults, 0);
 }
 
 /** A private immutable input snapshot, not an authorization token. */
@@ -223,8 +278,9 @@ function tenuoEnvelope(
   return presentedEnvelope(block);
 }
 
-const HANDLER_POLICY_KEYS = new Set(["allow", "onReceipt", "nonceStore", "onNonceStoreError"]);
+const HANDLER_POLICY_KEYS = new Set(["defaults", "allow", "onReceipt", "nonceStore", "onNonceStoreError"]);
 const VERIFY_OPTION_KEYS = new Set([
+  "defaults",
   "allow",
   "onReceipt",
   "nonceStore",
@@ -258,7 +314,7 @@ function isHandlerPolicy(value: unknown): value is McpHandlerPolicy {
   const hasReceipt = "onReceipt" in record && typeof record.onReceipt === "function";
   const hasNonce = "nonceStore" in record && record.nonceStore !== null && typeof record.nonceStore === "object";
   const hasStoreError = "onNonceStoreError" in record && typeof record.onNonceStoreError === "function";
-  return keys.length === 0 || hasAllow || hasReceipt || hasNonce || hasStoreError;
+  return keys.includes("defaults") || keys.length === 0 || hasAllow || hasReceipt || hasNonce || hasStoreError;
 }
 
 function admitPop(

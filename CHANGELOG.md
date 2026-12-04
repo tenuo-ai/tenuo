@@ -7,26 +7,107 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **HTTP authorizer start-up:** an authorizer connected to a control plane is
+  not ready until it has fetched the signed revocation list, which it does
+  right after registering. Use `/ready` as the readiness probe, as the chart
+  and the shipped manifests do. If the control plane is unreachable when a pod
+  starts, the pod stays not ready; `TENUO_REVOCATION_STARTUP_GRACE=60` restores
+  the earlier behaviour.
+
 ### Added
 - **Local workspace in the `tenuo` command.** `tenuo init --dev` creates `~/.tenuo` with separate issuer, agent and approver keys, trusted issuers and a signed revocation list. `tenuo key`, `trust`, `revocations`, `template` and `warrant` manage it, and `tenuo doctor` checks it. See `docs/local-cli.md`.
 - **YAML warrant templates.** `tenuo.WarrantTemplate` and `tenuo template` describe tools, argument limits, lifetime and approval gates in a file; `tenuo warrant issue` signs a warrant from one.
 - **`TenuoTool.local`, `SecureMCPClient.local` and `MCPVerifier.local`** load the warrant, key, trust and revocations from the workspace before each call.
-- **`tenuo discover --format template`** drafts a YAML warrant template from recorded calls, ready for `tenuo warrant issue`.
+- **`tenuo discover` drafts a YAML warrant template** from recorded calls, ready for `tenuo warrant issue`.
+- **Optional arguments in Python.** `capability(tool, ..., _optional=["name"])` lets a call leave an argument out while still constraining it when supplied. Templates write it as `{optional: <constraint>}`, `tenuo discover` marks arguments that some recorded calls left out, and `warrant show`, `review` and `reissue` keep it.
+
+- **`tenuo warrant check` and `tenuo warrant revoke`.** `check` says whether a warrant allows one tool call, without running it, and reports when the call would need an approval. `revoke` adds a warrant to the signed revocation list by file, base64 or ID. The `warrant` commands take the warrant as a path or as base64, without `--file`.
 
 ### Changed
-- **`tenuo init` creates the workspace.** It no longer writes `TENUO_ROOT_KEY` to `.env` or generates `tenuo_config.py`. `tenuo mint` still reads `TENUO_ROOT_KEY` when you set it.
+- **Authorizer receipts name the call.** The receipt signature now also covers
+  the request ID and, for the HTTP authorizer, the request hash: the SHA-256
+  over the warrant, the tool, the arguments that were checked and the holder
+  that approvals already use. The event carries the hash as `request_hash` and
+  the canonical argument bytes as `request_args_cbor`, and
+  `tenuo::approval::request_hash_from_args_cbor` recomputes the hash from them.
+  The added fields are keys `"7"` and `"8"` of the signed payload; verify a
+  receipt against the `signing_payload` bytes it carries, as before. Rust:
+  `AuthorizationEvent` has two new public fields and `bind_request`.
+- **`tenuo init` creates the workspace.** It no longer writes `TENUO_ROOT_KEY` to `.env` or generates `tenuo_config.py`.
+- **One set of warrant commands.** `tenuo decode` is now `tenuo warrant show` and `tenuo validate` is now `tenuo warrant check`; the older spellings still run and say so. Their output is the YAML or `--json` of the workspace commands, and a refused call exits 3 instead of 1. `tenuo warrant verify` names why a warrant is not valid.
+
+- **Exact numbers and booleans in templates.** `count: 5` and `dry_run: true` pin that value; lists may mix strings, numbers and `true`/`false`. Template files read only plain decimal numbers and `true`/`false` as typed values, so `NO`, `0123` and `2026-01-01` stay strings. Template errors name the tool and argument, and invalid YAML names the line.
+- **`tenuo discover` writes a warrant template by default.** `--format python` and `--format yaml` still select the older outputs. One recorded number or boolean is pinned exactly instead of written as a range.
+- **`--home` and `--json` are accepted before the command** as well as after it.
+- **Clearer refusals.** A delegation request that asks for more than its parent says what it widened. `tenuo warrant verify` and `tenuo warrant check` report a workspace with no revocation list as an error, not as a fault of the warrant. `tenuo warrant show` no longer prints empty approval gates for a warrant that carries gates for tools it does not name, such as a wildcard warrant.
+
+### Removed
+- **`tenuo mint`, `tenuo constrain` and `tenuo helper`.** Issue from a YAML template with `tenuo warrant issue`; `tenuo template new` and `tenuo discover` write a starting template. `tenuo.cli` no longer has `verify_warrant`, `inspect_warrant`, `mint_warrant`, `print_rich_warrant` or `parse_kv_args`.
 
 - **Verification applies the depth ceiling.** Decoding and chain verification now reject a warrant whose `depth` is above 64. The builders refuse it at issuance, and issuing an execution warrant from an issuer warrant now applies the same limit. Warrants issued with the SDK stay within it. A warrant built by other code with a `depth` above 64 no longer decodes or verifies.
 - **Protocol documents match the implementation.** `docs/spec/protocol-spec-v1.md` (Rev 5) and `docs/spec/wire-format-v1.md` (Rev 7) now give the signed message for proof-of-possession, approvals and revocation objects, the value shapes the encoder writes, the `*` tool entry, argument matching and approval gates. No wire bytes changed. In `docs/spec/test-vectors.md` (Rev 4), vectors A.6, A.16, A.20.1, A.22.b and A.24 have new values and A.9.2 uses type ID 200; an implementation that checks those vectors needs the new values.
 
 ### Fixed
 
+- **Receipts from the Rust SDK guard name the tool as the other SDKs do.**
+  The receipt action is the tool name, without a `tool:` prefix, so
+  `tenuo receipt verify --args` can check the request hash and the proof of
+  possession. Receipts already written keep the older form.
+- **`tenuo` command, first run.** Plain `tenuo init` prints the commands that
+  add keys and trust. A missing workspace, key or revocation list is reported
+  with the command that creates it. `tenuo warrant issue` no longer keeps a warrant in
+  the store when writing `--out` fails. `tenuo doctor` reports workspace keys
+  and no longer prints part of a signing key from the environment.
+- **Receipts from the workspace adapters.** A call refused because its warrant was revoked or expired mid-run, and a call held with no one to approve it, now leave a receipt in `TenuoTool.local` and `SecureMCPClient.local`, as they do at the gateway.
+- **LangChain audit events** carry the warrant ID in `warrant_id` instead of the bound warrant's text.
+- **`tenuo discover`** reports a missing or unreadable input and an unwritable output as an error instead of a traceback.
+- **`tenuo` command messages.** Writing over an existing file names that file. An empty path and a path under an unknown user's home are reported as such.
+- **`tenuo receipt`.** `verify` reads one line of a receipts file, and `--root`
+  and `--authorizer` take a key as hex, base64 or a `.pub` file. Unreadable
+  input raises the new `tenuo.exceptions.InvalidReceipt`.
 - **Python token budgets:** a lease service without the acquire route can
   answer 403 as well as 404. The refusal for a 403 now also says to upgrade
   the lease service, as the one for a 404 does.
 
 ### Security
 
+- **Delegation checks are stricter for URL paths, large integers in ranges and
+  the depth an issuer warrant allows.** The builder and the verifier apply the
+  same rules. A URL path with no wildcard narrows only to itself. A `Range`
+  compares an integer argument exactly, including above 2^53. A warrant issued
+  under an issuer warrant has a `max_depth` no greater than that warrant's
+  `max_issue_depth`, and a child issuer warrant keeps or lowers the limit.
+  Chains that follow these rules verify as before.
+- **HTTP authorizer:** a request whose checked fields have no single value is
+  refused with 400 and `ambiguous_request`: a JSON body that repeats a key, or
+  a query parameter or header that a route reads and the request gives more
+  than once. Behind Envoy, set `encode_raw_headers: true` when a route reads a
+  header, so a repeated header reaches the authorizer as it reaches the
+  backend; the shipped Envoy configurations now do.
+- **TypeScript:** a null argument is checked under its name like any other
+  value, and a null inside a list is checked in its place. A call that sent an
+  argument the warrant does not name as `null` was accepted before and is
+  refused now: name the argument in `allow`, or leave it out of the call.
+- **Python adapters check a tool's default for an optional argument.** When a
+  call leaves out an argument the warrant marks optional and the tool has its
+  own default for it, that default is checked against the argument's
+  constraint, and the call is refused when it does not fit. This covers FastAPI
+  query parameters, FastMCP, the MCP client, A2A skills and their own
+  constraints, Temporal activities, AutoGen, LangChain, LangGraph, CrewAI,
+  OpenAI and Google ADK; `@guard` already checked every default. A default of
+  `None` counts as left out.
+- **HTTP authorizer waits for its first revocation list.** With a control
+  plane and a trusted root configured, requests are refused with
+  `revocation_unavailable` until a signed revocation list has been accepted,
+  and `/ready` answers 503 until then. Earlier releases decided requests
+  without a list for the first 60 seconds. `--revocation-startup-grace`
+  (`TENUO_REVOCATION_STARTUP_GRACE`, seconds, default 0, at most 300) sets that
+  time.
+- **`tenuo-control`** does not print an enrollment token given in
+  `TENUO_ENROLLMENT_TOKEN`, and release builds require that variable. The
+  Kubernetes manifest reads it from the `tenuo-enrollment-token` secret.
 - Updated `curve25519-dalek` to 5.1.0 (RUSTSEC-2026-0620). The advisory
   concerns the AVX-512 backend, which Tenuo's builds do not enable.
 

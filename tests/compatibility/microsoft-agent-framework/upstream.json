@@ -1,0 +1,6 @@
+{
+  "repository": "microsoft/agent-framework",
+  "commit": "b2a0b47cfe86d2e95d2472d77bf39c2db5f09159",
+  "path": "python/samples/02-agents/middleware/task_scoped_authority_middleware.py",
+  "sha256": "12604e6703ed686944ebddf40c3de1baf9a9bfc21001a678eee66c1c887fe21a"
+}

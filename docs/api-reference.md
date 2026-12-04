@@ -971,7 +971,7 @@ Exact("production")       # Only matches "production"
 Constrains numeric values to a range.
 
 > [!WARNING]
-> **Precision Limit**: Range uses 64-bit floats. Integers larger than 2^53 (9,007,199,254,740,992) will lose precision. Use strings for Snowflake IDs.
+> **Precision Limit**: Range stores its bounds as 64-bit floats, so a bound larger than 2^53 (9,007,199,254,740,992) may not be exactly the number you wrote. An integer argument is compared with the stored bound exactly. Use strings for Snowflake IDs.
 
 ```python
 Range(min=0, max=100)     # 0 <= value <= 100
@@ -1902,88 +1902,71 @@ $ tenuo warrant issue --template orders.yaml --holder agent
 
 See [Local workspace](local-cli.md) for `key`, `trust`, `revocations`, `template` and `warrant`.
 
-### `tenuo mint`
+### `tenuo warrant show`
 
-Create a test warrant. Uses `TENUO_ROOT_KEY` from the environment. To issue from a YAML template with workspace keys, use `tenuo warrant issue`.
-
-```bash
-tenuo mint --tool <TOOL> [--tool <TOOL>...] [--ttl <TTL>]
-```
-
-| Flag | Description |
-|------|-------------|
-| `--tool`, `-t` | Tool to authorize (repeatable, required) |
-| `--ttl` | Time-to-live (default: `1h`). Examples: `1h`, `30m`, `300s` |
-
-### `tenuo decode`
-
-Decode and inspect a warrant or warrant stack. Auto-detects whether the input is a single warrant or a multi-warrant chain.
+Print what a warrant says: holder, issuer, expiry, tools and argument limits.
 
 ```bash
-tenuo decode <warrant_base64>
+tenuo warrant show <warrant-or-path>
 ```
 
-**Output:**
-```
-Warrant ID: wrt_abc123
-Issuer: pk_xyz...
-Holder: pk_abc...
-Tools: ["search", "read_file"]
-TTL: 3600s (59m remaining)
-Constraints:
-  read_file.path: Pattern("/data/*")
-```
+The warrant is given as a path to a warrant file, as base64, or as `--id ID`
+for one stored in the workspace. Add `--json` for one JSON object.
 
-### `tenuo validate`
+### `tenuo warrant check`
 
-Check if a tool call would be authorized by a warrant.
+Say whether a warrant allows one tool call, without running the tool.
 
 ```bash
-tenuo validate <WARRANT> --tool <TOOL> [--args <JSON>]
+tenuo warrant check <warrant-or-path> --tool <TOOL> [--args <JSON>]
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--tool`, `-t` | Tool name to check (required) |
-| `--args`, `-a` | Tool arguments as JSON (default: `{}`) |
+| `--args`, `-a` | Tool arguments as a JSON object (default: `{}`) |
 
-Exit codes: `0` = authorized, `1` = denied or error.
+It checks expiry, the tool and its argument limits and, when a workspace
+exists, trust and revocations. A call that would need an approval is reported
+as `approval: required`. A chain is checked against its last warrant. Proof of
+possession is not checked.
+
+Exit codes: `0` = allowed, `3` = refused (the reason is printed), `1` = error.
+
+### `tenuo warrant revoke`
+
+Add a warrant to the workspace's signed revocation list.
+
+```bash
+tenuo warrant revoke <warrant-or-path>
+tenuo warrant revoke --id <ID>
+```
+
+See [Local workspace](local-cli.md) for `warrant issue`, `verify`, `review`,
+`reissue` and `list`.
+
+> `tenuo decode` and `tenuo validate` still run, as `tenuo warrant show` and
+> `tenuo warrant check`. `tenuo mint`, `tenuo constrain` and `tenuo helper` were
+> removed: issue from a YAML template with `tenuo warrant issue`.
 
 ### `tenuo discover`
 
-Analyze audit logs and generate capability definitions. Useful for migrating existing systems to Tenuo.
+Draft a YAML warrant template from recorded tool calls. Useful for moving an existing system to Tenuo.
 
 ```bash
-tenuo discover --input <LOG_FILE> [--output FILE] [--format yaml|python|template]
+tenuo discover --input <LOG_FILE> [--output FILE] [--format template|python|yaml]
 ```
 
 **How it works:**
 
 1. Deploy your app with `mode="observe"` (logs tool calls but does not block)
 2. Run the app normally for a period
-3. Use `discover` to analyze logs and generate minimal capabilities
-4. Review and refine the generated capabilities
-5. Switch to `mode="enforce"`
-
-**Example Output (YAML):**
-
-```yaml
-capabilities:
-  search:
-    query: Pattern("*")
-  read_file:
-    path: OneOf(["/data/reports/*", "/data/docs/*"])
-  query:
-    table: OneOf(["users", "products"])
-    operation: Exact("SELECT")
-```
-
-**Warrant template (`--format template`):**
-
-`template` writes a YAML warrant template that covers the recorded calls, ready for `tenuo warrant issue`:
+3. Use `discover` to draft a template that covers the recorded calls
+4. Review and tighten the template
+5. Issue a warrant from it and switch to `mode="enforce"`
 
 ```bash
-tenuo discover --input audit.log --format template --output task.yaml
+tenuo discover --input audit.log --output task.yaml
 tenuo template validate --file task.yaml
 tenuo warrant issue --template task.yaml --holder agent
 ```
@@ -2000,15 +1983,21 @@ capabilities:
     order_id: A-1001
 ```
 
-One value is matched exactly, a few become a list, paths under one directory become a `subpath`, and numbers become a range. Only a shared absolute directory is generalised, and only when it contains every recorded path; relative paths and a shared word such as `customer-` stay an exact list. Arguments a template cannot pin are left as `any`; tighten them before issuing. An argument missing from some recorded calls is listed in a comment at the top, because a warrant requires every argument it lists. See [Local workspace](local-cli.md).
+One value is matched exactly, a few strings become a list, paths under one directory become a `subpath`, and several numbers become a range. Only a shared absolute directory is generalised, and only when it contains every recorded path; relative paths and a shared word such as `customer-` stay an exact list. Arguments a template cannot pin are left as `any`; tighten them before issuing. An argument missing from some recorded calls is marked `optional`, so the warrant allows calls with and without it. See [Local workspace](local-cli.md).
+
+`--format python` writes the same findings as builder code. `--format yaml` writes the older capability list, which no command reads.
 
 ### `tenuo receipt verify`
 
 Verify one signed authorization receipt and describe what it establishes.
 
 ```bash
-tenuo receipt verify <receipt-or-path> [--root HEX] [--authorizer HEX] [--args JSON]
+tenuo receipt verify <receipt-or-path> [--root KEY] [--authorizer KEY] [--args JSON]
 ```
+
+The receipt is given as hex or base64, as one line of a receipts file, or as a
+path to a file holding either. A key is given as hex, base64 or a path to a
+`.pub` file.
 
 ### `tenuo receipt chain`
 
@@ -2016,7 +2005,7 @@ Walk a JSONL receipt stream (as written by `FileReceiptSink` / `JournalEmitter`)
 and report missing links.
 
 ```bash
-tenuo receipt chain receipts.jsonl [--authorizer HEX] [--verbose]
+tenuo receipt chain receipts.jsonl [--authorizer KEY] [--verbose]
 ```
 
 ### `tenuo extract`

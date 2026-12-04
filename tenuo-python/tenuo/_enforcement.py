@@ -44,7 +44,7 @@ import inspect
 import logging
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, cast
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, cast
 
 if TYPE_CHECKING:
     from .approval import ApprovalHandler
@@ -2454,22 +2454,91 @@ def _publish_idempotency_key(result: EnforcementResult) -> EnforcementResult:
     return result
 
 
+# The implementations take these by position; everything else is keyword-only.
+_POSITIONAL = ("tool_name", "tool_args", "bound_warrant")
+
+
+def _check_tool_defaults(
+    args: Tuple[Any, ...], kwargs: Dict[str, Any]
+) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[EnforcementResult]]:
+    """Add the tool's defaults to the checked view of a call.
+
+    ``defaults`` maps each argument the call left out to the value the tool
+    will use for it. The default of an argument the warrant marks optional
+    joins the constraint view, so the warrant decides it as if the caller had
+    sent it. The proof of possession still covers only what the caller sent.
+
+    Returns ``(call, applied, refusal)``: the keyword arguments for the
+    implementation, the defaults that joined the check, and a denial when a
+    default cannot be read.
+    """
+    from ._defaults import defaults_to_check
+
+    if len(args) > len(_POSITIONAL):
+        raise TypeError(f"expected at most {len(_POSITIONAL)} positional arguments, got {len(args)}")
+    call = {**dict(zip(_POSITIONAL, args)), **{k: v for k, v in kwargs.items() if k != "defaults"}}
+    defaults = kwargs.get("defaults")
+    if not defaults or any(name not in call for name in _POSITIONAL):
+        return call, {}, None
+    tool_name, tool_args, bound = call["tool_name"], call["tool_args"], call["bound_warrant"]
+    signed: Dict[str, Any] = dict(call["pop_args"] if call.get("pop_args") is not None else tool_args or {})
+    checked: Dict[str, Any] = dict(
+        call["constraint_args"] if call.get("constraint_args") is not None else tool_args or {}
+    )
+    warrant = getattr(bound, "warrant", bound)
+    # Presence is judged by what the caller sent. The checked view can hold a
+    # value an extraction config supplied, which the tool itself never receives.
+    applied, refusal = defaults_to_check(warrant, tool_name, signed, defaults)
+    if refusal is not None:
+        argument, reason = refusal
+        return call, {}, EnforcementResult(
+            allowed=False,
+            tool=tool_name,
+            arguments=tool_args,
+            denial_reason=reason,
+            constraint_violated=argument,
+            error_type="constraint_violation",
+            warrant_id=getattr(warrant, "id", None),
+            presented_chain=[*(call.get("warrant_chain") or []), warrant],
+            pop_auth_args=signed,
+            authorizer=call.get("authorizer"),
+        )
+    if applied:
+        call["pop_args"] = signed
+        call["constraint_args"] = {**checked, **applied}
+    return call, applied, None
+
+
+def _note_checked_default(result: EnforcementResult, applied: Dict[str, Any]) -> EnforcementResult:
+    """Tell the caller when the refused value was the tool's default."""
+    if applied and not result.allowed:
+        from ._defaults import default_note
+
+        note = default_note(result.constraint_violated, applied)
+        if note:
+            reason = (result.denial_reason or "").rstrip()
+            result.denial_reason = f"{reason}{'' if reason.endswith('.') else '.'} {note}" if reason else note
+    return result
+
+
 @_wraps(_enforce_tool_call_impl)
 def enforce_tool_call(*args, **kwargs):
     _clear_idempotency_key()
-    return _publish_idempotency_key(
-        _apply_observe_mode(_collect_runtime_receipt(_enforce_tool_call_impl(*args, **kwargs)))
-    )
+    call, applied, refused = _check_tool_defaults(args, kwargs)
+    result = refused if refused is not None else _note_checked_default(_enforce_tool_call_impl(**call), applied)
+    return _publish_idempotency_key(_apply_observe_mode(_collect_runtime_receipt(result)))
 
 
 @_wraps(_enforce_tool_call_async_impl)
 async def enforce_tool_call_async(*args, **kwargs):
     _clear_idempotency_key()
-    return _publish_idempotency_key(
-        _apply_observe_mode(
-            _collect_runtime_receipt(await _enforce_tool_call_async_impl(*args, **kwargs))
-        )
+    call, applied, refused = _check_tool_defaults(args, kwargs)
+    result = (
+        refused
+        if refused is not None
+        else _note_checked_default(await _enforce_tool_call_async_impl(**call), applied)
     )
+    return _publish_idempotency_key(_apply_observe_mode(_collect_runtime_receipt(result)))
 
 
 def parents_from_presented_chain(
@@ -2641,8 +2710,14 @@ def verify_inbound_call(
     check_replay: bool = False,
     nonce_store: Optional[Any] = None,
     replay_admissions: Optional[Any] = None,
+    defaults: Optional[Mapping[str, Any]] = None,
 ) -> EnforcementResult:
     """Shared inbound PEP. Adapters must not call Authorizer directly.
+
+    ``defaults`` maps each argument the call left out to the value the tool
+    will use for it. The default of an argument the warrant marks optional is
+    checked as if the caller had sent it; the proof still covers only what was
+    sent.
 
     ``check_replay`` rejects a PoP signature the nonce store has already
     admitted (``nonce_store``, else the process-wide store when enabled).
@@ -2677,23 +2752,28 @@ def verify_inbound_call(
     if not callable(bind):
         raise ConfigurationError("verify_inbound_call requires a Warrant with bind()")
     bound = bind(VerificationOnlyKey())
-    result = _enforce_tool_call_impl(
-        tool_name=tool_name,
-        tool_args=tool_args,
-        bound_warrant=bound,
-        verify_mode="verify",
-        precomputed_signature=pop_signature,
-        authorizer=authorizer,
-        warrant_chain=warrant_chain or [],
-        approvals=approvals,
-        pop_args=pop_args,
-        constraint_args=constraint_args,
-        approval_handler=approval_handler,
-        consumption_store=consumption_store,
-        nonce_store=nonce_store,
-        verify_replay=check_replay,
-        replay_admissions=replay_admissions,
+    call, applied, refused = _check_tool_defaults(
+        (),
+        dict(
+            tool_name=tool_name,
+            tool_args=tool_args,
+            bound_warrant=bound,
+            verify_mode="verify",
+            precomputed_signature=pop_signature,
+            authorizer=authorizer,
+            warrant_chain=warrant_chain or [],
+            approvals=approvals,
+            pop_args=pop_args,
+            constraint_args=constraint_args,
+            approval_handler=approval_handler,
+            consumption_store=consumption_store,
+            nonce_store=nonce_store,
+            verify_replay=check_replay,
+            replay_admissions=replay_admissions,
+            defaults=defaults,
+        ),
     )
+    result = refused if refused is not None else _note_checked_default(_enforce_tool_call_impl(**call), applied)
     return _publish_idempotency_key(_apply_observe_mode(result) if apply_observe else result)
 
 

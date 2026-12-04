@@ -290,6 +290,15 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
                 logger.warning("Control plane emission failed for '%s'; audit event lost", self.name, exc_info=True)
         return True
 
+    def _tool_defaults(self, tool_input: Dict[str, Any]) -> Dict[str, Any]:
+        """Values the wrapped tool will use for arguments this call leaves out.
+
+        Recent LangChain fills them in before this check; older releases do not.
+        """
+        from ._defaults import tool_defaults
+
+        return tool_defaults(self.wrapped, tool_input)
+
     def _run_enforcement(self, tool_input: Dict[str, Any], bound_warrant: "BoundWarrant") -> None:
         """Run enforce_tool_call and handle the result (sync)."""
         result = enforce_tool_call(
@@ -303,6 +312,7 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
             approval_handler=getattr(self, "_approval_handler", None),
             approvals=getattr(self, "_approvals", None),
             warrant_chain=self._presented_parents(),
+            defaults=self._tool_defaults(tool_input),
         )
         self._emit_and_check(result, bound_warrant, tool_input)
 
@@ -319,6 +329,7 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
             approval_handler=getattr(self, "_approval_handler", None),
             approvals=getattr(self, "_approvals", None),
             warrant_chain=self._presented_parents(),
+            defaults=self._tool_defaults(tool_input),
         )
         self._emit_and_check(result, bound_warrant, tool_input)
 
@@ -351,7 +362,7 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
                 result.denial_reason or "authorization denied",
             )
         else:
-            log_authorization_success(bound_warrant, self.name, tool_input)
+            log_authorization_success(str(getattr(bound_warrant, "id", "")), self.name, tool_input)
 
     def _check_authorization(self, tool_input: Dict[str, Any]) -> None:
         """Synchronous authorization check before tool execution."""

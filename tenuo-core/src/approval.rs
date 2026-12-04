@@ -448,9 +448,23 @@ pub fn compute_request_hash(
     args: &std::collections::HashMap<String, crate::constraints::ConstraintValue>,
     authorized_holder: Option<&crate::crypto::PublicKey>,
 ) -> [u8; 32] {
+    let args_cbor = canonical_tool_args_cbor(args).unwrap_or_default();
+    request_hash_from_args_cbor(warrant_id, tool, &args_cbor, authorized_holder)
+}
+
+/// Compute the request hash from arguments already in canonical CBOR.
+///
+/// `args_cbor` is the output of [`canonical_tool_args_cbor`]. Gives the same
+/// hash as [`compute_request_hash`] for the same call, so a stored record
+/// that holds those bytes can be checked against the hash it carries.
+pub fn request_hash_from_args_cbor(
+    warrant_id: &str,
+    tool: &str,
+    args_cbor: &[u8],
+    authorized_holder: Option<&crate::crypto::PublicKey>,
+) -> [u8; 32] {
     use sha2::{Digest, Sha256};
 
-    let args_cbor = canonical_tool_args_cbor(args).unwrap_or_default();
     let holder_bytes: Vec<u8> = authorized_holder
         .map(|h| h.to_bytes().to_vec())
         .unwrap_or_default();
@@ -466,7 +480,7 @@ pub fn compute_request_hash(
     ) = (
         ciborium::Value::Text(warrant_id.to_owned()),
         ciborium::Value::Text(tool.to_owned()),
-        ciborium::Value::Bytes(args_cbor),
+        ciborium::Value::Bytes(args_cbor.to_vec()),
         ciborium::Value::Bytes(holder_bytes),
     );
     let mut preimage = Vec::new();

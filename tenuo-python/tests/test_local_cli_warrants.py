@@ -305,17 +305,32 @@ def test_show_keeps_the_sdk_text_for_what_a_template_cannot_express():
     from tenuo.warrant_template import compile_constraint, constraint_document
 
     for constraint in (
-        Exact(180),
-        Exact(True),
-        OneOf([1, 2]),
+        Exact(2**60),
         Range(),
         Subpath("/data", allow_equal=False),
         Subpath("/data", case_sensitive=False),
     ):
         assert constraint_document(constraint) == repr(constraint)
     # What it does print as template syntax compiles back to the same constraint.
-    for constraint in (Exact("any"), Exact("1..5"), OneOf(["a", "b"]), Range(1, 5), Range(None, 50), Range(0.5, 2), Subpath("/data")):
+    for constraint in (
+        Exact("any"),
+        Exact("1..5"),
+        Exact("180"),
+        Exact(180),
+        Exact(1.5),
+        Exact(True),
+        OneOf(["a", "b"]),
+        OneOf([1, 2]),
+        OneOf([True, "a", 3]),
+        Range(1, 5),
+        Range(None, 50),
+        Range(0.5, 2),
+        Subpath("/data"),
+    ):
         assert repr(compile_constraint(constraint_document(constraint))) == repr(constraint)
+    # A number and the string that looks like it stay apart.
+    assert constraint_document(Exact(180)) == 180 and constraint_document(Exact("180")) == "180"
+    assert constraint_document(Exact(True)) is True and constraint_document(Exact("true")) == "true"
 
 
 def test_show_does_not_fail_on_a_value_the_template_reader_cannot_parse():
@@ -324,3 +339,27 @@ def test_show_does_not_fail_on_a_value_the_template_reader_cannot_parse():
 
     huge = Exact("9" * 5000 + "..5")  # looks like a range whose bound is too long to convert
     assert constraint_document(huge) == repr(huge)
+
+
+def test_show_and_reissue_keep_optional_arguments_and_unlisted_argument_policy(setup, capsys):
+    from tenuo import Exact, Range, Warrant
+
+    workspace, _ = setup
+    capabilities = {"read": {"path": {"subpath": "/srv/app"}, "head": {"optional": "..200"}}}
+    template = WarrantTemplate({"version": 2, "ttl": "10m", "capabilities": capabilities})
+    chain = issue(workspace, template, workspace.public_key("agent"))
+    assert describe(chain)["capabilities"] == capabilities, "show prints what the template said"
+
+    renewed = reissue(workspace, chain, 600)[0]
+    assert renewed.optional_fields("read") == ["head"]
+    assert renewed.check_constraints("read", {"path": "/srv/app/a"}) is None
+
+    issuer = workspace.signing_key("issuer")
+    loose = (
+        Warrant.mint_builder().holder(workspace.public_key("agent")).ttl(600)
+        .capability("run", cwd=Exact("/srv/app"), retries=Range(0, 3), _optional=["retries"], _allow_unknown=True)
+        .mint(issuer)
+    )
+    copied = reissue(workspace, [loose], 600)[0]
+    assert copied.optional_fields("run") == ["retries"] and copied.allows_unknown_arguments("run") is True
+    assert copied.check_constraints("run", {"cwd": "/srv/app", "anything": 1}) is None
