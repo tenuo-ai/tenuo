@@ -421,7 +421,15 @@ async def _prepare_nexus_lazy_value(value: Any) -> Any:
         return getattr(value, "_tenuo_decoded_value", None)
     stream = getattr(value, "stream", None)
     if stream is not None and not isinstance(stream, _ReplayableAsyncBytes):
-        raw_bytes = b"".join([chunk async for chunk in stream])
+        chunks: Optional[List[bytes]] = getattr(
+            value, "_tenuo_stream_chunks", None
+        )
+        if chunks is None:
+            chunks = []
+            object.__setattr__(value, "_tenuo_stream_chunks", chunks)
+        async for chunk in stream:
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
         value.stream = _ReplayableAsyncBytes(raw_bytes)
     decoded = await value.consume()
     if _is_temporal_raw_value(decoded):
@@ -463,6 +471,17 @@ def _unwrap_nexus_lazy_value(value: Any, field_name: str = "input") -> Any:
         object.__setattr__(value, "_tenuo_decoded_set", True)
         return decoded
 
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            return asyncio.run(_prepare_nexus_lazy_value(value))
+        except Exception as exc:
+            raise TenuoArgNormalizationError(
+                f"Activity argument '{field_name}' is a nexusrpc.LazyValue "
+                f"whose payload could not be decoded for PoP signing: {exc}."
+            ) from exc
+
     coro = _prepare_nexus_lazy_value(value)
     try:
         coro.send(None)
@@ -475,16 +494,6 @@ def _unwrap_nexus_lazy_value(value: Any, field_name: str = "input") -> Any:
             f"whose payload could not be decoded for PoP signing: {exc}."
         ) from exc
     coro.close()
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        try:
-            return asyncio.run(_prepare_nexus_lazy_value(value))
-        except Exception as exc:
-            raise TenuoArgNormalizationError(
-                f"Activity argument '{field_name}' is a nexusrpc.LazyValue "
-                f"whose payload could not be decoded for PoP signing: {exc}."
-            ) from exc
     raise TenuoArgNormalizationError(
         f"Activity argument '{field_name}' is an unawaited async nexusrpc.LazyValue; "
         "use an async @tenuo_nexus_operation handler so the stream can be awaited."

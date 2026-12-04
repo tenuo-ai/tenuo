@@ -3081,3 +3081,43 @@ def test_active_temporal_payload_converter_uses_activity_converter_when_in_activ
     assert normalized == {
         "payload": {"order_id": "ord_123", "amount_cents": 2500}
     }
+
+
+def test_sync_nexus_input_args_lazy_value_multi_chunk_yielding_stream() -> None:
+    """Synchronous nexus_input_args() consumes a yielding multi-chunk LazyValue without losing chunks."""
+    import asyncio
+    import json
+    import nexusrpc
+
+    class _JsonSerializer(nexusrpc.Serializer):
+        async def serialize(self, value: Any) -> nexusrpc.Content:
+            return nexusrpc.Content(
+                headers={"content-type": "application/json"},
+                data=json.dumps(value).encode("utf-8"),
+            )
+
+        async def deserialize(
+            self,
+            content: nexusrpc.Content,
+            as_type: Optional[type[Any]] = None,
+        ) -> Any:
+            return json.loads(content.data.decode("utf-8"))
+
+    async def _yielding_multi_chunk_stream():
+        yield b'{"order_id": '
+        await asyncio.sleep(0)
+        yield b'"ord_123", "amount_cents": 2500}'
+
+    lazy_val = nexusrpc.LazyValue(
+        serializer=_JsonSerializer(),
+        headers={"content-type": "application/json"},
+        stream=_yielding_multi_chunk_stream(),
+    )
+    assert nexus_input_args(lazy_val) == {
+        "order_id": "ord_123",
+        "amount_cents": 2500,
+    }
+    assert asyncio.run(lazy_val.consume()) == {
+        "order_id": "ord_123",
+        "amount_cents": 2500,
+    }
