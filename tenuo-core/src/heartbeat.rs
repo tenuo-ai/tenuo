@@ -142,12 +142,14 @@ pub struct ReceiptTrustContext {
     pub trusted_roots_hash: Option<[u8; 32]>,
 }
 
+type CachedSrlDigest = (u64, DateTime<Utc>, [u8; 32]);
+
 /// Computes a [`ReceiptTrustContext`], hashing each installed revocation list once.
 #[derive(Debug, Default)]
 pub struct ReceiptTrustCache {
     /// Version, issue time and digest of the list last hashed. A list that is
     /// signed again keeps its version and changes its issue time.
-    srl: std::sync::Mutex<Option<(u64, DateTime<Utc>, [u8; 32])>>,
+    srl: std::sync::Mutex<Option<CachedSrlDigest>>,
 }
 
 impl ReceiptTrustCache {
