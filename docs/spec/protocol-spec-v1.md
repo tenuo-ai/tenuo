@@ -610,7 +610,7 @@ A verifier selects calls as follows:
    - the rule is a constraint and the value satisfies it;
    - the rule is `exempt` and the value does not satisfy the constraint; or
    - the rule contains a negation (`Not` or `NotOneOf`) and the value is of a kind the negated constraint does not judge.
-4. Rules are evaluated in order of argument name. When no rule of the gate contains a negation, evaluation stops at the first rule that requires approval; otherwise every rule is evaluated. A call is denied when a rule that is evaluated fails, for example because its constraint has a type the verifier does not implement.
+4. Rules are evaluated in order of argument name. When no rule of the gate contains a negation, evaluation stops at the first rule that requires approval, and `All` and `Any` inside a rule are evaluated as in argument matching. When any rule of the gate contains a negation, every rule is evaluated, and so is every clause of every `All` and `Any` inside a rule, at any nesting depth: neither stops at the first clause that decides it. A call is denied when a rule or clause that is evaluated fails, for example because the value does not parse or the constraint has a type the verifier does not implement.
 
 The constraint inside `exempt` MUST NOT be `Wildcard`, `Any`, `Not` or `Cel`, or have a type the verifier does not implement, and the `exempt` map has no other member. A verifier MUST reject a gate map that does not decode to these shapes. It ignores gate members other than `args` and `message`.
 
