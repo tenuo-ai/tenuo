@@ -1,0 +1,3 @@
+# FastAPI <=0.165.1 calls get_logger with positional arguments.
+# OpenTelemetry 1.46 makes those arguments keyword-only. Remove when FastAPI supports it.
+opentelemetry-api<1.46

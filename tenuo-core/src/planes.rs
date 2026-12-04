@@ -2714,7 +2714,7 @@ impl Authorizer {
         }
 
         // Check depth increment
-        if child.depth() != parent.depth() + 1 {
+        if parent.depth().checked_add(1) != Some(child.depth()) {
             return Err(Error::ChainVerificationFailed(format!(
                 "depth mismatch: child {} != parent {} + 1",
                 child.depth(),

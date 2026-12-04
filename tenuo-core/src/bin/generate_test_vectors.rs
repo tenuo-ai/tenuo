@@ -89,13 +89,22 @@ fn main() {
     println!("# Tenuo Protocol Test Vectors");
     println!();
     println!("**Version:** 1.0");
-    println!("**Documentation Revision:** 3 (2026-10-20)");
+    println!("**Documentation Revision:** 4 (2026-11-29)");
     println!("**Generated:** 2024-01-01 (deterministic timestamps for reproducibility)");
     println!("**Specification:** [wire-format-v1.md](wire-format-v1.md)");
     println!();
     println!("---");
     println!();
     println!("## Revision History");
+    println!();
+    println!("- **Rev 4** (2026-11-29): Vectors now follow the reference implementation's own");
+    println!("  code paths. A.6 and A.20.1 build the proof-of-possession with the warrant's");
+    println!("  signing method, so the challenge carries the bare hex warrant ID and the");
+    println!("  signed message is shown in full. A.16 is an issuer warrant issuing an");
+    println!("  execution warrant to its own holder. A.9.2 uses an unassigned type ID.");
+    println!("  A.5 states the expiry boundary as `now >= expires_at`. A.24 and A.22.b are");
+    println!("  encoded as the implementation's approval and revocation list types encode");
+    println!("  them. Other vectors are unchanged.");
     println!();
     println!("- **Rev 3** (2026-10-20): Added `UrlSafe` v1 security-erratum conformance");
     println!("  cases: allowlists constrain IP literals, host patterns use canonical form,");
@@ -521,7 +530,7 @@ fn main() {
     let warrant_a5 = sign_payload(&payload_a5, &control_plane);
     print_vector("A.5", &warrant_a5);
     println!(
-        "**Expected:** Reject with `warrant_expired` when `now > {}`",
+        "**Expected:** Reject with `warrant_expired` when `now >= {}`",
         ISSUED_AT + 1
     );
     println!();
@@ -571,28 +580,31 @@ fn main() {
     println!("| Component | Value |");
     println!("|-----------|-------|");
     println!("| Domain Separator | `b\"tenuo-pop-v1\"` |");
-    println!("| Warrant ID | `{}` |", warrant_a6.id());
+    println!("| Warrant ID (hex) | `{}` |", warrant_a6.id().to_hex());
     println!("| Tool | `read_file` |");
     println!("| Args | `{{\"path\": \"/data/report.pdf\"}}` |");
     println!("| Timestamp Window | `{}` |", POP_TIMESTAMP_WINDOW);
     println!();
 
-    // Generate actual PoP signature
-    let pop_challenge = (
-        warrant_a6.id().to_string(),
-        "read_file".to_string(),
-        vec![("path".to_string(), "/data/report.pdf".to_string())],
-        POP_TIMESTAMP_WINDOW,
+    // Build the PoP through the same code path a holder uses.
+    let mut pop_args_a6: HashMap<String, ConstraintValue> = HashMap::new();
+    pop_args_a6.insert(
+        "path".to_string(),
+        ConstraintValue::String("/data/report.pdf".to_string()),
     );
-    let mut challenge_bytes = Vec::new();
-    ciborium::ser::into_writer(&pop_challenge, &mut challenge_bytes)
-        .expect("Failed to serialize challenge");
-
-    let mut pop_preimage = Vec::new();
-    pop_preimage.extend_from_slice(POP_CONTEXT);
-    pop_preimage.extend_from_slice(&challenge_bytes);
-
-    let pop_signature = worker.sign(&pop_preimage);
+    let pop_preimage = warrant_a6
+        .pop_preimage("read_file", &pop_args_a6, POP_TIMESTAMP_WINDOW, 30)
+        .expect("Failed to build PoP preimage");
+    assert!(pop_preimage.starts_with(POP_CONTEXT));
+    let challenge_bytes = pop_preimage[POP_CONTEXT.len()..].to_vec();
+    let pop_signature = warrant_a6
+        .sign_with_timestamp(
+            &worker,
+            "read_file",
+            &pop_args_a6,
+            Some(POP_TIMESTAMP_WINDOW),
+        )
+        .expect("Failed to sign PoP");
 
     println!("**PoP Challenge CBOR ({} bytes):**", challenge_bytes.len());
     println!("```");
@@ -607,7 +619,18 @@ fn main() {
     println!("```");
     println!();
 
-    println!("**PoP Signature (64 bytes):**");
+    println!("**Signed Message (warrant context || preimage):**");
+    println!("```");
+    println!(
+        "{}  # \"tenuo-warrant-v1\"",
+        hex::encode(tenuo::SIGNATURE_CONTEXT)
+    );
+    println!("{}  # \"tenuo-pop-v1\"", hex::encode(POP_CONTEXT));
+    print_hex_block(&challenge_bytes);
+    println!("```");
+    println!();
+
+    println!("**PoP Signature (64 bytes, Ed25519 over the signed message):**");
     println!("```");
     println!("{}", hex::encode(pop_signature.to_bytes()));
     println!("```");
@@ -947,12 +970,12 @@ fn main() {
     println!();
     println!("### A.9.2 Unknown Constraint Type");
     println!();
-    println!("**Scenario:** Constraint with unrecognized type ID (experimental range).");
+    println!("**Scenario:** Constraint with an unassigned type ID (experimental range).");
     println!();
     println!("**CBOR bytes:**");
     println!("```");
     println!("82          # array(2)");
-    println!("   18 80    # unsigned(128) - type ID in experimental range");
+    println!("   18 c8    # unsigned(200) - unassigned type ID in experimental range");
     println!("   a1       # map(1)");
     println!("      66    # text(6)");
     println!("         637573746f6d  # \"custom\"");
@@ -960,9 +983,9 @@ fn main() {
     println!("         64617461      # \"data\"");
     println!("```");
     println!();
-    println!("**Hex:** `821880a166637573746f6d6464617461`");
+    println!("**Hex:** `8218c8a166637573746f6d6464617461`");
     println!();
-    println!("**Expected:** Verifier deserializes as `Constraint::Unknown {{ type_id: 128, payload: ... }}`, authorization MUST fail (fail closed).");
+    println!("**Expected:** Verifier deserializes as `Constraint::Unknown {{ type_id: 200, payload: ... }}`, authorization MUST fail (fail closed).");
     println!();
     println!("### A.9.3 Invalid CBOR: Duplicate Map Keys");
     println!();
@@ -1645,10 +1668,10 @@ fn main() {
     println!();
     println!("## A.16 Self-Issuance Violation");
     println!();
-    println!("**Scenario:** Holder delegates execution warrant to themselves (Privilege Escalation / Separation of Duties).");
+    println!("**Scenario:** The holder of an issuer warrant (the A.15 issuer warrant) issues an execution warrant to themselves.");
     println!();
 
-    let parent_hash_l0 = sha256(warrant_l0.payload_bytes());
+    let parent_hash_a16 = sha256(warrant_a15_issuer.payload_bytes());
     let mut tools_a16 = BTreeMap::new();
     let mut cs_a16 = ConstraintSet::new();
     cs_a16.insert(
@@ -1662,13 +1685,13 @@ fn main() {
         warrant_type: WarrantType::Execution,
         id: WarrantId::from_bytes(ID_A16_CHILD),
         tools: tools_a16,
-        holder: orchestrator.public_key(), // Same as issuer (Orchestrator self-signing)
+        holder: orchestrator.public_key(), // Same as the issuer warrant's holder
         issuer: orchestrator.public_key(),
         issued_at: ISSUED_AT,
         expires_at: EXPIRES_AT,
         max_depth: 3,
         depth: 1,
-        parent_hash: Some(parent_hash_l0), // Parent is Orchestrator's L0
+        parent_hash: Some(parent_hash_a16), // Parent is the A.15 issuer warrant
         extensions: BTreeMap::new(),
         issuable_tools: None,
         max_issue_depth: None,
@@ -1681,7 +1704,7 @@ fn main() {
     };
     let warrant_a16 = sign_payload(&payload_a16, &orchestrator);
     print_vector("A.16 Invalid Self-Issuance", &warrant_a16);
-    println!("**Expected:** Verification MUST fail with `self_issuance` error.");
+    println!("**Expected:** Verification of the chain [A.15 issuer warrant, A.16] MUST fail with `self_issuance` error.");
     println!();
 
     // A.17: Clearance Monotonicity Violation
@@ -1985,22 +2008,29 @@ fn main() {
     print_vector("A.20.1", &warrant_a20_1);
 
     // Generate PoP signed by ATTACKER (wrong key)
-    let pop_a20_1_challenge = (
-        warrant_a20_1.id().to_string(),
-        "read_file".to_string(),
-        vec![("path".to_string(), "/data/test.txt".to_string())],
-        POP_TIMESTAMP_WINDOW,
+    let mut pop_args_a20_1: HashMap<String, ConstraintValue> = HashMap::new();
+    pop_args_a20_1.insert(
+        "path".to_string(),
+        ConstraintValue::String("/data/test.txt".to_string()),
     );
-    let mut pop_a20_1_bytes = Vec::new();
-    ciborium::ser::into_writer(&pop_a20_1_challenge, &mut pop_a20_1_bytes)
-        .expect("Failed to serialize PoP challenge");
-
-    let mut pop_a20_1_preimage = Vec::new();
-    pop_a20_1_preimage.extend_from_slice(POP_CONTEXT);
-    pop_a20_1_preimage.extend_from_slice(&pop_a20_1_bytes);
-
-    let pop_a20_1_sig_wrong = attacker.sign(&pop_a20_1_preimage); // WRONG: signed by attacker
-    let pop_a20_1_sig_correct = worker.sign(&pop_a20_1_preimage); // Correct: signed by holder
+    // WRONG: signed by attacker
+    let pop_a20_1_sig_wrong = warrant_a20_1
+        .sign_with_timestamp(
+            &attacker,
+            "read_file",
+            &pop_args_a20_1,
+            Some(POP_TIMESTAMP_WINDOW),
+        )
+        .expect("Failed to sign PoP");
+    // Correct: signed by holder
+    let pop_a20_1_sig_correct = warrant_a20_1
+        .sign_with_timestamp(
+            &worker,
+            "read_file",
+            &pop_args_a20_1,
+            Some(POP_TIMESTAMP_WINDOW),
+        )
+        .expect("Failed to sign PoP");
 
     println!("| Holder | Worker |");
     println!("| PoP Signer (Invalid) | Attacker |");
@@ -2375,97 +2405,97 @@ fn main() {
     println!();
     println!("## A.24 SignedApproval Envelope");
     println!();
-    println!("Complete wire format for human-in-the-loop approval.");
+    println!("Complete wire format for human-in-the-loop approval, built with the");
+    println!("implementation's `ApprovalPayload` and `SignedApproval` types.");
     println!();
 
-    // Use pre-defined IDs and nonce for determinism
-    const APPROVAL_NONCE: [u8; 16] = [
-        0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8, 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7,
-        0xB8,
-    ];
+    // Public, deterministic fixture bytes, never a production nonce.
+    let approval_nonce: [u8; 16] = hex::decode("a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8")
+        .expect("valid test-vector nonce hex")
+        .try_into()
+        .expect("16-byte test-vector nonce");
+    const A24_WARRANT_ID: &str = "tnu_wrt_019471f8000070008000000000002101";
+    const A24_EXTERNAL_ID: &str = "arn:aws:iam::123456789012:user/security-admin";
 
-    // Construct request hash: H(warrant_id || tool || sorted_args || holder)
-    let mut request_preimage = Vec::new();
-    request_preimage.extend_from_slice(b"tnu_wrt_019471f8000070008000000000002101"); // warrant_id
-    request_preimage.extend_from_slice(b"read_file"); // tool
-    request_preimage.extend_from_slice(b"path=/data/sensitive.txt"); // sorted args
-    request_preimage.extend_from_slice(&worker.public_key().to_bytes()); // holder
-    let request_hash = sha256(&request_preimage);
+    // Request hash: SHA-256(CBOR([warrant_id, tool, args_cbor_bytes, holder_bytes]))
+    let mut a24_args: HashMap<String, ConstraintValue> = HashMap::new();
+    a24_args.insert(
+        "path".to_string(),
+        ConstraintValue::String("/data/sensitive.txt".to_string()),
+    );
+    let request_hash = tenuo::approval::compute_request_hash(
+        A24_WARRANT_ID,
+        "read_file",
+        &a24_args,
+        Some(&worker.public_key()),
+    );
 
-    // Create ApprovalPayload
-    #[derive(serde::Serialize)]
-    struct ApprovalPayloadGen {
-        version: u8,
-        #[serde(with = "serde_bytes")]
-        request_hash: [u8; 32],
-        #[serde(with = "serde_bytes")]
-        nonce: [u8; 16],
-        external_id: String,
-        approved_at: u64,
-        expires_at: u64,
-    }
-
-    let approval_payload = ApprovalPayloadGen {
-        version: 1,
+    let approval_payload = tenuo::approval::ApprovalPayload::new(
         request_hash,
-        nonce: APPROVAL_NONCE,
-        external_id: "arn:aws:iam::123456789012:user/security-admin".to_string(),
-        approved_at: ISSUED_AT,
-        expires_at: EXPIRES_AT,
-    };
+        approval_nonce,
+        A24_EXTERNAL_ID.to_string(),
+        chrono::DateTime::from_timestamp(ISSUED_AT as i64, 0).expect("valid timestamp"),
+        chrono::DateTime::from_timestamp(EXPIRES_AT as i64, 0).expect("valid timestamp"),
+    );
+    let signed_approval = tenuo::approval::SignedApproval::create(approval_payload, &approver1);
+    let approval_payload_bytes = signed_approval.payload.clone();
 
-    let mut approval_payload_bytes = Vec::new();
-    ciborium::ser::into_writer(&approval_payload, &mut approval_payload_bytes)
-        .expect("Failed to serialize approval payload");
-
-    // Build preimage and sign
-    let mut approval_preimage = Vec::new();
-    approval_preimage.extend_from_slice(b"tenuo-approval-v1");
-    approval_preimage.push(1); // approval_version
+    // The signature covers this message; `verify` adds the outer context.
+    let mut approval_preimage = b"tenuo-approval-v1".to_vec();
+    approval_preimage.push(signed_approval.approval_version);
     approval_preimage.extend_from_slice(&approval_payload_bytes);
-    let approval_sig = approver1.sign(&approval_preimage);
-
-    // Build full envelope
-    #[derive(serde::Serialize)]
-    struct SignedApprovalGen {
-        approval_version: u8,
-        #[serde(with = "serde_bytes")]
-        payload: Vec<u8>,
-        #[serde(with = "serde_bytes")]
-        approver_key: [u8; 32],
-        #[serde(with = "serde_bytes")]
-        signature: [u8; 64],
-    }
-
-    let signed_approval = SignedApprovalGen {
-        approval_version: 1,
-        payload: approval_payload_bytes.clone(),
-        approver_key: approver1.public_key().to_bytes(),
-        signature: approval_sig.to_bytes(),
-    };
+    approver1
+        .public_key()
+        .verify(&approval_preimage, &signed_approval.signature)
+        .expect("A.24 signature must verify");
 
     let mut signed_approval_bytes = Vec::new();
     ciborium::ser::into_writer(&signed_approval, &mut signed_approval_bytes)
         .expect("Failed to serialize signed approval");
 
+    // The published envelope decodes with the implementation's type.
+    let decoded_approval: tenuo::approval::SignedApproval =
+        ciborium::de::from_reader(&signed_approval_bytes[..]).expect("A.24 must decode");
+    assert_eq!(decoded_approval.payload, approval_payload_bytes);
+
     println!("### SignedApproval Structure");
     println!();
-    println!("| Field | Type | Description |");
-    println!("|-------|------|-------------|");
-    println!("| `approval_version` | u8 | Envelope version (1) |");
-    println!("| `payload` | bytes | CBOR-encoded ApprovalPayload |");
-    println!("| `approver_key` | [u8; 32] | Ed25519 public key |");
-    println!("| `signature` | [u8; 64] | Ed25519 signature |");
+    println!("A CBOR map with text keys.");
+    println!();
+    println!("| Field | Encoding | Description |");
+    println!("|-------|----------|-------------|");
+    println!("| `approval_version` | unsigned integer | Envelope version (1) |");
+    println!("| `payload` | byte string | CBOR-encoded ApprovalPayload |");
+    println!("| `approver_key` | `[algorithm, bytes]` | Ed25519 public key (algorithm 1) |");
+    println!("| `signature` | `[algorithm, bytes]` | Ed25519 signature (algorithm 1) |");
+    println!();
+
+    println!("### Request Hash");
+    println!();
+    println!("`SHA-256(CBOR([warrant_id, tool, args_cbor_bytes, holder_bytes]))`");
+    println!();
+    println!("| Input | Value |");
+    println!("|-------|-------|");
+    println!("| `warrant_id` | `{}` |", A24_WARRANT_ID);
+    println!("| `tool` | `read_file` |");
+    println!("| `args` | `{{\"path\": \"/data/sensitive.txt\"}}` |");
+    println!(
+        "| `holder` | `{}` |",
+        hex::encode(worker.public_key().to_bytes())
+    );
     println!();
 
     println!("### ApprovalPayload");
+    println!();
+    println!("A CBOR map with text keys. `request_hash` and `nonce` are arrays of");
+    println!("unsigned integers.");
     println!();
     println!("| Field | Value |");
     println!("|-------|-------|");
     println!("| `version` | 1 |");
     println!("| `request_hash` | `{}` |", hex::encode(request_hash));
-    println!("| `nonce` | `{}` |", hex::encode(APPROVAL_NONCE));
-    println!("| `external_id` | `arn:aws:iam::123456789012:user/security-admin` |");
+    println!("| `nonce` | `{}` |", hex::encode(approval_nonce));
+    println!("| `external_id` | `{}` |", A24_EXTERNAL_ID);
     println!("| `approved_at` | `{}` |", ISSUED_AT);
     println!("| `expires_at` | `{}` |", EXPIRES_AT);
     println!();
@@ -2479,15 +2509,15 @@ fn main() {
     println!("```");
     println!();
 
-    println!("**Signing Preimage:**");
+    println!("**Signed Message:**");
     println!("```");
-    println!("b\"tenuo-approval-v1\" || 0x01 || payload_bytes");
+    println!("b\"tenuo-warrant-v1\" || b\"tenuo-approval-v1\" || 0x01 || payload_bytes");
     println!("```");
     println!();
 
     println!("**Approver Signature (64 bytes):**");
     println!("```");
-    println!("{}", hex::encode(approval_sig.to_bytes()));
+    println!("{}", hex::encode(signed_approval.signature.to_bytes()));
     println!("```");
     println!();
 
@@ -2507,57 +2537,87 @@ fn main() {
     println!();
     println!("## A.22.b SignedRevocationList (SRL)");
     println!();
-    println!("Complete wire format for revocation list.");
+    println!("Complete wire format for a revocation list. The implementation decodes");
+    println!("these bytes, verifies the signature, and encodes the same bytes again.");
     println!();
 
-    #[derive(serde::Serialize)]
-    struct SrlPayloadGen {
-        revoked_ids: Vec<String>,
-        version: u64,
-        issued_at: u64,
-        issuer: [u8; 32],
-    }
-
-    let srl_payload = SrlPayloadGen {
-        revoked_ids: vec![warrant_a22_child.id().to_string()],
-        version: 1,
-        issued_at: ISSUED_AT,
-        issuer: control_plane.public_key().to_bytes(),
-    };
+    // The implementation's builder stamps the current time. The list is
+    // assembled here with a fixed time, from the implementation's own encodings
+    // of each member, and then read back with `SignedRevocationList`.
+    use ciborium::Value as Cbor;
+    let srl_revoked_id = warrant_a22_child.id().to_string();
+    let srl_issued_at: chrono::DateTime<chrono::Utc> =
+        chrono::DateTime::from_timestamp(ISSUED_AT as i64, 0).expect("valid timestamp");
+    let srl_issued_at_cbor = Cbor::serialized(&srl_issued_at).expect("issued_at encodes");
+    let srl_issued_at_text = srl_issued_at_cbor
+        .as_text()
+        .expect("issued_at is text")
+        .to_string();
+    let srl_payload = Cbor::Map(vec![
+        (
+            Cbor::Text("revoked_ids".to_string()),
+            Cbor::Array(vec![Cbor::Text(srl_revoked_id.clone())]),
+        ),
+        (Cbor::Text("version".to_string()), Cbor::Integer(1.into())),
+        (Cbor::Text("issued_at".to_string()), srl_issued_at_cbor),
+        (
+            Cbor::Text("issuer".to_string()),
+            Cbor::serialized(&control_plane.public_key()).expect("issuer encodes"),
+        ),
+    ]);
 
     let mut srl_payload_bytes = Vec::new();
     ciborium::ser::into_writer(&srl_payload, &mut srl_payload_bytes)
         .expect("Failed to serialize SRL payload");
 
-    // Sign SRL
-    let mut srl_preimage = Vec::new();
-    srl_preimage.extend_from_slice(b"tenuo-srl-v1");
+    // `sign` adds the outer context.
+    let mut srl_preimage = b"tenuo-srl-v1".to_vec();
     srl_preimage.extend_from_slice(&srl_payload_bytes);
     let srl_sig = control_plane.sign(&srl_preimage);
 
-    #[derive(serde::Serialize)]
-    struct SignedSrlGen {
-        payload: SrlPayloadGen,
-        #[serde(with = "serde_bytes")]
-        signature: [u8; 64],
-    }
-
-    let signed_srl = SignedSrlGen {
-        payload: srl_payload,
-        signature: srl_sig.to_bytes(),
-    };
-
+    let signed_srl = Cbor::Map(vec![
+        (Cbor::Text("payload".to_string()), srl_payload),
+        (
+            Cbor::Text("signature".to_string()),
+            Cbor::serialized(&srl_sig).expect("signature encodes"),
+        ),
+    ]);
     let mut signed_srl_bytes = Vec::new();
     ciborium::ser::into_writer(&signed_srl, &mut signed_srl_bytes)
         .expect("Failed to serialize signed SRL");
 
+    let decoded_srl = tenuo::revocation::SignedRevocationList::from_bytes(&signed_srl_bytes)
+        .expect("A.22.b must decode");
+    decoded_srl
+        .verify(&control_plane.public_key())
+        .expect("A.22.b signature must verify");
+    assert!(decoded_srl.is_revoked(&srl_revoked_id));
+    assert_eq!(
+        decoded_srl.to_bytes().expect("A.22.b re-encodes"),
+        signed_srl_bytes,
+        "A.22.b must match the implementation's encoding"
+    );
+
+    println!("### SignedRevocationList Structure");
+    println!();
+    println!("A CBOR map with text keys.");
+    println!();
+    println!("| Field | Encoding | Description |");
+    println!("|-------|----------|-------------|");
+    println!("| `payload` | map | The SrlPayload below |");
+    println!("| `signature` | `[algorithm, bytes]` | Ed25519 signature (algorithm 1) |");
+    println!();
+
     println!("### SrlPayload");
+    println!();
+    println!("A CBOR map with text keys. `issued_at` is RFC 3339 text and `issuer` is");
+    println!("`[algorithm, bytes]`.");
     println!();
     println!("| Field | Value |");
     println!("|-------|-------|");
-    println!("| `revoked_ids` | `[\"{}\"]` |", warrant_a22_child.id());
+    println!("| `revoked_ids` | `[\"{}\"]` |", srl_revoked_id);
     println!("| `version` | 1 |");
-    println!("| `issued_at` | `{}` |", ISSUED_AT);
+    println!("| `issued_at` | `{}` |", srl_issued_at_text);
     println!(
         "| `issuer` | `{}` |",
         hex::encode(control_plane.public_key().to_bytes())
@@ -2570,9 +2630,9 @@ fn main() {
     println!("```");
     println!();
 
-    println!("**Signing Preimage:**");
+    println!("**Signed Message:**");
     println!("```");
-    println!("b\"tenuo-srl-v1\" || payload_bytes");
+    println!("b\"tenuo-warrant-v1\" || b\"tenuo-srl-v1\" || payload_bytes");
     println!("```");
     println!();
 

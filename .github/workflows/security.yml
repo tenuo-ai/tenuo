@@ -13,6 +13,9 @@ on:
 permissions:
   contents: read
 
+env:
+  UV_CONSTRAINT: ${{ github.workspace }}/tests/python-ci-constraints.txt
+
 jobs:
   python-security:
     runs-on: ubuntu-latest
