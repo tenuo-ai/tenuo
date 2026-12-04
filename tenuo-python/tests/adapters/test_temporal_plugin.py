@@ -880,3 +880,15 @@ def test_revocation_list_provider_none_by_default() -> None:
     sk = SigningKey.generate()
     config = TenuoPluginConfig(signing_key=sk, trusted_roots=[sk.public_key])
     assert config.revocation_list_provider is None
+
+
+def test_plugin_version_reports_tenuo_version() -> None:
+    """TenuoTemporalPlugin.version() reports tenuo.__version__ for Temporal 1.36+ heartbeats."""
+    import tenuo
+    from tenuo.temporal_plugin import TenuoTemporalPlugin
+
+    sk = SigningKey.generate()
+    config = TenuoPluginConfig(signing_key=sk, trusted_roots=[sk.public_key])
+    plugin = TenuoTemporalPlugin(config)
+    assert plugin.version() == tenuo.__version__
+    assert plugin.version() != ""

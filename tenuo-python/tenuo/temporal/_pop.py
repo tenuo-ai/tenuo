@@ -224,6 +224,67 @@ _POP_INT_MIN = -(2**63)
 _POP_INT_MAX = 2**63 - 1
 
 
+def _active_temporal_payload_converter() -> Any:
+    """Return the active Temporal ``PayloadConverter`` (workflow, Nexus, or default)."""
+    try:
+        from temporalio import workflow  # type: ignore[import-not-found]
+
+        if workflow.in_workflow():
+            return workflow.payload_converter()
+    except Exception:
+        pass
+    try:
+        from temporalio import nexus as temporal_nexus  # type: ignore[import-not-found]
+
+        if temporal_nexus.in_operation():
+            return temporal_nexus.client().data_converter.payload_converter
+    except Exception:
+        pass
+    from temporalio.converter import PayloadConverter  # type: ignore[import-not-found]
+
+    return PayloadConverter.default
+
+
+def _is_temporal_raw_value(value: Any) -> bool:
+    """Return ``True`` if *value* is a ``temporalio.common.RawValue`` instance."""
+    if value is None or isinstance(value, type):
+        return False
+    try:
+        from temporalio.common import RawValue  # type: ignore[import-not-found]
+
+        return isinstance(value, RawValue)
+    except Exception:
+        return False
+
+
+def _unwrap_temporal_raw_value(value: Any, field_name: str = "input") -> Any:
+    """Decode a ``temporalio.common.RawValue`` into its underlying Python value.
+
+    Temporal 1.38+ dynamic Nexus operations (``@temporal_operation(dynamic=True)``
+    and ``@nexusrpc.handler.operation_handler(dynamic=True)``) deliver inputs as
+    ``temporalio.common.RawValue(payload=Payload(...))``. Because ``RawValue`` is
+    itself a ``@dataclass``, generic ``dataclasses.asdict()`` would expose the
+    internal protobuf ``Payload`` field instead of the caller's decoded arguments.
+    """
+    if not _is_temporal_raw_value(value):
+        return value
+    payload = getattr(value, "payload", None)
+    if payload is None:
+        return None
+    metadata = getattr(payload, "metadata", None)
+    data = getattr(payload, "data", None)
+    if not metadata and not data:
+        return None
+    try:
+        converter = _active_temporal_payload_converter()
+        return converter.from_payload(payload)
+    except Exception as exc:
+        raise TenuoArgNormalizationError(
+            f"Activity argument '{field_name}' is a temporalio.common.RawValue "
+            f"whose payload could not be decoded for PoP signing: {exc}."
+        ) from exc
+
+
 def _is_pydantic_model(value: Any) -> bool:
     """A Pydantic (v1 or v2) model instance, detected without importing pydantic."""
     if isinstance(value, type):
@@ -405,6 +466,10 @@ def _check_signable_tree(value: Any, field_name: str, depth: int = 0) -> None:
             + _MODEL_UNSIGNABLE.format(why="a secret value")
             + " See docs/temporal-reference.md: 'Structured activity arguments'."
         )
+    if _is_temporal_raw_value(value):
+        unwrapped = _unwrap_temporal_raw_value(value, field_name)
+        _check_signable_tree(unwrapped, field_name, depth + 1)
+        return
     if _is_pydantic_model(value):
         _check_model_is_signable(value, field_name)
         # Field values and allowed extras (v2 keeps extras apart; v1 in __dict__).
@@ -463,6 +528,9 @@ def _jsonable(value: Any, field_name: str, depth: int = 0) -> Any:
             f"({_POP_NORMALIZE_MAX_DEPTH}) for PoP normalization. "
             f"See docs/temporal-reference.md: 'Structured activity arguments'."
         )
+    if _is_temporal_raw_value(value):
+        unwrapped = _unwrap_temporal_raw_value(value, field_name)
+        return _jsonable(unwrapped, field_name, depth + 1)
     if value is None or isinstance(value, (str, bool)):
         return value
     if isinstance(value, int):
@@ -552,6 +620,10 @@ def _normalize_pop_arg_value(value: Any, field_name: str, depth: int = 0) -> Any
             f"structure or lift individual fields to top-level primitive args. "
             f"See docs/temporal-reference.md: 'Structured activity arguments'."
         )
+
+    if _is_temporal_raw_value(value):
+        unwrapped = _unwrap_temporal_raw_value(value, field_name)
+        return _normalize_pop_arg_value(unwrapped, field_name, depth + 1)
 
     if value is None or isinstance(value, (str, bool)):
         return value

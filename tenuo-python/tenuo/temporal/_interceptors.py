@@ -861,6 +861,7 @@ class TenuoNexusOperationInboundInterceptor(_NexusOperationInboundInterceptor):
         from tenuo.temporal._nexus import (
             _ctx_tool_name,
             _nexus_verified_args,
+            _nexus_verified_ctx,
             _nexus_verified_request_id,
             _nexus_verified_tool_name,
             _nexus_verified_warrant,
@@ -868,6 +869,7 @@ class TenuoNexusOperationInboundInterceptor(_NexusOperationInboundInterceptor):
         )
 
         request_id = getattr(input.ctx, "request_id", None)
+        ctx_token = _nexus_verified_ctx.set(input.ctx)
         request_token = _nexus_verified_request_id.set(
             str(request_id) if request_id is not None else None
         )
@@ -883,6 +885,7 @@ class TenuoNexusOperationInboundInterceptor(_NexusOperationInboundInterceptor):
             _nexus_verified_tool_name.reset(tool_token)
             _nexus_verified_request_id.reset(request_token)
             _nexus_verified_warrant.reset(warrant_token)
+            _nexus_verified_ctx.reset(ctx_token)
 
 
 # ── Activity Inbound Interceptor ─────────────────────────────────────────
