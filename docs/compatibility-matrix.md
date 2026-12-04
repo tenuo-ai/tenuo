@@ -4,10 +4,10 @@
 
 Tracks compatibility between Tenuo artifacts and upstream integration libraries.
 
-## Tenuo artifacts (0.3.9)
+## Tenuo artifacts (0.3.10)
 
 These artifacts share the same protocol line. TypeScript stays on the
-`beta` npm dist-tag (`0.3.9-beta.0`).
+`beta` npm dist-tag (`0.3.10-beta.0`).
 
 Warrants using [optional arguments](constraints.md#optional-arguments-rust-core)
 require compatible verifiers. Upgrade receivers before issuing these warrants.
@@ -22,11 +22,11 @@ verifiable.
 
 | Artifact | Package | Version |
 |----------|---------|---------|
-| Rust core | `tenuo` | 0.3.9 |
-| WASM | `tenuo-wasm` | 0.3.9 |
-| Python | `tenuo` / `tenuo_core` | 0.3.9 |
-| TypeScript | `@tenuo/core` | 0.3.9-beta.0 |
-| TypeScript MCP | `@tenuo/mcp` | 0.3.9-beta.0 |
+| Rust core | `tenuo` | 0.3.10 |
+| WASM | `tenuo-wasm` | 0.3.10 |
+| Python | `tenuo` / `tenuo_core` | 0.3.10 |
+| TypeScript | `@tenuo/core` | 0.3.10-beta.0 |
+| TypeScript MCP | `@tenuo/mcp` | 0.3.10-beta.0 |
 
 `make version-check` (and the CI job of the same name) fails if the Rust,
 Python, and WASM crate versions or `tenuo.__version__` diverge, or if either

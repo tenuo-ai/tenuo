@@ -102,3 +102,12 @@ backlog: #580 (wrapped-tool example), #585 (Cloudflare Workers), and #640
 (Hono Node example). These remain open and are not blockers for this release.
 This does not waive CI, security, packaging, or provenance checks, and neither
 package is promoted to the stable npm channel.
+
+## 0.3.10-beta.0 release scope
+
+The coordinated 0.3.10 release retains the Node.js beta scope. The release
+plan dated 2026-12-04 explicitly defers #580 (wrapped-tool example),
+#585 (Cloudflare Workers), and #640 (Hono Node example) for this release.
+These issues remain open. Both packages publish as `0.3.10-beta.0` on the
+`beta` channel. This waiver does not waive CI, security, packaging, or
+provenance checks and does not qualify a stable npm release.

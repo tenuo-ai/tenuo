@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "tenuo"
-version = "0.3.9"
+version = "0.3.10"
 description = "Task-scoped authorization for AI agents: signed warrants limit which tools an agent can call, with which arguments, and for how long. Adapters for LangChain, LangGraph, CrewAI, OpenAI Agents SDK, Google ADK, AutoGen, MCP, FastMCP, A2A, FastAPI, and Temporal."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -111,6 +111,8 @@ temporal = [
 ]
 fastapi = [
     "fastapi>=0.100.0",
+    # FastAPI <=0.165.1 uses the pre-1.46 positional get_logger API.
+    "opentelemetry-api<1.46",
     "uvicorn>=0.20.0",  # ASGI server for FastAPI
 ]
 cloud = [
