@@ -92,8 +92,10 @@ pub fn policy_commitment_digest(policy_bytes: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// Whether a denial with this code was reached after the holder's proof of
-/// possession verified.
+/// Whether a leaf-authorization denial follows proof-of-possession verification.
+///
+/// The caller must first establish that chain verification succeeded: chain
+/// attenuation can return the same constraint codes before PoP is checked.
 ///
 /// Verification checks the chain, the warrant's validity and the tool before
 /// the proof of possession, and constraints and approvals after it. A receipt
