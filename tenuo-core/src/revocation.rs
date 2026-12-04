@@ -318,6 +318,11 @@ pub struct SignedRevocationList {
     signature: Signature,
     #[serde(skip)]
     lookup_cache: Option<HashSet<String>>,
+    // Preserve the installed artifact, including valid alternate CBOR envelopes.
+    #[serde(skip)]
+    source_bytes: Option<Vec<u8>>,
+    #[serde(skip)]
+    commitment: std::sync::OnceLock<[u8; 32]>,
 }
 
 impl SignedRevocationList {
@@ -402,6 +407,9 @@ impl SignedRevocationList {
 
     /// Serialize to bytes (CBOR).
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        if let Some(bytes) = &self.source_bytes {
+            return Ok(bytes.clone());
+        }
         let mut bytes = Vec::new();
         ciborium::ser::into_writer(self, &mut bytes)
             .map_err(|e| Error::SerializationError(e.to_string()))?;
@@ -412,8 +420,19 @@ impl SignedRevocationList {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut srl: Self = ciborium::de::from_reader(bytes)
             .map_err(|e| Error::DeserializationError(e.to_string()))?;
+        srl.source_bytes = Some(bytes.to_vec());
         srl.build_cache();
         Ok(srl)
+    }
+
+    /// Commitment to this exact artifact, cached on the immutable signed list.
+    pub(crate) fn commitment_digest(&self) -> Result<[u8; 32]> {
+        if let Some(digest) = self.commitment.get() {
+            return Ok(*digest);
+        }
+        let digest = crate::srl_commitment_digest(&self.to_bytes()?);
+        let _ = self.commitment.set(digest);
+        Ok(digest)
     }
 
     /// Decode a standard-base64 CBOR SRL. Fetching the string is the caller's job.
@@ -523,6 +542,8 @@ impl SrlBuilder {
             payload,
             signature,
             lookup_cache,
+            source_bytes: None,
+            commitment: std::sync::OnceLock::new(),
         })
     }
 }

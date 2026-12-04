@@ -142,20 +142,14 @@ pub struct ReceiptTrustContext {
     pub trusted_roots_hash: Option<[u8; 32]>,
 }
 
-type CachedSrlDigest = (u64, DateTime<Utc>, [u8; 32]);
-
-/// Computes a [`ReceiptTrustContext`], hashing each installed revocation list once.
+/// Computes a [`ReceiptTrustContext`]. Each signed list caches its own artifact digest.
 #[derive(Debug, Default)]
-pub struct ReceiptTrustCache {
-    /// Version, issue time and digest of the list last hashed. A list that is
-    /// signed again keeps its version and changes its issue time.
-    srl: std::sync::Mutex<Option<CachedSrlDigest>>,
-}
+pub struct ReceiptTrustCache;
 
 impl ReceiptTrustCache {
     /// An empty cache.
     pub fn new() -> Self {
-        Self::default()
+        Self
     }
 
     /// The trust context `authorizer` is deciding under now.
@@ -171,18 +165,8 @@ impl ReceiptTrustCache {
             trusted_roots_hash: Some(crate::trusted_roots_digest(&roots)),
         };
         if let Some(srl) = authorizer.installed_revocation_list() {
-            let key = (srl.version(), srl.issued_at());
-            let mut cached = self.srl.lock().unwrap_or_else(|p| p.into_inner());
-            let digest = match *cached {
-                Some((version, issued_at, digest)) if (version, issued_at) == key => Some(digest),
-                _ => srl.to_bytes().ok().map(|bytes| {
-                    let digest = crate::srl_commitment_digest(&bytes);
-                    *cached = Some((key.0, key.1, digest));
-                    digest
-                }),
-            };
             context.srl_version = Some(srl.version());
-            context.srl_hash = digest;
+            context.srl_hash = srl.commitment_digest().ok();
         }
         context
     }
@@ -301,6 +285,12 @@ impl AuthorizationEvent {
                 args_cbor,
             ));
         }
+        self
+    }
+
+    /// Bind the event to the same instant used for authorization.
+    pub fn evaluated_at(mut self, at: DateTime<Utc>) -> Self {
+        self.timestamp = at.to_rfc3339();
         self
     }
 
@@ -2942,6 +2932,86 @@ mod tests {
         // The event signature is unchanged by the attached receipt.
         assert_eq!(sealed["signing_payload"], unsealed["signing_payload"]);
         assert_eq!(sealed["signature"], unsealed["signature"]);
+    }
+
+    #[test]
+    fn trust_context_commits_to_each_installed_envelope() {
+        let root = SigningKey::generate();
+        let original = SignedRevocationList::builder()
+            .version(3)
+            .build(&root)
+            .unwrap();
+        let original_bytes = original.to_bytes().unwrap();
+        let mut value: ciborium::Value = ciborium::from_reader(original_bytes.as_slice()).unwrap();
+        let ciborium::Value::Map(entries) = &mut value else {
+            panic!("SRL map")
+        };
+        entries.reverse();
+        let mut alternate_bytes = Vec::new();
+        ciborium::into_writer(&value, &mut alternate_bytes).unwrap();
+        assert_ne!(original_bytes, alternate_bytes);
+        let alternate = SignedRevocationList::from_bytes(&alternate_bytes).unwrap();
+        alternate.verify(&root.public_key()).unwrap();
+        assert_eq!(alternate.issued_at(), original.issued_at());
+        assert_eq!(alternate.to_bytes().unwrap(), alternate_bytes);
+        let mut authorizer = Authorizer::new().with_trusted_root(root.public_key());
+        let cache = ReceiptTrustCache::new();
+        for (list, bytes) in [(original, original_bytes), (alternate, alternate_bytes)] {
+            authorizer
+                .set_revocation_list(list, &root.public_key())
+                .unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    cache.context(&authorizer).srl_hash,
+                    Some(crate::srl_commitment_digest(&bytes))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn receipt_uses_evaluation_time_even_when_constructed_after_expiry() {
+        let root = SigningKey::generate();
+        let evaluated_at = Utc::now() - chrono::Duration::seconds(60);
+        let mut warrant = crate::Warrant::builder()
+            .capability("transfer", crate::ConstraintSet::new())
+            .holder(root.public_key())
+            .build(&root)
+            .unwrap();
+        warrant.payload.issued_at = evaluated_at.timestamp() as u64 - 1;
+        warrant.payload.expires_at = evaluated_at.timestamp() as u64 + 1;
+        warrant.payload_bytes = crate::wire::to_vec(&warrant.payload).unwrap();
+        warrant.signature = root.sign_raw(&warrant.signed_message());
+        let args = HashMap::new();
+        let pop = warrant
+            .sign_with_timestamp(&root, "transfer", &args, Some(evaluated_at.timestamp()))
+            .unwrap();
+        let authorizer = Authorizer::new().with_trusted_root(root.public_key());
+        let chain = [warrant];
+        authorizer
+            .check_chain_with_pop_args_as_of(
+                &chain,
+                "transfer",
+                &args,
+                &args,
+                Some(&pop),
+                &[],
+                evaluated_at.timestamp(),
+            )
+            .unwrap();
+        assert!(authorizer
+            .check_chain(&chain, "transfer", &args, Some(&pop), &[])
+            .is_err());
+        let mut event = transfer_event("delayed")
+            .evaluated_at(evaluated_at)
+            .with_receipt_evidence(evidence(Some(pop.to_bytes()), None));
+        seal_receipt(&mut event, &root, "auth-1", &mut None);
+        let receipt = attached_receipt(&event);
+        let payload = receipt.verify_signature().unwrap();
+        assert_eq!(payload.timestamp, evaluated_at.timestamp());
+        authorizer
+            .verify_chain_as_of(&chain, payload.timestamp)
+            .unwrap();
     }
 
     #[test]
