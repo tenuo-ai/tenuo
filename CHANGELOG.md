@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`tenuo discover` drafts a YAML warrant template** from recorded calls, ready for `tenuo warrant issue`.
 - **Optional arguments in Python.** `capability(tool, ..., _optional=["name"])` lets a call leave an argument out while still constraining it when supplied. Templates write it as `{optional: <constraint>}`, `tenuo discover` marks arguments that some recorded calls left out, and `warrant show`, `review` and `reissue` keep it.
 
+- **HTTP authorizer events carry a version 1 receipt.** Each decision made
+  over a presented warrant chain is uploaded with `receipt_cbor_b64`: a signed
+  `tenuo::receipt::Receipt`, the format the SDKs already produce. It signs the
+  request hash, the holder's proof of possession, the request ID, the refusal
+  code and commitments to the revocation list and trusted roots in force, and
+  links to the authorizer's previous receipt. The event's own signature is
+  unchanged. Rust: `AuthorizationEvent::with_receipt_evidence`,
+  `ReceiptEvidence`, `ReceiptTrustCache` and `receipt::denial_follows_pop`.
 - **`tenuo warrant check` and `tenuo warrant revoke`.** `check` says whether a warrant allows one tool call, without running it, and reports when the call would need an approval. `revoke` adds a warrant to the signed revocation list by file, base64 or ID. The `warrant` commands take the warrant as a path or as base64, without `--file`.
 
 ### Changed
