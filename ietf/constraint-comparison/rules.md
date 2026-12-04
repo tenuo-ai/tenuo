@@ -1,8 +1,7 @@
 # The narrowing rules
 
-Numbers in parentheses are sections of the draft in that column. The hulea
-column has been reviewed by that draft's author. The asor column is a
-reading of the text that its author has not reviewed yet
+Numbers in parentheses are sections of the draft in that column. The asor
+and hulea columns have been reviewed by the authors of those drafts
 ([status](README.md#status-and-how-to-add-to-it)).
 
 ## Where a constraint attaches

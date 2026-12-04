@@ -296,7 +296,7 @@ mod tests {
         let signer = LocalReceiptSigner::for_development();
         let payload = ReceiptPayload::allow(
             vec![0xA1, 0x01, 0x02],
-            "tool:read",
+            "read",
             1_700_000_000,
             "inv-1",
             [3u8; 64],
@@ -304,7 +304,7 @@ mod tests {
         let bytes = payload.to_cbor().unwrap();
         let receipt = sign_payload(&bytes, &signer).unwrap();
         let verified = receipt.verify_signature().unwrap();
-        assert_eq!(verified.action, "tool:read");
+        assert_eq!(verified.action, "read");
         assert_eq!(verified.request_id, "inv-1");
     }
 
@@ -312,7 +312,7 @@ mod tests {
     fn memory_sink_round_trips() {
         let sink = MemoryReceiptSink::new();
         let signer = LocalReceiptSigner::for_development();
-        let payload = ReceiptPayload::allow(vec![0xA0], "tool:read", 1, "inv-2", [1u8; 64]);
+        let payload = ReceiptPayload::allow(vec![0xA0], "read", 1, "inv-2", [1u8; 64]);
         let receipt = sign_payload(&payload.to_cbor().unwrap(), &signer).unwrap();
         let reference = sink.persist(&receipt).unwrap();
         assert!(reference.id.starts_with("mem:"));
@@ -327,7 +327,7 @@ mod tests {
     fn memory_sink_overflow_is_counted_and_unavailable() {
         let sink = MemoryReceiptSink::with_capacity(1);
         let signer = LocalReceiptSigner::for_development();
-        let payload = ReceiptPayload::allow(vec![0xA0], "tool:read", 1, "inv-2", [1u8; 64]);
+        let payload = ReceiptPayload::allow(vec![0xA0], "read", 1, "inv-2", [1u8; 64]);
         let receipt = sign_payload(&payload.to_cbor().unwrap(), &signer).unwrap();
         assert!(sink.persist(&receipt).is_ok());
         assert_eq!(sink.persist(&receipt), Err(ReceiptSinkError::Unavailable));
@@ -340,14 +340,14 @@ mod tests {
         let sink = MemoryReceiptSink::with_capacity(1);
         let signer = LocalReceiptSigner::for_development();
         let deny = sign_payload(
-            &ReceiptPayload::deny_before_pop(vec![0xA0], "tool:read", 1, "deny-1", "denied")
+            &ReceiptPayload::deny_before_pop(vec![0xA0], "read", 1, "deny-1", "denied")
                 .to_cbor()
                 .unwrap(),
             &signer,
         )
         .unwrap();
         let allow = sign_payload(
-            &ReceiptPayload::allow(vec![0xA0], "tool:read", 1, "inv-2", [1u8; 64])
+            &ReceiptPayload::allow(vec![0xA0], "read", 1, "inv-2", [1u8; 64])
                 .to_cbor()
                 .unwrap(),
             &signer,
@@ -365,7 +365,7 @@ mod tests {
         let sink = MemoryReceiptSink::with_capacity(1);
         let signer = LocalReceiptSigner::for_development();
         let mut garbage = sign_payload(
-            &ReceiptPayload::allow(vec![0xA0], "tool:read", 1, "inv-2", [1u8; 64])
+            &ReceiptPayload::allow(vec![0xA0], "read", 1, "inv-2", [1u8; 64])
                 .to_cbor()
                 .unwrap(),
             &signer,
@@ -374,7 +374,7 @@ mod tests {
         garbage.payload = vec![0xff, 0x00];
         assert_eq!(sink.persist(&garbage), Err(ReceiptSinkError::Unavailable));
         let allow = sign_payload(
-            &ReceiptPayload::allow(vec![0xA0], "tool:read", 1, "inv-2", [1u8; 64])
+            &ReceiptPayload::allow(vec![0xA0], "read", 1, "inv-2", [1u8; 64])
                 .to_cbor()
                 .unwrap(),
             &signer,
@@ -492,6 +492,106 @@ mod tests {
         let decision = guard.check(&authority, &call).expect("allow");
         assert!(decision.receipt.is_some());
         decision.receipt.unwrap().verify_signature().unwrap();
+    }
+
+    /// A receipt names the tool as the warrant does, so a verifier can
+    /// recompute the request hash and check the proof of possession from the
+    /// receipt and the arguments alone.
+    #[test]
+    fn guard_receipts_name_the_tool_a_verifier_can_check() {
+        use crate::approval::compute_request_hash;
+        use crate::constraints::{ConstraintSet, ConstraintValue, Pattern};
+        use crate::planes::Authorizer;
+        use crate::sdk::signer::LocalSigner;
+        use crate::sdk::{Call, Guard, PresentedAuthority, RevocationMode};
+        use crate::warrant::Warrant;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let issuer = SigningKey::generate();
+        let holder = SigningKey::generate();
+        let mut constraints = ConstraintSet::new();
+        constraints.insert("path", Pattern::new("/data/*").unwrap());
+        let warrant = Warrant::builder()
+            .capability("read", constraints)
+            .holder(holder.public_key())
+            .ttl(Duration::from_secs(300))
+            .build(&issuer)
+            .unwrap();
+        let mut authorizer = Authorizer::new();
+        authorizer.add_trusted_root(issuer.public_key());
+        let (window_secs, max_windows) = authorizer.pop_window_config();
+        let sink = Arc::new(MemoryReceiptSink::new());
+        let guard = Guard::builder()
+            .authorizer(authorizer)
+            .revocation(RevocationMode::TtlOnly {
+                max_lifetime: Duration::from_secs(3600),
+            })
+            .evidence_policy(EvidencePolicy::BestEffort)
+            .receipt_signer(Arc::new(LocalReceiptSigner::for_development()))
+            .receipt_sink(sink.clone())
+            .build()
+            .unwrap();
+        let authority =
+            PresentedAuthority::new(vec![warrant.clone()], Arc::new(LocalSigner::new(holder)))
+                .unwrap();
+
+        let path = |value: &str| -> HashMap<String, ConstraintValue> {
+            [("path".to_string(), ConstraintValue::String(value.into()))].into()
+        };
+        let allowed = path("/data/report.txt");
+        let refused = path("/etc/passwd");
+        assert!(guard
+            .check(&authority, &Call::borrowed("read", &allowed))
+            .is_ok());
+        assert!(guard
+            .check(&authority, &Call::borrowed("read", &refused))
+            .is_err());
+        assert!(guard
+            .check(&authority, &Call::borrowed("write", &allowed))
+            .is_err());
+
+        let payloads: Vec<ReceiptPayload> = sink
+            .stored()
+            .iter()
+            .map(|receipt| receipt.verify_signature().unwrap())
+            .collect();
+        assert_eq!(payloads.len(), 3);
+        // Allowed, refused on a constraint, refused at the tool lookup.
+        for (payload, tool, args) in [
+            (&payloads[0], "read", &allowed),
+            (&payloads[1], "read", &refused),
+            (&payloads[2], "write", &allowed),
+        ] {
+            assert_eq!(payload.action, tool);
+            if let Some(request_hash) = payload.request_hash {
+                assert_eq!(
+                    request_hash,
+                    compute_request_hash(
+                        &warrant.id().to_string(),
+                        &payload.action,
+                        args,
+                        Some(warrant.authorized_holder()),
+                    )
+                );
+            }
+            if let Some(pop) = payload.pop_signature {
+                let pop = Signature::from_bytes(&pop).unwrap();
+                warrant
+                    .verify_pop_as_of(
+                        &payload.action,
+                        args,
+                        Some(&pop),
+                        window_secs,
+                        max_windows,
+                        payload.timestamp,
+                    )
+                    .expect("the recorded proof verifies for the named tool");
+            }
+        }
+        assert!(payloads[0].request_hash.is_some() && payloads[0].pop_signature.is_some());
+        assert!(payloads[1].request_hash.is_some() && payloads[1].pop_signature.is_some());
     }
 
     #[test]

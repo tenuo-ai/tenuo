@@ -56,6 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Receipts from the Rust SDK guard name the tool as the other SDKs do.**
+  The receipt action is the tool name, without a `tool:` prefix, so
+  `tenuo receipt verify --args` can check the request hash and the proof of
+  possession. Receipts already written keep the older form.
 - **`tenuo` command, first run.** Plain `tenuo init` prints the commands that
   add keys and trust. A missing workspace, key or revocation list is reported
   with the command that creates it. `tenuo warrant issue` no longer keeps a warrant in
