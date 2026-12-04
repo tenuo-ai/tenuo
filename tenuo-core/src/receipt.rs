@@ -106,6 +106,7 @@ pub fn denial_follows_pop(code: ErrorCode) -> bool {
     matches!(
         code,
         ErrorCode::ConstraintViolation
+            | ErrorCode::MalformedCBOR
             | ErrorCode::ApprovalRequired
             | ErrorCode::InsufficientApprovals
             | ErrorCode::ApprovalInvalid

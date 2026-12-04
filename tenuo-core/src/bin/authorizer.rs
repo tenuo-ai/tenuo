@@ -2089,7 +2089,8 @@ async fn handle_request(
         pop_signature
             .as_ref()
             .filter(|_| {
-                tenuo::receipt::denial_follows_pop(error.code())
+                state.audit_tx.is_some()
+                    && tenuo::receipt::denial_follows_pop(error.code())
                     && authorizer
                         .verify_chain_as_of(&chain, evaluated_at.timestamp())
                         .is_ok()
