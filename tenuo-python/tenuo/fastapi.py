@@ -673,7 +673,8 @@ class TenuoGuard:
         auth_args: Dict[str, Any],
     ) -> SecurityContext:
         """Steps 4-5: decode PoP/approvals, enforce, and map the result to HTTP."""
-        config = getattr(request.app.state, "tenuo_config", _config)
+        app_state = getattr(request.scope.get("app"), "state", None)
+        config = getattr(app_state, "tenuo_config", _config)
 
         # 4. Decode PoP Signature
         try:
