@@ -851,6 +851,10 @@ class TenuoNexusOperationInboundInterceptor(_NexusOperationInboundInterceptor):
                 "handles Nexus operations. Set it to the endpoint name this "
                 "worker serves so inbound Nexus calls are authorized by default."
             )
+        from tenuo.temporal._pop import _is_nexus_lazy_value, _prepare_nexus_lazy_value
+
+        if _is_nexus_lazy_value(input.input):
+            await _prepare_nexus_lazy_value(input.input)
         warrant = verify_nexus_operation(
             input.ctx,
             input.input,
