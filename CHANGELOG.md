@@ -69,6 +69,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the lease service, as the one for a 404 does.
 
 ### Security
+- **FastAPI applications keep separate trust configuration.** Configuring another app or mounted sub-app no longer replaces a configured app's trusted issuers, runtime, receipt destination, or error-detail policy. Requests without app-local configuration retain the legacy fallback.
+- **TypeScript optional defaults are verified.** Hosts can declare handler defaults for omitted optional arguments; verification checks them against warrant constraints and host ceilings while preserving signed arguments for proof of possession, approvals, and receipts.
+- **Test dependencies:** update the TypeScript minimatch override to 11.0.7 to address GHSA-cf2h-pxjq-68xw; the Microsoft Agent Framework compatibility lane uses pytest 9.0.3 for GHSA-6w46-j5rx-g56g.
 
 - **Delegation checks are stricter for URL paths, large integers in ranges and
   the depth an issuer warrant allows.** The builder and the verifier apply the

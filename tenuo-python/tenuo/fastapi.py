@@ -94,7 +94,7 @@ else:
 # Configuration
 # =============================================================================
 
-# Module-level config (set via configure_tenuo)
+# Legacy fallback for requests without app-local configuration
 _config: Dict[str, Any] = {
     "trusted_issuers": [],
     "runtime": None,
@@ -152,14 +152,18 @@ def configure_tenuo(
     global _config
     if runtime is not None and not trusted_issuers:
         trusted_issuers = list(runtime.trusted_roots)
-    _config["trusted_issuers"] = trusted_issuers or []
-    _config["runtime"] = runtime
-    _config["strict"] = strict
-    _config["error_handler"] = error_handler
-    _config["expose_error_details"] = expose_error_details
+    config: Dict[str, Any] = {
+        "trusted_issuers": list(trusted_issuers or []),
+        "runtime": runtime,
+        "strict": strict,
+        "error_handler": error_handler,
+        "expose_error_details": expose_error_details,
+    }
+    # Keep the legacy fallback separate from every configured application's state.
+    _config = {**config, "trusted_issuers": list(config["trusted_issuers"])}
 
     if hasattr(app, "state"):
-        app.state.tenuo_config = _config
+        app.state.tenuo_config = config
         app.state.tenuo_strict_enabled = strict
 
     if strict:
@@ -525,6 +529,7 @@ class TenuoGuard:
         approvals: Optional[List] = None,
         replay_admissions: Optional[Any] = None,
         defaults: Optional[Dict[str, Any]] = None,
+        config: Optional[Dict[str, Any]] = None,
     ) -> EnforcementResult:
         """
         Adapter for FastAPI's client-side PoP pattern.
@@ -540,14 +545,16 @@ class TenuoGuard:
         from tenuo._enforcement import verify_inbound_call
         from tenuo.runtime import bind_runtime, get_runtime
 
-        runtime = _config.get("runtime") or get_runtime()
+        if config is None:
+            config = _config
+        runtime = config.get("runtime") or get_runtime()
 
         # Resolve trusted issuer keys:
         #   1. FastAPI-local configure_tenuo(..., trusted_issuers=[...])
         #   2. Runtime.authorizer() when a Runtime is bound
         #   3. tenuo.configure(trusted_roots=[...])
         # If none are set, fail-closed.
-        trusted_issuers = _config.get("trusted_issuers") or []
+        trusted_issuers = config.get("trusted_issuers") or []
         if trusted_issuers:
             authorizer = _Authorizer(trusted_roots=list(trusted_issuers))
         elif runtime is not None:
@@ -666,6 +673,8 @@ class TenuoGuard:
         auth_args: Dict[str, Any],
     ) -> SecurityContext:
         """Steps 4-5: decode PoP/approvals, enforce, and map the result to HTTP."""
+        config = getattr(request.app.state, "tenuo_config", _config)
+
         # 4. Decode PoP Signature
         try:
             pop_sig_bytes = base64.b64decode(x_tenuo_pop)
@@ -712,6 +721,7 @@ class TenuoGuard:
                 approvals=decoded_approvals,
                 replay_admissions=replay_admissions,
                 defaults=_handler_defaults(request, auth_args),
+                config=config,
             )
         except ApprovalRequired as approval_required:
             req = approval_required.request
@@ -775,7 +785,7 @@ class TenuoGuard:
             )
 
             # Check if detailed errors are allowed (dev mode only)
-            expose_details = _config.get("expose_error_details", False)
+            expose_details = config.get("expose_error_details", False)
 
             # Map specific errors to HTTP codes
             if enforcement.error_type == "insufficient_approvals":

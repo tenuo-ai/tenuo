@@ -27,7 +27,7 @@
       "fast-uri": "3.1.9",
       "hono": "4.13.16",
       "ip-address": "10.7.6",
-      "minimatch": "11.0.4",
+      "minimatch": "11.0.7",
       "proxy-addr": "2.0.8",
       "qs": "6.17.1",
       "source-map-js": "1.2.2",
