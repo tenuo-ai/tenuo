@@ -1,4 +1,4 @@
 tenuo==0.3.9
 agent-framework-core==1.26.0
 agent-framework-foundry==1.16.2
-pytest==9.0.1
+pytest==9.0.3

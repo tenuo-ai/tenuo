@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { SdkContext, SdkSession } from "../../core/src/generated/tenuo_wasm.js";
 import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
@@ -29,6 +31,48 @@ describe("@tenuo/mcp v2 adapter", () => {
 
   afterEach(async () => {
     await Promise.all(harnesses.splice(0).map((item) => item.close()));
+  });
+
+  it.each(["register", "handler"])("%s checks tool defaults before execution", async (adapter) => {
+    const fixtures = JSON.parse(readFileSync(new URL(
+      "./fixtures/optional_arguments.json", import.meta.url,
+    ), "utf8")) as Record<string, string>;
+    const key = new Uint8Array(32).fill(7);
+    const issuer = SdkContext.fromIssuerSecret(key, []);
+    const session = SdkSession.fromWire(fixtures.range!, key);
+    const tenuo = createTenuo({ trustedRoots: [createTenuo.publicKeyFromHex(issuer.issuerPublicKey())] });
+    let runs = 0;
+    try {
+      for (const defaultHead of [201, 50]) {
+        const server = new McpServer({ name: "defaults", version: "1" });
+        const config = { inputSchema: z.object({ head: z.number().optional() }), defaults: { head: defaultHead } };
+        const execute = async ({ head = defaultHead }: { head?: number }) => {
+          runs++;
+          return { content: [{ type: "text" as const, text: String(head) }] };
+        };
+        if (adapter === "register") {
+          guardTools(tenuo, server).register("read", config, execute);
+        } else {
+          server.registerTool("read", { inputSchema: config.inputSchema },
+            guardHandler(tenuo, "read", { defaults: config.defaults }, execute));
+        }
+        const host = await connect(server);
+        harnesses.push(host);
+        const envelope = issuer.signMeta(session, "read", "{}", Math.floor(Date.now() / 1000), null);
+        const result = await host.call("read", {}, { tenuo: envelope });
+        if (defaultHead === 201) {
+          expect(result.rpc).toMatchObject({ data: { tenuo: { code: "TENUO_CONSTRAINT_VIOLATION" } } });
+          expect(runs).toBe(0);
+        } else {
+          expect(result.isError).toBe(false);
+          expect(result.text).toBe("50");
+          expect(runs).toBe(1);
+        }
+      }
+    } finally {
+      session.free();
+      issuer.free();
+    }
   });
 
   it("allows an attached call and runs the handler with authorized args", async () => {
