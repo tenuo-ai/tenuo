@@ -23,7 +23,7 @@ use std::fmt;
 
 use crate::crypto::{PublicKey, Signature, SigningKey};
 use crate::domain::RECEIPT_CONTEXT;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, Result};
 
 /// The receipt format version this module produces.
 pub const RECEIPT_VERSION: u8 = 1;
@@ -90,6 +90,32 @@ pub fn policy_commitment_digest(policy_bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(policy_bytes);
     hasher.finalize().into()
+}
+
+/// Whether a leaf-authorization denial follows proof-of-possession verification.
+///
+/// The caller must first establish that chain verification succeeded: chain
+/// attenuation can return the same constraint codes before PoP is checked.
+///
+/// Verification checks the chain, the warrant's validity and the tool before
+/// the proof of possession, and constraints and approvals after it. A receipt
+/// records the proof of possession only for a denial in the second group
+/// ([`ReceiptPayload::deny`]); every other denial is recorded without one
+/// ([`ReceiptPayload::deny_before_pop`]).
+pub fn denial_follows_pop(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::ConstraintViolation
+            | ErrorCode::MalformedCBOR
+            | ErrorCode::ApprovalRequired
+            | ErrorCode::InsufficientApprovals
+            | ErrorCode::ApprovalInvalid
+            | ErrorCode::ApproverNotAuthorized
+            | ErrorCode::ApprovalExpired
+            | ErrorCode::UnsupportedApprovalVersion
+            | ErrorCode::ApprovalPayloadInvalid
+            | ErrorCode::ApprovalRequestHashMismatch
+    )
 }
 
 /// The decision an enforcement point reached.

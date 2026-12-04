@@ -78,7 +78,8 @@ use tenuo::{
     gateway_config::{CompiledGatewayConfig, GatewayConfig},
     heartbeat::{
         self, create_audit_channel, ApprovalRecord, AuditEventSender, AuthorizationEvent,
-        ControlPlaneStatus, EnvironmentInfo, HeartbeatConfig, MetricsCollector,
+        ControlPlaneStatus, EnvironmentInfo, HeartbeatConfig, MetricsCollector, ReceiptEvidence,
+        ReceiptTrustCache,
     },
     planes::Authorizer,
     revocation::SignedRevocationList,
@@ -618,6 +619,8 @@ struct AppState {
     /// How long after start a request is decided before the first list is
     /// accepted. Zero refuses until a list is accepted.
     srl_startup_grace: Duration,
+    /// Revocation list and trusted roots commitments for receipts.
+    receipt_trust: ReceiptTrustCache,
 }
 
 struct HeartbeatShutdown {
@@ -969,6 +972,7 @@ async fn prepare_serve(
         started_at: std::time::Instant::now(),
         revocation_tracker,
         srl_startup_grace: Duration::from_secs(cli.revocation_startup_grace),
+        receipt_trust: ReceiptTrustCache::new(),
     });
 
     Ok(ServeReady {
@@ -2060,14 +2064,39 @@ async fn handle_request(
 
     // Phase 2: Chain verification + leaf authorization (single atomic call)
     let check_start = std::time::Instant::now();
-    let result = authorizer.check_chain(
+    let evaluated_at = chrono::Utc::now();
+    let result = authorizer.check_chain_with_pop_args_as_of(
         &chain,
         &extraction_result.tool,
         &extraction_result.constraints,
+        &extraction_result.constraints,
         pop_signature.as_ref(),
         &approvals,
+        evaluated_at.timestamp(),
     );
     let check_us = check_start.elapsed().as_micros() as u64;
+
+    // What the decision was made under, for the receipt. Only a connected
+    // control plane takes receipts.
+    let receipt_trust = state
+        .audit_tx
+        .is_some()
+        .then(|| state.receipt_trust.context(&authorizer));
+
+    // ConstraintViolation can also come from chain attenuation, before PoP.
+    // Establish that the chain passed before interpreting a leaf-stage code.
+    let denial_pop = result.as_ref().err().and_then(|error| {
+        pop_signature
+            .as_ref()
+            .filter(|_| {
+                state.audit_tx.is_some()
+                    && tenuo::receipt::denial_follows_pop(error.code())
+                    && authorizer
+                        .verify_chain_as_of(&chain, evaluated_at.timestamp())
+                        .is_ok()
+            })
+            .map(|signature| signature.to_bytes())
+    });
 
     // Release the lock before building the response
     drop(authorizer);
@@ -2141,7 +2170,13 @@ async fn handle_request(
                 .bind_request(
                     &extraction_result.constraints,
                     Some(leaf_warrant.authorized_holder()),
-                ),
+                )
+                .evaluated_at(evaluated_at)
+                .with_receipt_evidence(ReceiptEvidence {
+                    pop_signature: cvr.pop_signature,
+                    decision_code: None,
+                    trust: receipt_trust.unwrap_or_default(),
+                }),
             )
             .await;
 
@@ -2298,7 +2333,14 @@ async fn handle_request(
                 .bind_request(
                     &extraction_result.constraints,
                     Some(leaf_warrant.authorized_holder()),
-                ),
+                )
+                .evaluated_at(evaluated_at)
+                .with_receipt_evidence(ReceiptEvidence {
+                    // Recorded only when the refusal came after it verified.
+                    pop_signature: denial_pop,
+                    decision_code: Some(e.name().to_string()),
+                    trust: receipt_trust.unwrap_or_default(),
+                }),
             )
             .await;
 
@@ -2585,6 +2627,7 @@ routes:
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
             srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
         });
         build_router(state, false)
     }
@@ -2997,6 +3040,7 @@ routes:
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
             srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
         });
         (build_router(state, false), rx)
     }
@@ -3040,6 +3084,19 @@ routes:
         assert_eq!(event.request_hash, Some(hex::encode(expected)));
         let approvals = event.approvals.expect("approval records");
         assert_eq!(Some(approvals[0].request_hash.clone()), event.request_hash);
+
+        // The receipt for an allowed call records the proof of possession
+        // that verified and the roots the call was decided under.
+        let evidence = event.receipt_evidence.expect("receipt evidence");
+        assert_eq!(evidence.pop_signature, Some(pop.to_bytes()));
+        assert_eq!(evidence.decision_code, None);
+        assert_eq!(
+            evidence.trust.trusted_roots_hash,
+            Some(tenuo::trusted_roots_digest(&[root_key
+                .public_key()
+                .to_bytes()]))
+        );
+        assert_eq!(evidence.trust.srl_hash, None);
 
         let args_cbor = base64::Engine::decode(
             &base64::engine::general_purpose::STANDARD,
@@ -3096,6 +3153,19 @@ routes:
             Some(warrant.authorized_holder()),
         );
         assert_eq!(event.request_hash, Some(hex::encode(expected)));
+        // Refused at the tool lookup, before the proof of possession is
+        // checked: the receipt has the reason and no proof.
+        let evidence = event.receipt_evidence.expect("receipt evidence");
+        assert_eq!(evidence.pop_signature, None);
+        assert_eq!(
+            evidence.decision_code.as_deref(),
+            Some(
+                tenuo::Error::ToolNotAuthorized {
+                    tool: "deploy".to_string()
+                }
+                .name()
+            )
+        );
 
         let req = Request::builder()
             .method("POST")
@@ -3107,6 +3177,98 @@ routes:
         let event = events.try_recv().expect("a deny event");
         assert_eq!(event.request_hash, None);
         assert_eq!(event.request_args_cbor, None);
+        // No warrant was presented, so there is nothing for a receipt to hold.
+        assert_eq!(event.receipt_evidence, None);
+    }
+
+    #[tokio::test]
+    async fn chain_constraint_failure_does_not_claim_possession() {
+        let root = SigningKey::generate();
+        let mut constraints = ConstraintSet::new();
+        constraints.insert(
+            "service",
+            tenuo::Range::new(Some(0.0), Some(100.0)).unwrap(),
+        );
+        let parent = tenuo::Warrant::builder()
+            .capability("deploy", constraints)
+            .holder(root.public_key())
+            .build(&root)
+            .unwrap();
+        let mut child = parent.attenuate().inherit_all().build(&root).unwrap();
+        let mut widened = ConstraintSet::new();
+        widened.insert("service", tenuo::Exact::new(200));
+        child.payload.tools.insert("deploy".into(), widened);
+        child.payload_bytes = tenuo::wire::to_vec(&child.payload).unwrap();
+        child.signature = root.sign_raw(&child.signed_message());
+        let chain = [parent, child];
+        let authorizer = Authorizer::new().with_trusted_root(root.public_key());
+        let error = authorizer.verify_chain(&chain).unwrap_err();
+        assert_eq!(error.code(), tenuo::ErrorCode::ConstraintViolation);
+        let (app, mut events) = build_test_app_audited(authorizer);
+        let forged = SigningKey::generate().sign(b"not a proof of possession");
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/200")
+            .header(
+                "X-Tenuo-Warrant",
+                encode_warrant_stack_for_audit(&chain).unwrap(),
+            )
+            .header("X-Tenuo-PoP", encode_pop_header(&forged))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.receipt_evidence.unwrap().pop_signature, None);
+    }
+
+    /// A call refused after its proof of possession verified keeps the proof
+    /// in the receipt, with the revocation list it was decided under.
+    #[tokio::test]
+    async fn refusal_after_the_proof_of_possession_keeps_the_proof() {
+        let root_key = SigningKey::generate();
+        let approver_key = SigningKey::generate();
+        let mut authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let srl = SignedRevocationList::builder()
+            .revoke("wrt-unrelated")
+            .version(7)
+            .build(&root_key)
+            .unwrap();
+        let srl_hash = tenuo::srl_commitment_digest(&srl.to_bytes().unwrap());
+        authorizer
+            .set_revocation_list(srl, &root_key.public_key())
+            .unwrap();
+        let (app, mut events) = build_test_app_audited(authorizer);
+
+        // The warrant asks for an approval and none is sent.
+        let warrant = create_gated_warrant(&root_key, &approver_key.public_key());
+        let args: HashMap<String, ConstraintValue> = [(
+            "service".to_string(),
+            ConstraintValue::String("api".to_string()),
+        )]
+        .into();
+        let pop = warrant.sign(&root_key, "deploy", &args).unwrap();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/api")
+            .header("X-Tenuo-Warrant", encode_warrant_header(&warrant))
+            .header("X-Tenuo-PoP", encode_pop_header(&pop))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let event = events.try_recv().expect("a deny event");
+        let evidence = event.receipt_evidence.expect("receipt evidence");
+        assert_eq!(evidence.pop_signature, Some(pop.to_bytes()));
+        assert_eq!(
+            evidence.decision_code.as_deref(),
+            Some(tenuo::ErrorCode::ApprovalRequired.name())
+        );
+        assert_eq!(evidence.trust.srl_version, Some(7));
+        assert_eq!(evidence.trust.srl_hash, Some(srl_hash));
     }
 
     #[tokio::test]
@@ -3282,6 +3444,7 @@ routes:
             started_at,
             revocation_tracker: Some(tracker),
             srl_startup_grace: grace,
+            receipt_trust: ReceiptTrustCache::new(),
         })
     }
 
@@ -3376,6 +3539,7 @@ routes:
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
             srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
         });
         let warrant = tenuo::Warrant::builder()
             .capability("transfer", ConstraintSet::new())
@@ -3689,6 +3853,7 @@ routes:
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
             srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
         })
     }
 
@@ -4145,6 +4310,7 @@ routes:
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
             srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
         });
         let app = build_router(state, false);
 
