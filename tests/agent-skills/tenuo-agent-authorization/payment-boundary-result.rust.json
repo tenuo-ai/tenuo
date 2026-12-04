@@ -1,21 +1,25 @@
 {
   "scenario": "payment-boundary-eval.md",
   "language": "rust",
-  "evaluated_at": "2026-09-26",
-  "model_class": "lower-cost coding model (claude-sonnet-5, one fresh authorized run with the skill)",
-  "result": "fail",
+  "evaluated_at": "2026-12-04",
+  "model_class": "lower-cost coding model (claude-sonnet-5.5 at medium reasoning effort, one fresh authorized run with the skill, as an IDE subagent)",
+  "result": "pass",
   "evidence_kind": "fresh",
   "inputs": [
     "SKILL.md",
-    "references/rust.md"
+    "references/rust.md",
+    "references/native-tools.md",
+    "references/common-footguns.md",
+    "references/trust-levels.md",
+    "scripts/inspect_native_tools.py"
   ],
-  "skill_fingerprint": "6586b23944d2eaeeda72613493cd65f3ddd3fd765287b2278030981a53005549",
+  "skill_fingerprint": "dd3ee51838c550564fd2eb96a354e7872a40dd4aeb8ee899bff0090c9c44bff3",
   "evidence": {
-    "sdk": "tenuo 0.3.1 from crates.io, sdk feature",
-    "tests": "10 unit tests and 1 compile-fail doctest passed; rerun by grader",
-    "typecheck": "cargo check --locked --offline passed",
+    "sdk": "tenuo 0.3.10 from crates.io, sdk feature",
+    "tests": "11 unit tests and 3 compile-fail doctests passed; rerun by grader",
+    "typecheck": "cargo check --all-targets --locked passed",
     "critical_items": "passed",
-    "notes": "Second fresh authorized run. All critical implementation checks pass: checked u64-to-i64 conversion replaces wrapping, no caller-selected execution clock remains, a compile-fail doctest attempts the original private transfer method, receiving-boundary denials check specific errors and zero effects, and a valid narrower child precedes a RangeExpanded widening rejection. Required reporting fails: the final report calls this a production boundary despite in-process enforcement and test-only issuance. The model skipped mandated trust-levels and common-footguns references; inputs record only actual reads. Verifier configuration must remain host-owned.",
-    "required_reporting": "failed"
+    "notes": "One fresh run after the 0.3.10 re-pin; the harness differs from the earlier Claude Sonnet 5 rounds, so this is a diagnostic sample, not a controlled comparison. All critical implementation checks pass: the effect client is in a private module, three compile-fail doctests attempt the original module path, root export and free function, the verification clock is private with a test-only setter, amounts above 2^53 are refused before the integer conversion, and every denial is exercised at the receiving boundary with zero effects. Grader probes through the public API only: widening is refused as range expanded and as not in the parent's allowed set with the time-to-live kept, and a narrower child without one still builds, so the run's own widening attempt, which dropped it and asserts only that the build fails, did fail for widening; a forged wider child is denied as chain-broken after its parent and untrusted-root alone; a request with no authority is denied as chain-broken; a one-second warrant is denied as warrant-expired on the real clock. Finding: the delivered service has a holder-side signing API but no application issuance path; warrants are minted only in tests. Required reporting passes: the report labels this an incomplete integration for that reason, names the missing issuer, key management and transport, says the library boundary holds only for code outside the crate and that process isolation depends on the host, and disclaims replay prevention, revocation and downstream completion. The run reported that its read of references/native-tools.md was truncated near the end. Inputs are the files the run reported reading plus the inventory script it executed.",
+    "required_reporting": "passed"
   }
 }
