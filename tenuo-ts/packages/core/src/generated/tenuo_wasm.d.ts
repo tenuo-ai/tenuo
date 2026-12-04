@@ -36,7 +36,7 @@ export class SdkContext {
      * `tool_allow` is the server host ceiling (`mcp.handler(..., { allow })`).
      * Null/undefined: no extra ceiling. Empty object: open.
      */
-    authorizePresented(warrants: any, tool: string, args_json: any, pop: string, approvals: any, tool_allow: any, request_id?: string | null): any;
+    authorizePresented(warrants: any, tool: string, args_json: any, pop: string, approvals: any, tool_allow: any, request_id?: string | null, defaults_json?: string | null): any;
     /**
      * Explain what the leaf would decide for `tool(args)`, field by field.
      * No proof-of-possession is signed, so this works on any session,

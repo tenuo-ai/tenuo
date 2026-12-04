@@ -312,6 +312,7 @@ export type WasmContext = {
     approvals?: unknown,
     toolAllow?: unknown,
     requestId?: string,
+    defaultsJson?: string,
   ): WasmDecision;
   explainWarrant(warrants: unknown, tool: string, args: unknown, approvals: unknown): WasmWarrantExplanation;
 };

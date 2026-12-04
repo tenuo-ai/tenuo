@@ -713,9 +713,18 @@ impl SdkContext {
         approvals: JsValue,
         tool_allow: JsValue,
         request_id: Option<String>,
+        defaults_json: Option<String>,
     ) -> JsValue {
         self.authorize_presented_inner(
-            warrants, tool, args_json, pop, approvals, tool_allow, None, request_id,
+            warrants,
+            tool,
+            args_json,
+            pop,
+            approvals,
+            tool_allow,
+            None,
+            request_id,
+            defaults_json,
         )
     }
 
@@ -1670,6 +1679,7 @@ impl SdkContext {
         tool_allow: JsValue,
         as_of: Option<i64>,
         request_id: Option<String>,
+        defaults_json: Option<String>,
     ) -> JsValue {
         init_panic_hook();
         let timestamp = as_of.unwrap_or_else(|| Utc::now().timestamp());
@@ -1832,7 +1842,48 @@ impl SdkContext {
             }
         };
 
-        let constraints = constraint_view(&args);
+        let mut constraints = constraint_view(&args);
+        if let Some(defaults_json) = defaults_json {
+            let defaults = match canonical_args(&JsValue::from_str(&defaults_json)) {
+                Ok(defaults) => defaults,
+                Err(e) => {
+                    return self.finish_decision(
+                        &chain,
+                        tool,
+                        timestamp,
+                        &request_id,
+                        request_hash,
+                        policy_hash,
+                        DecisionDto {
+                            outcome: "deny".into(),
+                            code: Some("TENUO_CANONICALIZATION".into()),
+                            field: None,
+                            message: Some(e),
+                            args: None,
+                            tool: None,
+                            required: None,
+                            received: None,
+                            receipt: None,
+                        },
+                        Some(&signature),
+                        false,
+                        Some("canonicalization"),
+                    )
+                }
+            };
+            // Match Python: required fields still have to be sent, and only
+            // defaults of fields the leaf marks optional join the checked view.
+            // PoP and approval hashes continue to cover the original call.
+            for field in chain.last().expect("nonempty chain").optional_fields(tool) {
+                if !args.contains_key(field) {
+                    if let Some(value) = defaults.get(field) {
+                        if !matches!(value, ConstraintValue::Null) {
+                            constraints.insert(field.to_owned(), value.clone());
+                        }
+                    }
+                }
+            }
+        }
         let result = match as_of {
             Some(t) => self.authorizer.check_chain_with_pop_args_as_of(
                 &chain,

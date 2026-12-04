@@ -40,6 +40,47 @@ function flipWire(value: string): string {
 }
 
 describe("tenuo.mcp", () => {
+  it.each(["getter", "hidden getter", "nested getter", "array getter", "toJSON", "hidden toJSON", "nested toJSON", "inherited toJSON"])(
+    "rejects %s defaults without invoking hooks or the handler", async (kind) => {
+      const { issuer, session, server } = issuerAndServer();
+      const call = issuer.mcp.attach(session, "read_file", { path: "/data/ok" });
+      let reads = 0;
+      const hook = () => { reads++; return reads === 1 ? 50 : 1000000; };
+      const getter = Object.defineProperty({}, "limit", { get: hook, enumerable: kind !== "hidden getter" });
+      let defaults: Record<string, unknown>;
+      switch (kind) {
+        case "getter": case "hidden getter": defaults = getter; break;
+        case "nested getter": defaults = { options: getter }; break;
+        case "array getter": defaults = { limits: Object.defineProperty([], "0", { get: hook, enumerable: true }) }; break;
+        case "toJSON": defaults = { limit: 1000000, toJSON: hook }; break;
+        case "hidden toJSON": defaults = Object.defineProperty({ limit: 1000000 }, "toJSON", { value: hook }); break;
+        case "nested toJSON": defaults = { options: Object.defineProperty({ limit: 1000000 }, "toJSON", { value: hook }) }; break;
+        default: defaults = Object.create({ toJSON: hook }) as Record<string, unknown>;
+      }
+      const execute = vi.fn();
+      const handler = server.mcp.handler("read_file", { defaults }, execute);
+      await expect(handler(call.arguments, { _meta: call._meta })).rejects.toBeInstanceOf(TenuoConfigurationError);
+      expect(reads).toBe(0);
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it("accepts concrete nested defaults and rejects sparse arrays and hidden data", async () => {
+    const { issuer, session, server } = issuerAndServer();
+    const call = issuer.mcp.attach(session, "read_file", { path: "/data/ok" });
+    const options = Object.assign(Object.create(null), { flags: [true, null, "text", 50], child: { enabled: false } });
+    await expect(server.mcp.verify(call.name, call.arguments, call._meta, {
+      defaults: { options },
+    })).resolves.toEqual(call.arguments);
+    for (const defaults of [
+      { limits: new Array(2) },
+      Object.defineProperty({}, "limit", { value: 1000000 }),
+    ]) {
+      await expect(server.mcp.verify(call.name, call.arguments, call._meta, { defaults }))
+        .rejects.toBeInstanceOf(TenuoConfigurationError);
+    }
+  });
+
   it.each([false, true])("executes the verified snapshot across replay admission (store=%s)", async (withStore) => {
     const { issuer, session, server } = issuerAndServer();
     const call = issuer.mcp.attach(session, "read_file", { path: "/data/ok" });

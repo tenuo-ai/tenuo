@@ -42,7 +42,7 @@ def apply_allow(builder: Any, allow: dict[str, dict[str, Any]]) -> Any:
     for tool, fields in allow.items():
         builder = builder.capability(
             tool,
-            {field: constraint_from_expr(expr) for field, expr in fields.items()},
+            {field: (expr if field == "_optional" else constraint_from_expr(expr)) for field, expr in fields.items()},
         )
     return builder
 
