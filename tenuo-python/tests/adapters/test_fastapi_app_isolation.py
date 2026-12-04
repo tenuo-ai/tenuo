@@ -5,11 +5,11 @@ import time
 import pytest
 
 pytest.importorskip("fastapi")
-from fastapi import Depends, FastAPI
-from fastapi.testclient import TestClient
+from fastapi import Depends, FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
-from tenuo import HolderIdentity, Runtime, SigningKey, Warrant
-from tenuo.fastapi import TenuoGuard, configure_tenuo
+from tenuo import HolderIdentity, Runtime, SigningKey, Warrant  # noqa: E402
+from tenuo.fastapi import TenuoGuard, configure_tenuo  # noqa: E402
 
 
 def headers(key, tool="search"):

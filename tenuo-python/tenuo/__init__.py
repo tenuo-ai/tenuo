@@ -435,7 +435,7 @@ __all__ = [
     "current_idempotency_key",
 ]
 
-__version__ = "0.3.9"
+__version__ = "0.3.10"
 
 
 def __getattr__(name: str):
