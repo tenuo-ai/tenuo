@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   published-sample:
-    name: Published Tenuo 0.3.9 / Agent Framework 1.26.0
+    name: Published Tenuo 0.3.10 / Agent Framework 1.26.0
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

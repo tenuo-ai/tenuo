@@ -13,15 +13,15 @@ are available for the following pinned configuration:
 
 | Component | Version |
 |---|---|
-| Published Python package `tenuo` | `0.3.9` |
+| Published Python package `tenuo` | `0.3.10` |
 | `agent-framework-core` | `1.26.0` |
 | `agent-framework-foundry` | `1.16.2` |
 | Python | `3.11.14` |
 | CI runner | Ubuntu 24.04 |
 | Upstream commit | `b2a0b47cfe86d2e95d2472d77bf39c2db5f09159` |
 
-The [dependency lock](https://github.com/tenuo-ai/tenuo/blob/6caf91778f49c12adc643ea234c594e2f9612227/tests/compatibility/microsoft-agent-framework/requirements.txt)
-pins transitive packages too. The [source manifest](https://github.com/tenuo-ai/tenuo/blob/6caf91778f49c12adc643ea234c594e2f9612227/tests/compatibility/microsoft-agent-framework/upstream.json)
+The [dependency lock](https://github.com/tenuo-ai/tenuo/blob/64971f823d0e20459525265275c00ec1606f416f/tests/compatibility/microsoft-agent-framework/requirements.txt)
+pins transitive packages too. The [source manifest](https://github.com/tenuo-ai/tenuo/blob/64971f823d0e20459525265275c00ec1606f416f/tests/compatibility/microsoft-agent-framework/upstream.json)
 records the sample path and SHA-256. CI downloads the unchanged source at that
 commit, verifies its hash, and imports it against the published Tenuo wheel.
 It does not build or import the SDK from this checkout.
