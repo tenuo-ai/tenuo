@@ -36,7 +36,7 @@ TypeScript examples must pin that package version as well.
 ## Upstream sample checks
 
 - [Microsoft Agent Framework](microsoft-agent-framework.md): pinned task-scoped
-  authority middleware sample tested against the published `tenuo==0.3.9` wheel,
+  authority middleware sample tested against the published `tenuo==0.3.10` wheel,
   with allowed and denied tool calls and no model credentials.
 
 ## Supported Versions
