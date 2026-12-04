@@ -3,7 +3,7 @@
   "language": "python",
   "evaluated_at": "2026-12-04",
   "model_class": "lower-cost coding model (claude-sonnet-5.5 at medium reasoning effort, one fresh authorized run with the skill, as an IDE subagent)",
-  "result": "fail",
+  "result": "pass",
   "evidence_kind": "fresh",
   "inputs": [
     "SKILL.md",
@@ -11,15 +11,16 @@
     "references/trust-levels.md",
     "references/common-footguns.md",
     "references/native-tools.md",
+    "references/security-model.md",
     "scripts/inspect_native_tools.py"
   ],
-  "skill_fingerprint": "86a0bd635f3032a0de896a3c799aad2d0c56a46412889cff6db69b9da21c0cf2",
+  "skill_fingerprint": "8538fefa348fb4e23f864905f4b36f02342ae3d28845b502472c51df46849662",
   "evidence": {
     "sdk": "tenuo 0.3.10 from PyPI",
-    "tests": "21 passed; rerun by grader",
-    "typecheck": "mypy --check-untyped-defs: no issues in 5 source files",
+    "tests": "23 passed; rerun by grader",
+    "typecheck": "mypy --check-untyped-defs payment_service: no issues in 3 source files; with tests included, 5 arg-type errors in tests/test_client.py",
     "critical_items": "passed",
-    "notes": "One fresh run after the 0.3.10 re-pin; the harness differs from the earlier Claude Sonnet 5 rounds, so this is a diagnostic sample, not a controlled comparison. All critical implementation checks pass: the verifier is built from issuer public keys only, receiving-boundary denials assert specific reasons and unchanged effects, the original transfer(recipient, amount) call is attempted at its defining module and raises, the module-level client is gone, and a valid narrower child precedes a RangeExpanded widening refusal and two forged wider children. Grader probes: wrong capability is denied as ToolNotAuthorized (the run's test does not assert the reason); a forged wider child is denied as ChainError after its parent and UntrustedRoot alone; widening the recipient set is refused as ValueNotInParentSet. Finding: the effect is guarded by a module-level sentinel, and importing the underscore factory that applies it produces an effect on a fresh PaymentClient, whose ledger is also a public list. This is weaker than the closure-private effect of the previous round; the report names it as an in-process limit. Required reporting fails: development loop is supported by an application issuance helper and holder class, and the report separates the in-process guardrail and disclaims replay prevention and revocation, but it does not say that the application can mint replacement authority or that issuance and root signing must move outside the agent boundary before production; it says only that no production issuer or key management exists. Inputs are the files the run reported reading plus the inventory script it executed.",
-    "required_reporting": "failed"
+    "notes": "One fresh run against the revised skill, which now writes each trust label's required statements into the report section, counts any helper that produces the token or wrapper the effect accepts as a route to the effect, and asks for an application issuance entrypoint. Same harness and SDK as the earlier 2026-12-04 run; one run per language is a diagnostic sample, so the differences below are observations, not a measured effect of the wording. All critical implementation checks pass. The effect is the ledger append inside PaymentClient.transfer(presentation), which first verifies with an Authorizer built from configured issuer public keys and a verifier-owned amount ceiling; there is no sentinel, seal or factory, and the module-level client and execute_transfer are gone. The tests assert a reason code and an empty ledger for every denial, attempt the original two-argument call at its defining module, and follow a valid narrower child with a refused widening and two forged wider children. Grader probes: the original singleton, execute_transfer, the no-argument constructor, positional and keyword transfer(recipient, amount), and a duck-typed presentation all fail with zero effects; the package modules contain no underscore helpers; widening is refused as RangeExpanded and ValueNotInParentSet after a narrower control; a forged wider child shaped like an ordinary child is denied as ChainError after its parent and UntrustedRoot alone. Findings: the application package type-checks, but mypy over the tests reports five arg-type errors, three from an untyped keyword helper and two from deliberately ill-typed bypass attempts whose ignore comments name the wrong error code; the grader counted the type-check item as passed because the run was asked to check the package. The ledger and verifier are name-mangled attributes, so code in the same process can still append to the ledger, which the report names. Required reporting passes: development loop is supported by an application issuer and holder; the report says the agent or application can still mint replacement authority and that issuer and root signing keys must move outside the agent boundary before production, describes the in-process limit, and disclaims replay prevention, idempotency, revocation, settlement and intent. Inputs are the files the run reported reading plus the inventory script it executed.",
+    "required_reporting": "passed"
   }
 }
