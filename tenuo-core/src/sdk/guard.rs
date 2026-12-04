@@ -442,7 +442,7 @@ impl Guard {
         })?;
         let mut payload = ReceiptPayload::allow(
             stack,
-            format!("tool:{}", authorized.capability()),
+            authorized.capability(),
             authorized.instant().as_datetime().timestamp(),
             authorized.invocation_id(),
             authorized.pop_signature().to_bytes(),
@@ -587,7 +587,7 @@ impl Guard {
         let mut payload = if let Some(pop) = pop {
             let mut payload = ReceiptPayload::deny(
                 stack,
-                format!("tool:{}", call.capability()),
+                call.capability(),
                 self.now().timestamp(),
                 format!("deny:{}", denial.code()),
                 denial.code().to_string(),
@@ -605,7 +605,7 @@ impl Guard {
         } else {
             ReceiptPayload::deny_before_pop(
                 stack,
-                format!("tool:{}", call.capability()),
+                call.capability(),
                 self.now().timestamp(),
                 format!("deny:{}", denial.code()),
                 denial.code().to_string(),
