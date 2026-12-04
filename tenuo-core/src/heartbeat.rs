@@ -147,7 +147,7 @@ pub struct ReceiptTrustContext {
 pub struct ReceiptTrustCache {
     /// Version, issue time and digest of the list last hashed. A list that is
     /// signed again keeps its version and changes its issue time.
-    srl: std::sync::Mutex<Option<(u64, i64, [u8; 32])>>,
+    srl: std::sync::Mutex<Option<(u64, DateTime<Utc>, [u8; 32])>>,
 }
 
 impl ReceiptTrustCache {
@@ -169,7 +169,7 @@ impl ReceiptTrustCache {
             trusted_roots_hash: Some(crate::trusted_roots_digest(&roots)),
         };
         if let Some(srl) = authorizer.installed_revocation_list() {
-            let key = (srl.version(), srl.issued_at().timestamp());
+            let key = (srl.version(), srl.issued_at());
             let mut cached = self.srl.lock().unwrap_or_else(|p| p.into_inner());
             let digest = match *cached {
                 Some((version, issued_at, digest)) if (version, issued_at) == key => Some(digest),
@@ -2970,6 +2970,45 @@ mod tests {
                 assert_eq!(context.srl_version, Some(version));
                 assert_eq!(context.srl_hash, Some(expected));
             }
+        }
+    }
+
+    #[test]
+    fn trust_context_refreshes_for_same_version_within_one_second() {
+        let root = SigningKey::generate();
+        let build = || {
+            SignedRevocationList::builder()
+                .revoke("wrt-revoked")
+                .version(3)
+                .build(&root)
+                .unwrap()
+        };
+        // Retry if building the pair happens to cross a second boundary.
+        let (first, refreshed) = (0..100)
+            .find_map(|_| {
+                let first = build();
+                let refreshed = build();
+                (first.issued_at().timestamp() == refreshed.issued_at().timestamp()
+                    && first.issued_at() != refreshed.issued_at())
+                .then_some((first, refreshed))
+            })
+            .expect("two distinct SRLs issued in the same second");
+        let first_digest = crate::srl_commitment_digest(&first.to_bytes().unwrap());
+        let refreshed_digest = crate::srl_commitment_digest(&refreshed.to_bytes().unwrap());
+        assert_ne!(first_digest, refreshed_digest);
+        let mut authorizer = Authorizer::new().with_trusted_root(root.public_key());
+        let cache = ReceiptTrustCache::new();
+        authorizer
+            .set_revocation_list(first, &root.public_key())
+            .unwrap();
+        assert_eq!(cache.context(&authorizer).srl_hash, Some(first_digest));
+        authorizer
+            .set_revocation_list(refreshed, &root.public_key())
+            .unwrap();
+        for _ in 0..2 {
+            let context = cache.context(&authorizer);
+            assert_eq!(context.srl_version, Some(3));
+            assert_eq!(context.srl_hash, Some(refreshed_digest));
         }
     }
 
