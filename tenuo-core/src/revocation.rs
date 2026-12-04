@@ -321,6 +321,7 @@ pub struct SignedRevocationList {
     // Preserve the installed artifact, including valid alternate CBOR envelopes.
     #[serde(skip)]
     source_bytes: Option<Vec<u8>>,
+    #[cfg(feature = "server")]
     #[serde(skip)]
     commitment: std::sync::OnceLock<[u8; 32]>,
 }
@@ -426,6 +427,7 @@ impl SignedRevocationList {
     }
 
     /// Commitment to this exact artifact, cached on the immutable signed list.
+    #[cfg(feature = "server")]
     pub(crate) fn commitment_digest(&self) -> Result<[u8; 32]> {
         if let Some(digest) = self.commitment.get() {
             return Ok(*digest);
@@ -543,6 +545,7 @@ impl SrlBuilder {
             signature,
             lookup_cache,
             source_bytes: None,
+            #[cfg(feature = "server")]
             commitment: std::sync::OnceLock::new(),
         })
     }
