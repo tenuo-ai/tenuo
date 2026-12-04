@@ -82,7 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - **FastAPI applications keep separate trust configuration.** Configuring another app or mounted sub-app no longer replaces a configured app's trusted issuers, runtime, receipt destination, or error-detail policy. Requests without app-local configuration retain the legacy fallback.
 - **TypeScript optional defaults are verified.** Hosts can declare handler defaults for omitted optional arguments; verification checks them against warrant constraints and host ceilings while preserving signed arguments for proof of possession, approvals, and receipts.
-- **Test dependencies:** update the TypeScript minimatch override to 11.0.7 to address GHSA-cf2h-pxjq-68xw; the Microsoft Agent Framework compatibility lane uses pytest 9.0.3 for GHSA-6w46-j5rx-g56g.
+- **Test dependencies:** update TypeScript overrides to minimatch 11.0.8 (GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4) and cross-spawn 7.1.0 (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh); the Microsoft Agent Framework compatibility lane uses pytest 9.0.3 for GHSA-6w46-j5rx-g56g.
 
 - **Delegation checks are stricter for URL paths, large integers in ranges and
   the depth an issuer warrant allows.** The builder and the verifier apply the
