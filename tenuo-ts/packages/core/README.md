@@ -116,3 +116,14 @@ be positive, finite, and small enough to represent in milliseconds.
 
 See the [workspace README](https://github.com/tenuo-ai/tenuo/tree/main/tenuo-ts) for the full API, refuse list, and
 how to rebuild WASM from this monorepo.
+
+### Optional tool defaults
+
+When verifying a Python-issued warrant with optional fields, pass the tool's
+server-owned JSON defaults through `tenuo.verify()`, `tenuo.mcp.verify()`, or
+`tenuo.mcp.handler()` options, for example `{ defaults: { limit: 50 } }`.
+The Rust verifier checks defaults for omitted optional warrant fields against
+both the warrant and the host ceiling without adding them to the signed or
+returned arguments. Explicit arguments take precedence; required fields still
+have to be sent, and null defaults leave fields absent. Keep this map in sync
+with the handler's defaults. Computed defaults must be sent explicitly.

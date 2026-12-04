@@ -874,6 +874,11 @@ export type McpAttachOptions = {
 
 /** Host ceiling and optional receipt hook on `mcp.handler()`. */
 export type McpHandlerPolicy = {
+  /** Server-owned JSON defaults for omitted optional warrant fields. Never supplied by the caller.
+   * Explicit arguments win; null defaults leave the field absent. Defaults are checked
+   * separately from the signed arguments and are not added to the returned arguments.
+   */
+  readonly defaults?: Readonly<Record<string, unknown>>;
   readonly allow?: AllowPolicy;
   readonly onReceipt?: (receipt: string) => void | Promise<void>;
   readonly nonceStore?: NonceStore;
@@ -885,6 +890,11 @@ export type McpHandlerPolicy = {
 };
 
 export type McpVerifyOptions = {
+  /** Server-owned JSON defaults for omitted optional warrant fields. Never supplied by the caller.
+   * Explicit arguments win; null defaults leave the field absent. Defaults are checked
+   * separately from the signed arguments and are not added to the returned arguments.
+   */
+  readonly defaults?: Readonly<Record<string, unknown>>;
   readonly allow?: AllowPolicy;
   readonly onReceipt?: (receipt: string) => void | Promise<void>;
   /**
