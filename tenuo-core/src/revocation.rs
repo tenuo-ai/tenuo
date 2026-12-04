@@ -320,7 +320,7 @@ pub struct SignedRevocationList {
     lookup_cache: Option<HashSet<String>>,
     // Preserve the installed artifact, including valid alternate CBOR envelopes.
     #[serde(skip)]
-    source_bytes: Option<Vec<u8>>,
+    source_bytes: Option<std::sync::Arc<[u8]>>,
     #[cfg(feature = "server")]
     #[serde(skip)]
     commitment: std::sync::OnceLock<[u8; 32]>,
@@ -409,7 +409,7 @@ impl SignedRevocationList {
     /// Serialize to bytes (CBOR).
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         if let Some(bytes) = &self.source_bytes {
-            return Ok(bytes.clone());
+            return Ok(bytes.to_vec());
         }
         let mut bytes = Vec::new();
         ciborium::ser::into_writer(self, &mut bytes)
@@ -421,7 +421,7 @@ impl SignedRevocationList {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut srl: Self = ciborium::de::from_reader(bytes)
             .map_err(|e| Error::DeserializationError(e.to_string()))?;
-        srl.source_bytes = Some(bytes.to_vec());
+        srl.source_bytes = Some(bytes.into());
         srl.build_cache();
         Ok(srl)
     }
@@ -640,6 +640,12 @@ mod tests {
         assert!(loaded.is_revoked("tnu_wrt_test1"));
         assert!(loaded.is_revoked("tnu_wrt_test2"));
         assert_eq!(loaded.version(), 42);
+        let cloned = loaded.clone();
+        assert!(std::sync::Arc::ptr_eq(
+            loaded.source_bytes.as_ref().unwrap(),
+            cloned.source_bytes.as_ref().unwrap(),
+        ));
+        assert_eq!(cloned.to_bytes().unwrap(), bytes);
     }
 
     #[test]

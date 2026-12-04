@@ -822,10 +822,14 @@ impl Guard {
                 #[cfg(feature = "receipts")]
                 let denial = {
                     let mut denial = denial;
-                    denial.chain_verified = self
-                        .authorizer
-                        .verify_chain_with_context(chain, &context)
-                        .is_ok();
+                    denial.chain_verified = self.evidence.policy != EvidencePolicy::Disabled
+                        && denial
+                            .protocol_code()
+                            .is_some_and(crate::receipt::denial_follows_pop)
+                        && self
+                            .authorizer
+                            .verify_chain_with_context(chain, &context)
+                            .is_ok();
                     denial
                 };
                 denial
@@ -2067,6 +2071,59 @@ mod tests {
             .unwrap()
             .pop_signature
             .is_none());
+    }
+
+    #[cfg(feature = "receipts")]
+    #[test]
+    fn malformed_gate_receipt_preserves_only_verified_pop() {
+        use super::super::evidence::{EvidencePolicy, LocalReceiptSigner, MemoryReceiptSink};
+        let issuer = SigningKey::generate();
+        let holder = SigningKey::generate();
+        let mut warrant = Warrant::builder()
+            .capability("read", crate::ConstraintSet::new())
+            .holder(holder.public_key())
+            .ttl(Duration::from_secs(300))
+            .build(&issuer)
+            .unwrap();
+        warrant.payload.extensions.insert(
+            crate::approval_gate::APPROVAL_GATE_EXTENSION_KEY.into(),
+            vec![0xff],
+        );
+        warrant.payload_bytes = crate::wire::to_vec(&warrant.payload).unwrap();
+        warrant.signature = issuer.sign_raw(&warrant.signed_message());
+        let args = HashMap::new();
+        let valid = warrant.sign(&holder, "read", &args).unwrap();
+        let invalid = holder.sign_raw(b"not-the-pop");
+        let chain = [warrant];
+        let projection = VerifiedProjection::identical(args);
+        let call = Call::from_transport("read", &projection);
+        let sink = Arc::new(MemoryReceiptSink::new());
+        let server = Guard::builder()
+            .authorizer(Authorizer::new().with_trusted_root(issuer.public_key()))
+            .revocation(RevocationMode::TtlOnly {
+                max_lifetime: Duration::from_secs(3600),
+            })
+            .evidence_policy(EvidencePolicy::BestEffort)
+            .receipt_signer(Arc::new(LocalReceiptSigner::for_development()))
+            .receipt_sink(sink.clone())
+            .build()
+            .unwrap();
+        for (pop, expected) in [(&valid, Some(valid.to_bytes())), (&invalid, None)] {
+            let received = ReceivedAuthorization::new(&chain, pop, &[]).unwrap();
+            let denial = server.check_received(&received, &call).err().unwrap();
+            if expected.is_some() {
+                assert_eq!(denial.protocol_code(), Some(ErrorCode::MalformedCBOR));
+            }
+            assert_eq!(
+                sink.stored()
+                    .last()
+                    .unwrap()
+                    .verify_signature()
+                    .unwrap()
+                    .pop_signature,
+                expected
+            );
+        }
     }
 
     #[cfg(feature = "receipts")]
