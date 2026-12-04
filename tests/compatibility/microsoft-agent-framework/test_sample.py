@@ -14,7 +14,7 @@ from agent_framework import FunctionInvocationContext
 
 @pytest.fixture(scope="module")
 def sample():
-    assert importlib.metadata.version("tenuo") == "0.3.9"
+    assert importlib.metadata.version("tenuo") == "0.3.10"
     assert importlib.metadata.version("agent-framework-core") == "1.26.0"
     assert importlib.metadata.version("agent-framework-foundry") == "1.16.2"
     path = Path(os.environ["TENUO_MAF_SAMPLE"])

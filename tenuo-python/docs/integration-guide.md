@@ -1071,4 +1071,4 @@ Study these for patterns and best practices:
 
 See the [upstream sample compatibility check](../../docs/microsoft-agent-framework.md)
 for Microsoft's task-scoped authority middleware example, pinned package versions,
-CI results, and a reproduction command using the published Tenuo 0.3.9 wheel.
+CI results, and a reproduction command using the published Tenuo 0.3.10 wheel.

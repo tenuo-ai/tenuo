@@ -13,7 +13,7 @@ are available for the following pinned configuration:
 
 | Component | Version |
 |---|---|
-| Published Python package `tenuo` | `0.3.9` |
+| Published Python package `tenuo` | `0.3.10` |
 | `agent-framework-core` | `1.26.0` |
 | `agent-framework-foundry` | `1.16.2` |
 | Python | `3.11.14` |
