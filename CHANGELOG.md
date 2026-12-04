@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **FastAPI dependency compatibility.** The `fastapi` extra constrains OpenTelemetry API below 1.46 until FastAPI supports its keyword-only logging API, preventing request handling from failing before authorization.
+
 - **Receipts from the Rust SDK guard name the tool as the other SDKs do.**
   The receipt action is the tool name, without a `tool:` prefix, so
   `tenuo receipt verify --args` can check the request hash and the proof of

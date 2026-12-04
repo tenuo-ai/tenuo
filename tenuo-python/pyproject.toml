@@ -111,6 +111,8 @@ temporal = [
 ]
 fastapi = [
     "fastapi>=0.100.0",
+    # FastAPI <=0.165.1 uses the pre-1.46 positional get_logger API.
+    "opentelemetry-api<1.46",
     "uvicorn>=0.20.0",  # ASGI server for FastAPI
 ]
 cloud = [

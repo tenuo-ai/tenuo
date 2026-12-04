@@ -137,7 +137,7 @@ jobs:
               pip install -U "langgraph" "langchain-core"
               ;;
             fastapi)
-              pip install -U "fastapi" "uvicorn" "httpx" "starlette"
+              pip install -c tests/python-ci-constraints.txt -U "fastapi" "uvicorn" "httpx" "starlette"
               ;;
             google_adk)
               pip install -U "google-adk"
@@ -192,7 +192,8 @@ jobs:
                 -v --tb=short
               ;;
             fastapi)
-              pytest tenuo-python/tests/adapters/test_fastapi_integration.py \
+              pytest tenuo-python/tests/adapters/test_fastapi_app_isolation.py \
+                tenuo-python/tests/adapters/test_fastapi_integration.py \
                 tenuo-python/tests/adapters/test_fastapi_delegation.py \
                 tenuo-python/tests/adapters/test_fastapi_secure_router.py \
                 tenuo-python/tests/adapters/test_fastapi_strict.py \
