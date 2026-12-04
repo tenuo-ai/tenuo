@@ -1,13 +1,22 @@
 # Tenuo Protocol Test Vectors
 
 **Version:** 1.0
-**Documentation Revision:** 3 (2026-10-20)
+**Documentation Revision:** 4 (2026-11-29)
 **Generated:** 2024-01-01 (deterministic timestamps for reproducibility)
 **Specification:** [wire-format-v1.md](wire-format-v1.md)
 
 ---
 
 ## Revision History
+
+- **Rev 4** (2026-11-29): Vectors now follow the reference implementation's own
+  code paths. A.6 and A.20.1 build the proof-of-possession with the warrant's
+  signing method, so the challenge carries the bare hex warrant ID and the
+  signed message is shown in full. A.16 is an issuer warrant issuing an
+  execution warrant to its own holder. A.9.2 uses an unassigned type ID.
+  A.5 states the expiry boundary as `now >= expires_at`. A.24 and A.22.b are
+  encoded as the implementation's approval and revocation list types encode
+  them. Other vectors are unchanged.
 
 - **Rev 3** (2026-10-20): Added `UrlSafe` v1 security-erratum conformance
   cases: allowlists constrain IP literals, host patterns use canonical form,
@@ -345,7 +354,7 @@ aa00010150019471f8000070008000000000000050020003a169726561645f66
 13c824cd5c27c5fc1b6c0fd36ed0579d3278a1dd8df2b5e941679e25890f3129530dfd1ba49d4691bbb56aa30f4eafdeea15e60a4f20c61c56bcf888404f4f0a
 ```
 
-**Expected:** Reject with `warrant_expired` when `now > 1704067201`
+**Expected:** Reject with `warrant_expired` when `now >= 1704067201`
 
 ---
 
@@ -384,29 +393,38 @@ f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c061a65920080
 | Component | Value |
 |-----------|-------|
 | Domain Separator | `b"tenuo-pop-v1"` |
-| Warrant ID | `tnu_wrt_019471f8000070008000000000000060` |
+| Warrant ID (hex) | `019471f8000070008000000000000060` |
 | Tool | `read_file` |
 | Args | `{"path": "/data/report.pdf"}` |
 | Timestamp Window | `1704067200` |
 
-**PoP Challenge CBOR (82 bytes):**
+**PoP Challenge CBOR (74 bytes):**
 ```
-847828746e755f7772745f303139343731663830303030373030303830303030
-303030303030303030363069726561645f66696c6581826470617468702f6461
-74612f7265706f72742e7064661a65920080
+8478203031393437316638303030303730303038303030303030303030303030
+30363069726561645f66696c6581826470617468702f646174612f7265706f72
+742e7064661a65920080
 ```
 
 **PoP Preimage (context || challenge):**
 ```
 74656e756f2d706f702d7631  # "tenuo-pop-v1"
-847828746e755f7772745f303139343731663830303030373030303830303030
-303030303030303030363069726561645f66696c6581826470617468702f6461
-74612f7265706f72742e7064661a65920080
+8478203031393437316638303030303730303038303030303030303030303030
+30363069726561645f66696c6581826470617468702f646174612f7265706f72
+742e7064661a65920080
 ```
 
-**PoP Signature (64 bytes):**
+**Signed Message (warrant context || preimage):**
 ```
-84f11618ec5b7234287e3fc1dbb6f8c18de9aab1ad60d8bc3e26ba293814a0620cae3be2c96baf7698ef959105231d2b4eee57fa247a56c11170d100e66d6f0a
+74656e756f2d77617272616e742d7631  # "tenuo-warrant-v1"
+74656e756f2d706f702d7631  # "tenuo-pop-v1"
+8478203031393437316638303030303730303038303030303030303030303030
+30363069726561645f66696c6581826470617468702f646174612f7265706f72
+742e7064661a65920080
+```
+
+**PoP Signature (64 bytes, Ed25519 over the signed message):**
+```
+ce6f37b3243c86c322cead9abe8a011a9c05554fd44a6dbb1114dfc129ef5a00b9a1aa0787972c7be49bcd5f6383f67ca2e1752e2c0ae7d2c015d7c3dadb8101
 ```
 
 **Signing Key:** Worker private key (seed `0303...03`)
@@ -606,12 +624,12 @@ wwwVfjF6MH2nYw22GQAfUxxHkSj9GZfGZrrw0CDo1gYZu4ZE95paADiDbUmyofZ2_H7o0wc
 
 ### A.9.2 Unknown Constraint Type
 
-**Scenario:** Constraint with unrecognized type ID (experimental range).
+**Scenario:** Constraint with an unassigned type ID (experimental range).
 
 **CBOR bytes:**
 ```
 82          # array(2)
-   18 80    # unsigned(128) - type ID in experimental range
+   18 c8    # unsigned(200) - unassigned type ID in experimental range
    a1       # map(1)
       66    # text(6)
          637573746f6d  # "custom"
@@ -619,9 +637,9 @@ wwwVfjF6MH2nYw22GQAfUxxHkSj9GZfGZrrw0CDo1gYZu4ZE95paADiDbUmyofZ2_H7o0wc
          64617461      # "data"
 ```
 
-**Hex:** `821880a166637573746f6d6464617461`
+**Hex:** `8218c8a166637573746f6d6464617461`
 
-**Expected:** Verifier deserializes as `Constraint::Unknown { type_id: 128, payload: ... }`, authorization MUST fail (fail closed).
+**Expected:** Verifier deserializes as `Constraint::Unknown { type_id: 200, payload: ... }`, authorization MUST fail (fail closed).
 
 ### A.9.3 Invalid CBOR: Duplicate Map Keys
 
@@ -1159,7 +1177,7 @@ ab00010150019471f80000700080000000000000d1020003a169726561645f66
 
 ## A.16 Self-Issuance Violation
 
-**Scenario:** Holder delegates execution warrant to themselves (Privilege Escalation / Separation of Duties).
+**Scenario:** The holder of an issuer warrant (the A.15 issuer warrant) issues an execution warrant to themselves.
 
 **A.16 Invalid Self-Issuance**
 
@@ -1173,7 +1191,7 @@ ab00010150019471f80000700080000000000000d1020003a169726561645f66
 | Expires At | `1704070800` |
 | Holder | `8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394` |
 | Issuer | `8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394` |
-| Parent Hash | `705e79416823ef819a08e0c59feccb5d4baed4a7ebcaca290b014112cec5fc64` |
+| Parent Hash | `650fa5f9851339e6cba71f5d8384ca826fc4e9038395d127e960e0ec837e8003` |
 
 **Payload CBOR (226 bytes):**
 ```
@@ -1182,17 +1200,17 @@ ab00010150019471f80000700080000000000000e0020003a169726561645f66
 6e672f646174612f2a04820158208139770ea87d175f56a35466c34c7ecccb8d
 8a91b4ee37a25df60f5b8fc9b39405820158208139770ea87d175f56a35466c3
 4c7ecccb8d8a91b4ee37a25df60f5b8fc9b394061a65920080071a65920e9008
-030998201870185e187918411868182318ef1881189a0818e018c5189f18ec18
-cb185d184b18ae18d418a718eb18ca18ca18290b0118411218ce18c518fc1864
+0309982018650f18a518f9188513183918e618cb18a7181f185d1883188418ca
+1882186f18c418e9031883189518d1182718e9186018e018ec1883187e188003
 1201
 ```
 
 **Signature (64 bytes):**
 ```
-225a01c889e03f912e768a9d0c2431bdce3cac5091d1f01dd45f1105a8127fdea28c039807f878d63af664c4b20aedf7a1a14618f87bf1f1a466f9f03dc27103
+5d0e193e86ee0bd25fb741f0b3bab1c5a045b96e40dc33bf8dd7d34c9d962a84fbc7bb1b604cb34fcb5b9147349075f9e6fc7ce1a59291a02925c8d9e4ebc000
 ```
 
-**Expected:** Verification MUST fail with `self_issuance` error.
+**Expected:** Verification of the chain [A.15 issuer warrant, A.16] MUST fail with `self_issuance` error.
 
 ---
 
@@ -1448,12 +1466,12 @@ dd95d46b38cd23d62caa4b3e588eade7b9fd87b5361b5b53afbf8029bb4fa0432cd1cdadeee84fec
 
 **Invalid PoP Signature (signed by Attacker):**
 ```
-183a5bd8faaf1c8a523cdb804f26e8276bef7c8617446cacc0be8b33fb4a8a1311e90670e7b080001b5c50e5947acc53d442858da591c15271e3ae143e8d5f06
+b0486a418c89c51935ba6185bb4262c41627ff3afb4cdda533654916935c746bb08122ba129a39dc6fedd09ca24e8d8af6d49adced0c54c5d8d411de57ac2904
 ```
 
 **Valid PoP Signature (signed by Holder/Worker):**
 ```
-3062d9783c8667de1868d96ac33b25fbc1e140c3e3213423abf4811065e20d500834f3d9332d562c27efd249ea7a43aac0d3430cc84fefad7b0fc248d9cf8200
+b72bea122c68f4c92e9bc9dc7ced7f1a2e9f26ed9a5070305ed9cae8789c7f282a517dafe665293d09db8ee6014ad209ac9b4fd187236c80ee56a9951b11bd0a
 ```
 
 **Expected:** Invalid PoP MUST fail with signature error.
@@ -1723,107 +1741,139 @@ Mix Root (with session) and Child (without session) in a chain:
 
 ## A.24 SignedApproval Envelope
 
-Complete wire format for human-in-the-loop approval.
+Complete wire format for human-in-the-loop approval, built with the
+implementation's `ApprovalPayload` and `SignedApproval` types.
 
 ### SignedApproval Structure
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `approval_version` | u8 | Envelope version (1) |
-| `payload` | bytes | CBOR-encoded ApprovalPayload |
-| `approver_key` | [u8; 32] | Ed25519 public key |
-| `signature` | [u8; 64] | Ed25519 signature |
+A CBOR map with text keys.
+
+| Field | Encoding | Description |
+|-------|----------|-------------|
+| `approval_version` | unsigned integer | Envelope version (1) |
+| `payload` | byte string | CBOR-encoded ApprovalPayload |
+| `approver_key` | `[algorithm, bytes]` | Ed25519 public key (algorithm 1) |
+| `signature` | `[algorithm, bytes]` | Ed25519 signature (algorithm 1) |
+
+### Request Hash
+
+`SHA-256(CBOR([warrant_id, tool, args_cbor_bytes, holder_bytes]))`
+
+| Input | Value |
+|-------|-------|
+| `warrant_id` | `tnu_wrt_019471f8000070008000000000002101` |
+| `tool` | `read_file` |
+| `args` | `{"path": "/data/sensitive.txt"}` |
+| `holder` | `ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1` |
 
 ### ApprovalPayload
+
+A CBOR map with text keys. `request_hash` and `nonce` are arrays of
+unsigned integers.
 
 | Field | Value |
 |-------|-------|
 | `version` | 1 |
-| `request_hash` | `586ebf1bfceaa54616f1bcf0d90bc7729a1c2b9a512c175bd65f98f6ef1443d1` |
+| `request_hash` | `5f4fa0fbc7b2ee477aa6b97d6a3654113c4360c858e5ac64cb82103ce7f55030` |
 | `nonce` | `a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b8` |
 | `external_id` | `arn:aws:iam::123456789012:user/security-admin` |
 | `approved_at` | `1704067200` |
 | `expires_at` | `1704070800` |
 
-**ApprovalPayload CBOR (172 bytes):**
+**ApprovalPayload CBOR (218 bytes):**
 ```
-a66776657273696f6e016c726571756573745f686173685820586ebf1bfceaa5
-4616f1bcf0d90bc7729a1c2b9a512c175bd65f98f6ef1443d1656e6f6e636550
-a1a2a3a4a5a6a7a8b1b2b3b4b5b6b7b86b65787465726e616c5f6964782d6172
-6e3a6177733a69616d3a3a3132333435363738393031323a757365722f736563
-75726974792d61646d696e6b617070726f7665645f61741a659200806a657870
-697265735f61741a65920e90
+a66776657273696f6e016c726571756573745f686173689820185f184f18a018
+fb18c718b218ee1847187a18a618b9187d186a1836185411183c1843186018c8
+185818e518ac186418cb188210183c18e718f518501830656e6f6e63659018a1
+18a218a318a418a518a618a718a818b118b218b318b418b518b618b718b86b65
+787465726e616c5f6964782d61726e3a6177733a69616d3a3a31323334353637
+38393031323a757365722f73656375726974792d61646d696e6b617070726f76
+65645f61741a659200806a657870697265735f61741a65920e90
 ```
 
-**Signing Preimage:**
+**Signed Message:**
 ```
-b"tenuo-approval-v1" || 0x01 || payload_bytes
+b"tenuo-warrant-v1" || b"tenuo-approval-v1" || 0x01 || payload_bytes
 ```
 
 **Approver Signature (64 bytes):**
 ```
-43681e09a5ecdd8392eb157f1d8dfe744f37f28030725a1f5c84ad41c57574a1d768ba733e8e4052934c96e90b49fb4cfe29d600f4af1afb1b68ea634d6f290a
+c70da0a0710091194ddce435660e7f4f7023202c99519d0cd4b1e72e6283a6967a1cd5155dc814829d3c2b62a428d2825c31d3d95643049613bf94c36614220b
 ```
 
-**Complete SignedApproval Envelope (324 bytes):**
+**Complete SignedApproval Envelope (374 bytes):**
 ```
-a470617070726f76616c5f76657273696f6e01677061796c6f616458aca66776
-657273696f6e016c726571756573745f686173685820586ebf1bfceaa54616f1
-bcf0d90bc7729a1c2b9a512c175bd65f98f6ef1443d1656e6f6e636550a1a2a3
-a4a5a6a7a8b1b2b3b4b5b6b7b86b65787465726e616c5f6964782d61726e3a61
-77733a69616d3a3a3132333435363738393031323a757365722f736563757269
-74792d61646d696e6b617070726f7665645f61741a659200806a657870697265
-735f61741a65920e906c617070726f7665725f6b65795820d04ab232742bb4ab
-3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737697369676e617475
-7265584043681e09a5ecdd8392eb157f1d8dfe744f37f28030725a1f5c84ad41
-c57574a1d768ba733e8e4052934c96e90b49fb4cfe29d600f4af1afb1b68ea63
-4d6f290a
+a470617070726f76616c5f76657273696f6e01677061796c6f616458daa66776
+657273696f6e016c726571756573745f686173689820185f184f18a018fb18c7
+18b218ee1847187a18a618b9187d186a1836185411183c1843186018c8185818
+e518ac186418cb188210183c18e718f518501830656e6f6e63659018a118a218
+a318a418a518a618a718a818b118b218b318b418b518b618b718b86b65787465
+726e616c5f6964782d61726e3a6177733a69616d3a3a31323334353637383930
+31323a757365722f73656375726974792d61646d696e6b617070726f7665645f
+61741a659200806a657870697265735f61741a65920e906c617070726f766572
+5f6b657982015820d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf
+8520a332c9778737697369676e617475726582015840c70da0a0710091194ddc
+e435660e7f4f7023202c99519d0cd4b1e72e6283a6967a1cd5155dc814829d3c
+2b62a428d2825c31d3d95643049613bf94c36614220b
 ```
 
 ---
 
 ## A.22.b SignedRevocationList (SRL)
 
-Complete wire format for revocation list.
+Complete wire format for a revocation list. The implementation decodes
+these bytes, verifies the signature, and encodes the same bytes again.
+
+### SignedRevocationList Structure
+
+A CBOR map with text keys.
+
+| Field | Encoding | Description |
+|-------|----------|-------------|
+| `payload` | map | The SrlPayload below |
+| `signature` | `[algorithm, bytes]` | Ed25519 signature (algorithm 1) |
 
 ### SrlPayload
+
+A CBOR map with text keys. `issued_at` is RFC 3339 text and `issuer` is
+`[algorithm, bytes]`.
 
 | Field | Value |
 |-------|-------|
 | `revoked_ids` | `["tnu_wrt_019471f8000070008000000000002201"]` |
 | `version` | 1 |
-| `issued_at` | `1704067200` |
+| `issued_at` | `2024-01-01T00:00:00Z` |
 | `issuer` | `8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c` |
 
-**SrlPayload CBOR (148 bytes):**
+**SrlPayload CBOR (139 bytes):**
 ```
 a46b7265766f6b65645f696473817828746e755f7772745f3031393437316638
 3030303037303030383030303030303030303030323230316776657273696f6e
-01696973737565645f61741a65920080666973737565729820188a188818e318
-dd18740918f1189518fd185218db182d183c18ba185d187218ca18670918bf18
-1d189412181b18f3187418880118b40f186f185c
+01696973737565645f617474323032342d30312d30315430303a30303a30305a
+66697373756572820158208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d
+94121bf3748801b40f6f5c
 ```
 
-**Signing Preimage:**
+**Signed Message:**
 ```
-b"tenuo-srl-v1" || payload_bytes
+b"tenuo-warrant-v1" || b"tenuo-srl-v1" || payload_bytes
 ```
 
 **Control Plane Signature (64 bytes):**
 ```
-b82234fcc8c4dfd49f150cb3fc26e7ebe5f49dedbd9d2c09761a761fa74fcf1d8dbf79533b1031bee8c31f1b234fa179372b55a90e4bf359bc64a02477e74f01
+b03c4e4acf26d6124241c2931d5fc3f5cfece65d597fa7a0571b6fa3c04057d52c4c5ee628b6de49ead1f4181415ef24ea2bcadd286b0c35d13f348992379d00
 ```
 
-**Complete SignedRevocationList (233 bytes):**
+**Complete SignedRevocationList (226 bytes):**
 ```
 a2677061796c6f6164a46b7265766f6b65645f696473817828746e755f777274
 5f30313934373166383030303037303030383030303030303030303030323230
-316776657273696f6e01696973737565645f61741a6592008066697373756572
-9820188a188818e318dd18740918f1189518fd185218db182d183c18ba185d18
-7218ca18670918bf181d189412181b18f3187418880118b40f186f185c697369
-676e61747572655840b82234fcc8c4dfd49f150cb3fc26e7ebe5f49dedbd9d2c
-09761a761fa74fcf1d8dbf79533b1031bee8c31f1b234fa179372b55a90e4bf3
-59bc64a02477e74f01
+316776657273696f6e01696973737565645f617474323032342d30312d303154
+30303a30303a30305a66697373756572820158208a88e3dd7409f195fd52db2d
+3cba5d72ca6709bf1d94121bf3748801b40f6f5c697369676e61747572658201
+5840b03c4e4acf26d6124241c2931d5fc3f5cfece65d597fa7a0571b6fa3c040
+57d52c4c5ee628b6de49ead1f4181415ef24ea2bcadd286b0c35d13f34899237
+9d00
 ```
 
 ---

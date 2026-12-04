@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - **`tenuo mint`, `tenuo constrain` and `tenuo helper`.** Issue from a YAML template with `tenuo warrant issue`; `tenuo template new` and `tenuo discover` write a starting template. `tenuo.cli` no longer has `verify_warrant`, `inspect_warrant`, `mint_warrant`, `print_rich_warrant` or `parse_kv_args`.
 
+- **Verification applies the depth ceiling.** Decoding and chain verification now reject a warrant whose `depth` is above 64. The builders refuse it at issuance, and issuing an execution warrant from an issuer warrant now applies the same limit. Warrants issued with the SDK stay within it. A warrant built by other code with a `depth` above 64 no longer decodes or verifies.
+- **Protocol documents match the implementation.** `docs/spec/protocol-spec-v1.md` (Rev 5) and `docs/spec/wire-format-v1.md` (Rev 7) now give the signed message for proof-of-possession, approvals and revocation objects, the value shapes the encoder writes, the `*` tool entry, argument matching and approval gates. No wire bytes changed. In `docs/spec/test-vectors.md` (Rev 4), vectors A.6, A.16, A.20.1, A.22.b and A.24 have new values and A.9.2 uses type ID 200; an implementation that checks those vectors needs the new values.
+
 ### Fixed
 
 - **Receipts from the Rust SDK guard name the tool as the other SDKs do.**

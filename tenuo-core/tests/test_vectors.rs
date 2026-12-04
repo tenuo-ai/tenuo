@@ -676,8 +676,13 @@ f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c061a65920080\
 6b31199e57ca87953ce814a178c6e018835c8a24c50afbc4bcdc8d485a9d5a0c";
 
     let expected_pop_sig_hex = "\
-84f11618ec5b7234287e3fc1dbb6f8c18de9aab1ad60d8bc3e26ba293814a062\
-0cae3be2c96baf7698ef959105231d2b4eee57fa247a56c11170d100e66d6f0a";
+ce6f37b3243c86c322cead9abe8a011a9c05554fd44a6dbb1114dfc129ef5a00\
+b9a1aa0787972c7be49bcd5f6383f67ca2e1752e2c0ae7d2c015d7c3dadb8101";
+
+    let expected_pop_challenge_hex = "\
+8478203031393437316638303030303730303038303030303030303030303030\
+30363069726561645f66696c6581826470617468702f646174612f7265706f72\
+742e7064661a65920080";
 
     let control_plane = control_plane_key();
     let worker = worker_key();
@@ -726,41 +731,71 @@ f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c061a65920080\
         "A.6 signature mismatch"
     );
 
-    // Generate PoP signature
+    // Build the PoP through the code path a holder uses.
     const POP_CONTEXT: &[u8] = b"tenuo-pop-v1";
     const POP_TIMESTAMP_WINDOW: i64 = (ISSUED_AT as i64 / 30) * 30;
 
-    let pop_challenge = (
-        warrant.id().to_string(),
-        "read_file".to_string(),
-        vec![("path".to_string(), "/data/report.pdf".to_string())],
-        POP_TIMESTAMP_WINDOW,
+    let mut args = std::collections::HashMap::new();
+    args.insert(
+        "path".to_string(),
+        ConstraintValue::String("/data/report.pdf".to_string()),
     );
 
-    let mut challenge_bytes = Vec::new();
-    ciborium::ser::into_writer(&pop_challenge, &mut challenge_bytes)
-        .expect("Failed to serialize challenge");
+    let pop_preimage = warrant
+        .pop_preimage("read_file", &args, POP_TIMESTAMP_WINDOW, 30)
+        .expect("Failed to build PoP preimage");
+    assert_eq!(
+        hex::encode(&pop_preimage),
+        format!("{}{}", hex::encode(POP_CONTEXT), expected_pop_challenge_hex),
+        "A.6 PoP preimage mismatch"
+    );
 
-    let mut pop_preimage = Vec::new();
-    pop_preimage.extend_from_slice(POP_CONTEXT);
-    pop_preimage.extend_from_slice(&challenge_bytes);
-
-    let pop_signature = worker.sign(&pop_preimage);
-
+    let pop_signature = warrant
+        .sign_with_timestamp(&worker, "read_file", &args, Some(POP_TIMESTAMP_WINDOW))
+        .expect("Failed to sign PoP");
     assert_eq!(
         hex::encode(pop_signature.to_bytes()),
         expected_pop_sig_hex,
         "A.6 PoP signature mismatch"
     );
 
-    // Verify PoP signature
+    // The signed message is the warrant context followed by the preimage.
+    let mut signed_message = tenuo::SIGNATURE_CONTEXT.to_vec();
+    signed_message.extend_from_slice(&pop_preimage);
     assert!(
         worker
             .public_key()
-            .verify(&pop_preimage, &pop_signature)
+            .verify_raw(&signed_message, &pop_signature)
             .is_ok(),
-        "A.6 PoP signature should verify"
+        "A.6 PoP signature should verify over the signed message"
     );
+
+    // The published signature passes the verifier at the published instant,
+    // and only for the holder's key.
+    assert!(
+        warrant
+            .verify_pop_as_of(
+                "read_file",
+                &args,
+                Some(&pop_signature),
+                30,
+                5,
+                POP_TIMESTAMP_WINDOW
+            )
+            .is_ok(),
+        "A.6 PoP should pass verify_pop_as_of"
+    );
+    let authorizer = Authorizer::new().with_trusted_root(control_plane.public_key());
+    authorizer
+        .authorize_one_as_of(
+            &warrant,
+            "read_file",
+            &args,
+            Some(&pop_signature),
+            &[],
+            POP_TIMESTAMP_WINDOW,
+        )
+        .expect("A.6 must authorize with the published PoP");
 }
 
 /// Test Vector A.2: Minimal Issuer Warrant
@@ -2222,6 +2257,93 @@ fn test_vector_a16_self_issuance_violation() {
     );
 }
 
+/// Test Vector A.16, published bytes: the chain [A.15 issuer warrant, A.16]
+/// is rejected at verification.
+#[test]
+fn test_vector_a16_chain_rejected_at_verification() {
+    let control_plane = control_plane_key();
+    let orchestrator = orchestrator_key();
+
+    let mut constraint_bounds = ConstraintSet::new();
+    constraint_bounds.insert(
+        "path".to_string(),
+        Constraint::Pattern(Pattern::new("/data/*").unwrap()),
+    );
+    let payload_issuer = payload::WarrantPayload {
+        version: 1,
+        warrant_type: warrant::WarrantType::Issuer,
+        id: warrant::WarrantId::from_bytes(ID_A15_ISSUER),
+        tools: BTreeMap::new(),
+        holder: orchestrator.public_key(),
+        issuer: control_plane.public_key(),
+        issued_at: ISSUED_AT,
+        expires_at: EXPIRES_AT,
+        max_depth: 5,
+        depth: 0,
+        parent_hash: None,
+        extensions: BTreeMap::new(),
+        issuable_tools: Some(vec!["read_file".to_string()]),
+        max_issue_depth: Some(3),
+        constraint_bounds: Some(constraint_bounds),
+        clearance: None,
+        session_id: None,
+        agent_id: None,
+        required_approvers: None,
+        min_approvals: None,
+    };
+    let warrant_issuer = sign_payload(&payload_issuer, &control_plane);
+
+    let mut tools = BTreeMap::new();
+    let mut cs = ConstraintSet::new();
+    cs.insert(
+        "path".to_string(),
+        Constraint::Pattern(Pattern::new("/data/*").unwrap()),
+    );
+    tools.insert("read_file".to_string(), cs);
+    let payload_child = payload::WarrantPayload {
+        version: 1,
+        warrant_type: warrant::WarrantType::Execution,
+        id: warrant::WarrantId::from_bytes(ID_A16),
+        tools,
+        holder: orchestrator.public_key(),
+        issuer: orchestrator.public_key(),
+        issued_at: ISSUED_AT,
+        expires_at: EXPIRES_AT,
+        max_depth: 3,
+        depth: 1,
+        parent_hash: Some(sha256(warrant_issuer.payload_bytes())),
+        extensions: BTreeMap::new(),
+        issuable_tools: None,
+        max_issue_depth: None,
+        constraint_bounds: None,
+        clearance: None,
+        session_id: None,
+        agent_id: None,
+        required_approvers: None,
+        min_approvals: None,
+    };
+    let warrant_child = sign_payload(&payload_child, &orchestrator);
+
+    let expected_sig_hex = "\
+5d0e193e86ee0bd25fb741f0b3bab1c5a045b96e40dc33bf8dd7d34c9d962a84\
+fbc7bb1b604cb34fcb5b9147349075f9e6fc7ce1a59291a02925c8d9e4ebc000";
+    assert_eq!(
+        hex::encode(warrant_child.signature().to_bytes()),
+        expected_sig_hex,
+        "A.16 signature mismatch"
+    );
+
+    let authorizer = Authorizer::new().with_trusted_root(control_plane.public_key());
+    let as_of = (ISSUED_AT + 60) as i64;
+    let err = authorizer
+        .verify_chain_as_of(&[warrant_issuer, warrant_child], as_of)
+        .expect_err("A.16 chain must be rejected");
+    assert!(
+        matches!(err, Error::SelfIssuanceProhibited { .. }),
+        "A.16 must fail with self-issuance, got: {err}"
+    );
+}
+
 /// Test Vector A.17: Clearance Violation
 /// Child attempts to increase clearance level beyond parent's
 #[test]
@@ -3066,56 +3188,121 @@ fn test_vector_a23_session_mismatch() {
 // A.24: SignedApproval Envelope
 // =============================================================================
 
+const A24_SIGNED_APPROVAL_HEX: &str =
+    "a470617070726f76616c5f76657273696f6e01677061796c6f616458daa66776\
+     657273696f6e016c726571756573745f686173689820185f184f18a018fb18c7\
+     18b218ee1847187a18a618b9187d186a1836185411183c1843186018c8185818\
+     e518ac186418cb188210183c18e718f518501830656e6f6e63659018a118a218\
+     a318a418a518a618a718a818b118b218b318b418b518b618b718b86b65787465\
+     726e616c5f6964782d61726e3a6177733a69616d3a3a31323334353637383930\
+     31323a757365722f73656375726974792d61646d696e6b617070726f7665645f\
+     61741a659200806a657870697265735f61741a65920e906c617070726f766572\
+     5f6b657982015820d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf\
+     8520a332c9778737697369676e617475726582015840c70da0a0710091194ddc\
+     e435660e7f4f7023202c99519d0cd4b1e72e6283a6967a1cd5155dc814829d3c\
+     2b62a428d2825c31d3d95643049613bf94c36614220b";
+
+const A24_SIGNATURE_HEX: &str = "c70da0a0710091194ddce435660e7f4f7023202c99519d0cd4b1e72e6283a6967a1cd5155dc814829d3c2b62a428d2825c31d3d95643049613bf94c36614220b";
+
+/// Test Vector A.24: the published envelope is what the implementation writes
+/// and reads.
 #[test]
 fn test_vector_a24_signed_approval_envelope() {
     use chrono::{TimeZone, Utc};
-    use sha2::Digest;
-    use tenuo::approval::{ApprovalPayload, SignedApproval};
+    use std::collections::HashMap;
+    use tenuo::approval::{compute_request_hash, ApprovalPayload, SignedApproval};
 
-    let approver_keypair = SigningKey::from_bytes(&[0x11; 32]);
-    let holder = SigningKey::from_bytes(&[0x03; 32]);
+    let approver = SigningKey::from_bytes(&[0x11; 32]);
+    let holder = worker_key();
+    let published = hex::decode(A24_SIGNED_APPROVAL_HEX).unwrap();
 
-    // Create request hash simulating H(warrant_id || tool || args || holder)
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(b"tnu_wrt_test_warrant_id");
-    hasher.update(b"read_file");
-    hasher.update(b"path=/data/sensitive.txt");
-    hasher.update(holder.public_key().to_bytes());
-    let request_hash: [u8; 32] = hasher.finalize().into();
-
-    // Create approval with proper signature
-    let approved_at = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
-    let expires_at = Utc.with_ymd_and_hms(2024, 1, 1, 1, 0, 0).unwrap();
-
+    // Building the approval from the published inputs gives the published bytes.
+    let mut args = HashMap::new();
+    args.insert(
+        "path".to_string(),
+        ConstraintValue::String("/data/sensitive.txt".to_string()),
+    );
+    let request_hash = compute_request_hash(
+        "tnu_wrt_019471f8000070008000000000002101",
+        "read_file",
+        &args,
+        Some(&holder.public_key()),
+    );
     let payload = ApprovalPayload::new(
         request_hash,
         TEST_VECTOR_NONCE,
         "arn:aws:iam::123456789012:user/security-admin".to_string(),
-        approved_at,
-        expires_at,
+        Utc.timestamp_opt(1704067200, 0).unwrap(),
+        Utc.timestamp_opt(1704070800, 0).unwrap(),
     );
-
-    let signed_approval = SignedApproval::create(payload, &approver_keypair);
-
-    // Verify the approval (note: will only succeed within TTL, so we skip temporal checks in this test)
-    // Just verify the envelope is properly constructed
+    let built = SignedApproval::create(payload, &approver);
+    let mut built_bytes = Vec::new();
+    ciborium::ser::into_writer(&built, &mut built_bytes).unwrap();
     assert_eq!(
-        signed_approval.approver_key.to_bytes(),
-        approver_keypair.public_key().to_bytes(),
-        "A.24 Approver key should match"
+        hex::encode(&built_bytes),
+        hex::encode(&published),
+        "A.24 envelope bytes must match the published vector"
     );
 
-    // The signature should be valid over the payload
+    // The published bytes decode, and the signature covers the documented message.
+    let decoded: SignedApproval = ciborium::de::from_reader(&published[..]).unwrap();
+    assert_eq!(decoded.approval_version, 1);
+    assert_eq!(decoded.approver_key, approver.public_key());
+    assert_eq!(hex::encode(decoded.signature.to_bytes()), A24_SIGNATURE_HEX);
+
+    let mut message = SIGNATURE_CONTEXT.to_vec();
+    message.extend_from_slice(b"tenuo-approval-v1");
+    message.push(decoded.approval_version);
+    message.extend_from_slice(&decoded.payload);
+    decoded
+        .approver_key
+        .verify_raw(&message, &decoded.signature)
+        .expect("A.24 signature must verify over the documented message");
+
+    let decoded_payload: ApprovalPayload = ciborium::de::from_reader(&decoded.payload[..]).unwrap();
+    assert_eq!(decoded_payload.request_hash, request_hash);
+    assert_eq!(decoded_payload.nonce, TEST_VECTOR_NONCE);
+    assert!(decoded_payload.matches_request(&request_hash));
+}
+
+const A22B_SIGNED_SRL_HEX: &str =
+    "a2677061796c6f6164a46b7265766f6b65645f696473817828746e755f777274\
+     5f30313934373166383030303037303030383030303030303030303030323230\
+     316776657273696f6e01696973737565645f617474323032342d30312d303154\
+     30303a30303a30305a66697373756572820158208a88e3dd7409f195fd52db2d\
+     3cba5d72ca6709bf1d94121bf3748801b40f6f5c697369676e61747572658201\
+     5840b03c4e4acf26d6124241c2931d5fc3f5cfece65d597fa7a0571b6fa3c040\
+     57d52c4c5ee628b6de49ead1f4181415ef24ea2bcadd286b0c35d13f34899237\
+     9d00";
+
+/// Test Vector A.22.b: the published revocation list decodes, verifies, and
+/// re-encodes to the same bytes.
+#[test]
+fn test_vector_a22b_signed_revocation_list() {
+    use tenuo::revocation::SignedRevocationList;
+
+    let control_plane = control_plane_key();
+    let published = hex::decode(A22B_SIGNED_SRL_HEX).unwrap();
+
+    let srl = SignedRevocationList::from_bytes(&published).expect("A.22.b must decode");
+    srl.verify(&control_plane.public_key())
+        .expect("A.22.b signature must verify");
+    assert_eq!(srl.version(), 1);
+    assert_eq!(srl.issued_at().timestamp(), 1704067200);
+    assert_eq!(srl.issuer(), &control_plane.public_key());
     assert_eq!(
-        signed_approval.approval_version, 1,
-        "A.24 Approval version should be 1"
+        srl.revoked_ids(),
+        ["tnu_wrt_019471f8000070008000000000002201".to_string()]
+    );
+    assert!(srl.is_revoked("tnu_wrt_019471f8000070008000000000002201"));
+    assert_eq!(
+        hex::encode(srl.to_bytes().unwrap()),
+        hex::encode(&published),
+        "A.22.b must match the implementation's encoding"
     );
 
-    // Payload should be non-empty CBOR
-    assert!(
-        !signed_approval.payload.is_empty(),
-        "A.24 Payload should be non-empty"
-    );
+    // A list signed by another key does not verify as the control plane's.
+    assert!(srl.verify(&worker_key().public_key()).is_err());
 }
 
 // =============================================================================
