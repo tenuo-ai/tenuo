@@ -111,6 +111,9 @@ Verified:
 
 Remaining bypasses or production blockers:
 - ...
+
+Statements the chosen label requires, written out:
+- ...
 ```
 
 Do not claim success when a verifier exists but legitimate callers have no warrant source. Do not call an in-process guard an independent boundary. Do not call a development issuer production-ready.
