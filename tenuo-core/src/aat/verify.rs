@@ -456,11 +456,15 @@ fn holder_key(claims: &Obj, permitted: &[Algorithm], step: &'static str) -> Resu
             "cnf.jwk is a key of a type no permitted algorithm uses",
         ));
     }
+    let private = holder.private_member();
     if jwk
         .and_then(Json::as_obj)
-        .is_some_and(|jwk| jwk.contains("d"))
+        .is_some_and(|jwk| jwk.contains(private))
     {
-        return Err(deny(step, "cnf.jwk contains the private key parameter d"));
+        return Err(deny(
+            step,
+            format!("cnf.jwk contains the private key parameter {private}"),
+        ));
     }
     Ok(holder)
 }
