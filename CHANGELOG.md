@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`tenuo::SignatureAlgorithm`** and accessors that name the algorithm of a key or signature: `algorithm()`, `as_bytes()`, `to_vec()` and `from_algorithm_bytes()` on `PublicKey`, `Signature` and `SigningKey` (`generate_for()` and `secret_bytes()` for the secret key). Ed25519 is the only algorithm. The wire format and the fixed-size Ed25519 methods are unchanged.
+- **`tenuo::SignatureAlgorithm`** and algorithm-aware accessors: `algorithm()`, `as_bytes()`, `to_vec()` and `from_algorithm_bytes()` on `PublicKey` and `Signature`, and `algorithm()`, `generate_for()`, `from_algorithm_bytes()` and `secret_bytes()` on `SigningKey`. Ed25519 is the only algorithm. The wire format and the fixed-size Ed25519 methods are unchanged.
 - **`tenuo::aat`: verify ML-DSA signatures** (Rust, behind the new
   `aat-ml-dsa` feature, which adds the `ml-dsa` crate). A trust anchor, a
   holder's `cnf.jwk` and a PoP JWT may use an ML-DSA-44, ML-DSA-65 or
