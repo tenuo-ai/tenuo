@@ -431,7 +431,7 @@ pub struct Signature {
   - Proof-of-Possession (§15): `b"tenuo-warrant-v1" || b"tenuo-pop-v1" || CBOR(PopChallenge)`
   - Approvals (§16): `b"tenuo-warrant-v1" || b"tenuo-approval-v1" || approval_version || payload_bytes`
   - Signed Revocation Lists (§17): `b"tenuo-warrant-v1" || b"tenuo-srl-v1" || CBOR(payload)`
-  - Revocation Requests (§18): `b"tenuo-warrant-v1" || b"tenuo-revocation-request-v1" || CBOR((warrant_id, reason, requestor, requested_at))`
+  - Revocation Requests (§18): `b"tenuo-warrant-v1" || b"tenuo-revocation-request-v1" || CBOR((warrant_id, reason, requestor, requested_at.timestamp()))` (with `requested_at.timestamp()` as Unix seconds)
 - **Native context parameters (FIPS 204 ML-DSA):** Because domain separation is already encoded in the signed message prefix across all Tenuo artifacts, ML-DSA (`3`, `4`, `5`) MUST use **pure ML-DSA** (`ML-DSA.Sign` / `ML-DSA.Verify`, not HashML-DSA) with the **empty context string (`ctx = b""`)**, matching [RFC 9964]. Verifiers MUST reject ML-DSA signatures produced with a non-empty context string.
 - Verification step for warrants: reconstruct `b"tenuo-warrant-v1" || envelope_version || payload_bytes` from the received `envelope_version` and raw `payload` bytes; verify the signature against that exact byte string before trusting the payload.
 
@@ -1539,7 +1539,7 @@ Verifiers must reject warrants exceeding these limits before full parsing. Max T
 **WarrantStack size:** The combined encoded size of a warrant plus its ancestors (see Section 11) MUST NOT exceed 256 KB.
 
 > [!NOTE]
-> **Post-quantum sizing and transport:** `MAX_WARRANT_SIZE` (64 KB) and `MAX_STACK_SIZE` (256 KB) remain unchanged and accommodate typical ML-DSA chains (each hop adds ~3.7 KB for `ML-DSA-44`, ~5.3 KB for `ML-DSA-65`, or ~7.2 KB for `ML-DSA-87`; a single `ML-DSA-87` warrant is ~10 KB raw / ~13.5 KB base64url, and a 9-warrant `ML-DSA-87` chain is ~90 KB raw). However, base64-encoded ML-DSA warrants and PoP signatures commonly exceed default 8–16 KB HTTP proxy header limits. Deployments using ML-DSA SHOULD prefer `ML-DSA-65` (or `ML-DSA-44` where size-constrained) and carry warrants in non-header transports such as MCP `params._meta`, request bodies, or out-of-band `X-Tenuo-Warrant-Id` references.
+> **Post-quantum sizing and transport:** `MAX_WARRANT_SIZE` (64 KB) and `MAX_STACK_SIZE` (256 KB) remain unchanged and accommodate typical ML-DSA chains. Because §10 serializes both `issuer` and `holder` public keys plus `signature` in every warrant (and §11 does not deduplicate keys across a `WarrantStack`), cryptographic fields alone require 5,044 bytes (`ML-DSA-44`), 7,213 bytes (`ML-DSA-65`), or 9,811 bytes (`ML-DSA-87`) per warrant before payload fields and CBOR framing—roughly ~5.3 / ~7.5 / ~10.1 KB raw (~7.1 / ~10.0 / ~13.5 KB base64url) per warrant, ~90+ KB raw for a 9-warrant `ML-DSA-87` chain, plus 2.4–4.6 KB raw (~3.2–6.2 KB base64url) for a PoP signature and 1.3–2.6 KB per `required_approvers` key. Because base64-encoded ML-DSA warrants and PoP signatures commonly exceed default 8–16 KB HTTP proxy header limits, deployments using ML-DSA SHOULD prefer `ML-DSA-65` (or `ML-DSA-44` where size-constrained) and carry warrants in non-header transports such as MCP `params._meta`, request bodies, or out-of-band `X-Tenuo-Warrant-Id` references.
 
 ---
 
