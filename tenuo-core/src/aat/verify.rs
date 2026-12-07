@@ -235,8 +235,7 @@ fn verify_root_signature<'a>(
 ) -> Result<(Obj, &'a TrustAnchor), Denied> {
     let mut denial: Option<Denied> = None;
     for anchor in anchors {
-        let key = Jwk::from_key(&anchor.key);
-        match jose::verify(root, Some(&key), AAT_TYP, permitted, "3a", "3b") {
+        match jose::verify_with_key(root, &anchor.key, AAT_TYP, permitted, "3a", "3b") {
             Ok(claims) => return Ok((claims, anchor)),
             // Anchors of different key types can fail one root at different
             // steps: its `alg` fits the keys of one type only. A signature
@@ -254,8 +253,7 @@ fn verify_root_signature<'a>(
 
 /// Whether the root verifies under this anchor's key (steps 3a and 3b).
 fn anchor_verifies(root: &str, anchor: &TrustAnchor, permitted: &[Algorithm]) -> bool {
-    let key = Jwk::from_key(&anchor.key);
-    jose::verify(root, Some(&key), AAT_TYP, permitted, "3a", "3b").is_ok()
+    jose::verify_with_key(root, &anchor.key, AAT_TYP, permitted, "3a", "3b").is_ok()
 }
 
 /// Steps 3b (after the signature) to 3n.
@@ -456,11 +454,15 @@ fn holder_key(claims: &Obj, permitted: &[Algorithm], step: &'static str) -> Resu
             "cnf.jwk is a key of a type no permitted algorithm uses",
         ));
     }
+    let private = holder.private_member();
     if jwk
         .and_then(Json::as_obj)
-        .is_some_and(|jwk| jwk.contains("d"))
+        .is_some_and(|jwk| jwk.contains(private))
     {
-        return Err(deny(step, "cnf.jwk contains the private key parameter d"));
+        return Err(deny(
+            step,
+            format!("cnf.jwk contains the private key parameter {private}"),
+        ));
     }
     Ok(holder)
 }
