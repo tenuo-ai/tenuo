@@ -1,7 +1,10 @@
-//! JWS Compact Serialization for `alg: Ed25519` and, with the `aat-es256`
-//! feature, `alg: ES256`, and the JWKs of the keys that verify them.
+//! JWS Compact Serialization for `alg: Ed25519`, with the `aat-es256`
+//! feature `alg: ES256`, and with the `aat-ml-dsa` feature the ML-DSA
+//! parameter sets, and the JWKs of the keys that verify them.
 
 use super::json::{self, Json, Obj};
+#[cfg(feature = "aat-ml-dsa")]
+use super::MlDsaPublicKey;
 #[cfg(feature = "aat-es256")]
 use super::P256PublicKey;
 use super::{deny, Algorithm, Denied, VerifyingKey};
@@ -60,9 +63,11 @@ pub(crate) fn signing_input(compact: &str) -> &str {
 /// An Ed25519 key has `kty` OKP, `crv` Ed25519 and an `x` that is the
 /// canonical base64url of 32 bytes. With the `aat-es256` feature, a P-256 key
 /// has `kty` EC, `crv` P-256 and an `x` and `y` that are each the canonical
-/// base64url of 32 bytes and together name a point on the curve. Other
-/// members are allowed here; steps 3l and 4b2 refuse the private member `d`
-/// separately.
+/// base64url of 32 bytes and together name a point on the curve. With the
+/// `aat-ml-dsa` feature, an ML-DSA key has `kty` AKP, an `alg` that names
+/// its parameter set and a `pub` that is the canonical base64url of a public
+/// key of that set's length (RFC 9964). Other members are allowed here;
+/// steps 3l and 4b2 refuse the private member separately.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Jwk {
     Ed25519 {
@@ -75,6 +80,11 @@ pub(crate) enum Jwk {
         y: String,
         key: P256PublicKey,
     },
+    #[cfg(feature = "aat-ml-dsa")]
+    Akp {
+        public: String,
+        key: MlDsaPublicKey,
+    },
 }
 
 impl Jwk {
@@ -85,7 +95,19 @@ impl Jwk {
             let raw: [u8; 32] = b64u_decode(text)?.try_into().ok()?;
             Some((text.to_owned(), raw))
         };
-        match (jwk.get("kty")?.as_str()?, jwk.get("crv")?.as_str()?) {
+        let kty = jwk.get("kty")?.as_str()?;
+        // An AKP key has no `crv`: its `alg` names the parameter set.
+        #[cfg(feature = "aat-ml-dsa")]
+        if kty == "AKP" {
+            let algorithm = Algorithm::ml_dsa_from_name(jwk.get("alg")?.as_str()?)?;
+            let public = jwk.get("pub")?.as_str()?;
+            let key = MlDsaPublicKey::from_bytes(algorithm, &b64u_decode(public)?)?;
+            return Some(Self::Akp {
+                public: public.to_owned(),
+                key,
+            });
+        }
+        match (kty, jwk.get("crv")?.as_str()?) {
             ("OKP", "Ed25519") => {
                 let (x, raw) = coordinate("x")?;
                 Some(Self::Ed25519 { x, raw })
@@ -119,6 +141,11 @@ impl Jwk {
                     key: key.clone(),
                 }
             }
+            #[cfg(feature = "aat-ml-dsa")]
+            VerifyingKey::MlDsa(key) => Self::Akp {
+                public: B64.encode(key.as_bytes()),
+                key: key.clone(),
+            },
         }
     }
 
@@ -129,32 +156,51 @@ impl Jwk {
             Self::Ed25519 { raw, .. } => PublicKey::from_bytes(raw).ok().map(VerifyingKey::Ed25519),
             #[cfg(feature = "aat-es256")]
             Self::P256 { key, .. } => Some(VerifyingKey::P256(key.clone())),
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::Akp { key, .. } => Some(VerifyingKey::MlDsa(key.clone())),
         }
     }
 
-    /// The one algorithm consistent with this key's `kty` and `crv`
-    /// (Section 9.11).
+    /// The one algorithm consistent with this key: its `kty` and `crv` fix
+    /// it, or for an AKP key its `alg` (Section 9.11).
     pub(crate) fn algorithm(&self) -> Algorithm {
         match self {
             Self::Ed25519 { .. } => Algorithm::Ed25519,
             #[cfg(feature = "aat-es256")]
             Self::P256 { .. } => Algorithm::Es256,
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::Akp { key, .. } => key.algorithm(),
+        }
+    }
+
+    /// The JWK member that would carry this key's private part.
+    pub(crate) fn private_member(&self) -> &'static str {
+        match self {
+            Self::Ed25519 { .. } => "d",
+            #[cfg(feature = "aat-es256")]
+            Self::P256 { .. } => "d",
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::Akp { .. } => "priv",
         }
     }
 
     /// Whether `signature`, a base64url JWS Signature segment, verifies over
-    /// `signed` under this key. Both algorithms carry 64 bytes.
+    /// `signed` under this key. Ed25519 and ES256 carry 64 bytes; an ML-DSA
+    /// signature has the length of its parameter set.
     fn verifies(&self, signed: &[u8], signature: &str) -> bool {
-        let Some(bytes) = b64u_decode(signature).and_then(|b| <[u8; 64]>::try_from(b).ok()) else {
+        let Some(bytes) = b64u_decode(signature) else {
             return false;
         };
+        let fixed = || <[u8; 64]>::try_from(bytes.as_slice()).ok();
         match self {
             Self::Ed25519 { raw, .. } => PublicKey::from_bytes(raw)
                 .ok()
-                .zip(Signature::from_bytes(&bytes).ok())
+                .zip(fixed().and_then(|bytes| Signature::from_bytes(&bytes).ok()))
                 .is_some_and(|(key, signature)| key.verify_raw(signed, &signature).is_ok()),
             #[cfg(feature = "aat-es256")]
-            Self::P256 { key, .. } => key.verify(signed, &bytes),
+            Self::P256 { key, .. } => fixed().is_some_and(|bytes| key.verify(signed, &bytes)),
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::Akp { key, .. } => key.verify(signed, &bytes),
         }
     }
 
@@ -168,6 +214,12 @@ impl Jwk {
             Self::P256 { x, y, .. } => {
                 format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#)
             }
+            // RFC 9964 Section 6: `alg`, `kty` and `pub`.
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::Akp { public, key } => format!(
+                r#"{{"alg":"{}","kty":"AKP","pub":"{public}"}}"#,
+                key.algorithm()
+            ),
         };
         format!(
             "urn:ietf:params:oauth:jwk-thumbprint:sha-256:{}",
@@ -181,6 +233,43 @@ pub(crate) fn cnf_jwk(claims: &Obj) -> Option<&Json> {
     claims.get("cnf")?.as_obj()?.get("jwk")
 }
 
+enum VerifyKey<'a> {
+    Jwk(&'a Jwk),
+    Key(&'a VerifyingKey),
+}
+
+impl VerifyKey<'_> {
+    fn algorithm(&self) -> Algorithm {
+        match self {
+            Self::Jwk(jwk) => jwk.algorithm(),
+            Self::Key(key) => key.algorithm(),
+        }
+    }
+
+    fn verifies(&self, signed: &[u8], signature: &str) -> bool {
+        match self {
+            Self::Jwk(jwk) => jwk.verifies(signed, signature),
+            Self::Key(key) => {
+                let Some(bytes) = b64u_decode(signature) else {
+                    return false;
+                };
+                let fixed = || <[u8; 64]>::try_from(bytes.as_slice()).ok();
+                match key {
+                    VerifyingKey::Ed25519(key) => fixed()
+                        .and_then(|bytes| Signature::from_bytes(&bytes).ok())
+                        .is_some_and(|signature| key.verify_raw(signed, &signature).is_ok()),
+                    #[cfg(feature = "aat-es256")]
+                    VerifyingKey::P256(key) => {
+                        fixed().is_some_and(|bytes| key.verify(signed, &bytes))
+                    }
+                    #[cfg(feature = "aat-ml-dsa")]
+                    VerifyingKey::MlDsa(key) => key.verify(signed, &bytes),
+                }
+            }
+        }
+    }
+}
+
 /// Header checks (steps 3a, 4a, 7a), then the signature and claim parsing
 /// (3b, 4b, 7b). `key` is a trust anchor's key or the `cnf.jwk` of the token
 /// that authorizes the signer; a key named by the header is never used.
@@ -188,6 +277,44 @@ pub(crate) fn cnf_jwk(claims: &Obj) -> Option<&Json> {
 pub(crate) fn verify(
     compact: &str,
     key: Option<&Jwk>,
+    typ: &str,
+    permitted: &[Algorithm],
+    header_step: &'static str,
+    signature_step: &'static str,
+) -> Result<Obj, Denied> {
+    verify_inner(
+        compact,
+        key.map(VerifyKey::Jwk),
+        typ,
+        permitted,
+        header_step,
+        signature_step,
+    )
+}
+
+/// Same as [`verify`], taking a trust anchor's [`VerifyingKey`] directly so
+/// root verification does not re-encode or clone the anchor key on every check.
+pub(crate) fn verify_with_key(
+    compact: &str,
+    key: &VerifyingKey,
+    typ: &str,
+    permitted: &[Algorithm],
+    header_step: &'static str,
+    signature_step: &'static str,
+) -> Result<Obj, Denied> {
+    verify_inner(
+        compact,
+        Some(VerifyKey::Key(key)),
+        typ,
+        permitted,
+        header_step,
+        signature_step,
+    )
+}
+
+fn verify_inner(
+    compact: &str,
+    key: Option<VerifyKey<'_>>,
     typ: &str,
     permitted: &[Algorithm],
     header_step: &'static str,
@@ -347,6 +474,14 @@ mod tests {
         assert!(Jwk::from_json(json::parse_unique(text).as_ref()).is_none());
     }
 
+    #[cfg(not(feature = "aat-ml-dsa"))]
+    #[test]
+    fn an_akp_jwk_is_not_a_key_without_the_feature() {
+        let public = B64.encode([7u8; 1312]);
+        let text = format!(r#"{{"kty":"AKP","alg":"ML-DSA-44","pub":"{public}"}}"#);
+        assert!(Jwk::from_json(json::parse_unique(&text).as_ref()).is_none());
+    }
+
     /// The example of RFC 7515, Appendix A.3.
     #[cfg(feature = "aat-es256")]
     mod es256 {
@@ -441,6 +576,113 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(denied.step, "4a");
+        }
+    }
+    #[cfg(feature = "aat-ml-dsa")]
+    mod ml_dsa {
+        use super::*;
+
+        /// The JOSE examples of RFC 9964, Appendix A.1.
+        const EXAMPLES: &str = include_str!("../../../tests/vectors/rfc9964-jose-examples.json");
+
+        fn member<'a>(example: &'a Json, name: &str) -> &'a str {
+            example
+                .as_obj()
+                .and_then(|example| example.get(name))
+                .and_then(Json::as_str)
+                .expect("a string member")
+        }
+
+        #[test]
+        fn the_rfc_9964_examples_verify() {
+            let doc = json::parse_unique(EXAMPLES).expect("JSON");
+            let examples = doc.as_obj().and_then(|doc| doc.get("examples"));
+            let examples = examples.and_then(Json::as_obj).expect("examples");
+            for algorithm in [Algorithm::MlDsa44, Algorithm::MlDsa65, Algorithm::MlDsa87] {
+                let example = examples.get(algorithm.name()).expect("an example");
+                let text = format!(
+                    r#"{{"kty":"AKP","alg":"{algorithm}","pub":"{}"}}"#,
+                    member(example, "pub")
+                );
+                let key = Jwk::from_json(json::parse_unique(&text).as_ref()).expect("a public JWK");
+                assert_eq!(key.algorithm(), algorithm);
+                // The example's `kid` is the thumbprint of its key.
+                assert_eq!(
+                    key.thumbprint_uri(),
+                    format!(
+                        "urn:ietf:params:oauth:jwk-thumbprint:sha-256:{}",
+                        member(example, "kid")
+                    )
+                );
+                // A key rebuilt from its bytes is the same key.
+                assert_eq!(Jwk::from_key(&key.key().expect("a key")), key);
+
+                let jws = member(example, "jws");
+                let parts = Compact::split(jws).expect("a compact JWS");
+                let signed = signing_input(jws).as_bytes();
+                assert!(key.verifies(signed, parts.signature), "{algorithm}");
+
+                // One changed bit of the message or of the signature fails.
+                let mut other = signed.to_vec();
+                other[0] ^= 1;
+                assert!(!key.verifies(&other, parts.signature), "{algorithm}");
+                let mut signature = b64u_decode(parts.signature).expect("base64url");
+                signature[0] ^= 1;
+                assert!(
+                    !key.verifies(signed, &B64.encode(&signature)),
+                    "{algorithm}"
+                );
+                // So does a signature of another length.
+                signature[0] ^= 1;
+                signature.pop();
+                assert!(
+                    !key.verifies(signed, &B64.encode(&signature)),
+                    "{algorithm}"
+                );
+            }
+        }
+
+        #[test]
+        fn an_akp_jwk_names_its_parameter_set_and_carries_a_key_of_its_length() {
+            let jwk = |text: &str| Jwk::from_json(json::parse_unique(text).as_ref());
+            let public = |len: usize| B64.encode(vec![7u8; len]);
+            let akp = |alg: &str, len: usize| {
+                jwk(&format!(
+                    r#"{{"kty":"AKP","alg":"{alg}","pub":"{}"}}"#,
+                    public(len)
+                ))
+            };
+            for (alg, len) in [
+                ("ML-DSA-44", 1312),
+                ("ML-DSA-65", 1952),
+                ("ML-DSA-87", 2592),
+            ] {
+                assert!(akp(alg, len).is_some(), "{alg}");
+                assert!(akp(alg, len - 1).is_none(), "{alg}");
+                assert!(akp(alg, len + 1).is_none(), "{alg}");
+            }
+            // The length of another parameter set, and names that are not one.
+            assert!(akp("ML-DSA-44", 1952).is_none());
+            for alg in ["ML-DSA-45", "ml-dsa-44", "Ed25519", "ES256", ""] {
+                assert!(akp(alg, 1312).is_none(), "{alg:?}");
+            }
+            // `alg` and `pub` are both required, and `crv` does not stand in.
+            let key = public(1312);
+            assert!(jwk(&format!(r#"{{"kty":"AKP","pub":"{key}"}}"#)).is_none());
+            assert!(jwk(r#"{"kty":"AKP","alg":"ML-DSA-44"}"#).is_none());
+            assert!(jwk(&format!(
+                r#"{{"kty":"AKP","crv":"ML-DSA-44","pub":"{key}"}}"#
+            ))
+            .is_none());
+            assert!(jwk(&format!(
+                r#"{{"kty":"AKP","alg":"ML-DSA-44","pub":"{key}="}}"#
+            ))
+            .is_none());
+            // An AKP member on a key of another type does not make it one.
+            assert!(jwk(&format!(
+                r#"{{"kty":"OKP","alg":"ML-DSA-44","pub":"{key}"}}"#
+            ))
+            .is_none());
         }
     }
 }

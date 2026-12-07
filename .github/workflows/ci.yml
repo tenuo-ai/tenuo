@@ -101,12 +101,15 @@ jobs:
         run: cargo test --all-features
         working-directory: tenuo-core
 
-      # --all-features builds the AAT verifier with ES256. This is the build
-      # without it.
-      - name: Test the AAT verifier without ES256
+      # --all-features builds the AAT verifier with ES256 and ML-DSA. These
+      # are the builds without them, and with each one alone.
+      - name: Test the AAT verifier without ES256 and ML-DSA
         run: |
           cargo test --features aat-jws --lib aat::
           cargo test --features aat-jws --test aat_jws_vectors
+          cargo test --features aat-es256 --lib aat::
+          cargo test --features aat-ml-dsa --lib aat::
+          cargo test --features aat-ml-dsa --test aat_ml_dsa
         working-directory: tenuo-core
 
       - name: Attenuation soundness (proptest)
