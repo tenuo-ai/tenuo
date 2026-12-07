@@ -143,12 +143,16 @@ impl P256PublicKey {
 #[cfg_attr(docsrs, doc(cfg(feature = "aat-ml-dsa")))]
 #[derive(Clone)]
 pub struct MlDsaPublicKey {
+    inner: std::sync::Arc<MlDsaInner>,
+}
+
+#[cfg(feature = "aat-ml-dsa")]
+struct MlDsaInner {
     bytes: Box<[u8]>,
     key: MlDsaKey,
 }
 
 #[cfg(feature = "aat-ml-dsa")]
-#[derive(Clone)]
 enum MlDsaKey {
     P44(Box<ml_dsa::VerifyingKey<ml_dsa::MlDsa44>>),
     P65(Box<ml_dsa::VerifyingKey<ml_dsa::MlDsa65>>),
@@ -173,14 +177,16 @@ impl MlDsaPublicKey {
             _ => return None,
         };
         Some(Self {
-            bytes: bytes.into(),
-            key,
+            inner: std::sync::Arc::new(MlDsaInner {
+                bytes: bytes.into(),
+                key,
+            }),
         })
     }
 
     /// The parameter set of this key, as the algorithm it is used with.
     pub fn algorithm(&self) -> Algorithm {
-        match self.key {
+        match self.inner.key {
             MlDsaKey::P44(_) => Algorithm::MlDsa44,
             MlDsaKey::P65(_) => Algorithm::MlDsa65,
             MlDsaKey::P87(_) => Algorithm::MlDsa87,
@@ -189,7 +195,7 @@ impl MlDsaPublicKey {
 
     /// The public key encoding of FIPS 204, as a JWK's `pub` carries it.
     pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
+        &self.inner.bytes
     }
 
     /// Verify an ML-DSA signature with the empty context string, as RFC
@@ -204,7 +210,7 @@ impl MlDsaPublicKey {
             ml_dsa::Signature::<P>::try_from(signature)
                 .is_ok_and(|signature| key.verify_with_context(message, &[], &signature))
         }
-        match &self.key {
+        match &self.inner.key {
             MlDsaKey::P44(key) => check(key, message, signature),
             MlDsaKey::P65(key) => check(key, message, signature),
             MlDsaKey::P87(key) => check(key, message, signature),
@@ -216,7 +222,7 @@ impl MlDsaPublicKey {
 #[cfg(feature = "aat-ml-dsa")]
 impl PartialEq for MlDsaPublicKey {
     fn eq(&self, other: &Self) -> bool {
-        self.algorithm() == other.algorithm() && self.bytes == other.bytes
+        self.algorithm() == other.algorithm() && self.inner.bytes == other.inner.bytes
     }
 }
 
@@ -227,7 +233,7 @@ impl Eq for MlDsaPublicKey {}
 impl std::hash::Hash for MlDsaPublicKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.algorithm().hash(state);
-        self.bytes.hash(state);
+        self.inner.bytes.hash(state);
     }
 }
 
@@ -236,7 +242,7 @@ impl fmt::Debug for MlDsaPublicKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MlDsaPublicKey")
             .field("algorithm", &self.algorithm())
-            .field("len", &self.bytes.len())
+            .field("len", &self.inner.bytes.len())
             .finish()
     }
 }

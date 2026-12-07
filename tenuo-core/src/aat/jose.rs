@@ -233,6 +233,43 @@ pub(crate) fn cnf_jwk(claims: &Obj) -> Option<&Json> {
     claims.get("cnf")?.as_obj()?.get("jwk")
 }
 
+enum VerifyKey<'a> {
+    Jwk(&'a Jwk),
+    Key(&'a VerifyingKey),
+}
+
+impl VerifyKey<'_> {
+    fn algorithm(&self) -> Algorithm {
+        match self {
+            Self::Jwk(jwk) => jwk.algorithm(),
+            Self::Key(key) => key.algorithm(),
+        }
+    }
+
+    fn verifies(&self, signed: &[u8], signature: &str) -> bool {
+        match self {
+            Self::Jwk(jwk) => jwk.verifies(signed, signature),
+            Self::Key(key) => {
+                let Some(bytes) = b64u_decode(signature) else {
+                    return false;
+                };
+                let fixed = || <[u8; 64]>::try_from(bytes.as_slice()).ok();
+                match key {
+                    VerifyingKey::Ed25519(key) => fixed()
+                        .and_then(|bytes| Signature::from_bytes(&bytes).ok())
+                        .is_some_and(|signature| key.verify_raw(signed, &signature).is_ok()),
+                    #[cfg(feature = "aat-es256")]
+                    VerifyingKey::P256(key) => {
+                        fixed().is_some_and(|bytes| key.verify(signed, &bytes))
+                    }
+                    #[cfg(feature = "aat-ml-dsa")]
+                    VerifyingKey::MlDsa(key) => key.verify(signed, &bytes),
+                }
+            }
+        }
+    }
+}
+
 /// Header checks (steps 3a, 4a, 7a), then the signature and claim parsing
 /// (3b, 4b, 7b). `key` is a trust anchor's key or the `cnf.jwk` of the token
 /// that authorizes the signer; a key named by the header is never used.
@@ -240,6 +277,44 @@ pub(crate) fn cnf_jwk(claims: &Obj) -> Option<&Json> {
 pub(crate) fn verify(
     compact: &str,
     key: Option<&Jwk>,
+    typ: &str,
+    permitted: &[Algorithm],
+    header_step: &'static str,
+    signature_step: &'static str,
+) -> Result<Obj, Denied> {
+    verify_inner(
+        compact,
+        key.map(VerifyKey::Jwk),
+        typ,
+        permitted,
+        header_step,
+        signature_step,
+    )
+}
+
+/// Same as [`verify`], taking a trust anchor's [`VerifyingKey`] directly so
+/// root verification does not re-encode or clone the anchor key on every check.
+pub(crate) fn verify_with_key(
+    compact: &str,
+    key: &VerifyingKey,
+    typ: &str,
+    permitted: &[Algorithm],
+    header_step: &'static str,
+    signature_step: &'static str,
+) -> Result<Obj, Denied> {
+    verify_inner(
+        compact,
+        Some(VerifyKey::Key(key)),
+        typ,
+        permitted,
+        header_step,
+        signature_step,
+    )
+}
+
+fn verify_inner(
+    compact: &str,
+    key: Option<VerifyKey<'_>>,
     typ: &str,
     permitted: &[Algorithm],
     header_step: &'static str,
@@ -397,6 +472,14 @@ mod tests {
     fn a_p256_jwk_is_not_a_key_without_the_feature() {
         let text = r#"{"kty":"EC","crv":"P-256","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}"#;
         assert!(Jwk::from_json(json::parse_unique(text).as_ref()).is_none());
+    }
+
+    #[cfg(not(feature = "aat-ml-dsa"))]
+    #[test]
+    fn an_akp_jwk_is_not_a_key_without_the_feature() {
+        let public = B64.encode([7u8; 1312]);
+        let text = format!(r#"{{"kty":"AKP","alg":"ML-DSA-44","pub":"{public}"}}"#);
+        assert!(Jwk::from_json(json::parse_unique(&text).as_ref()).is_none());
     }
 
     /// The example of RFC 7515, Appendix A.3.
