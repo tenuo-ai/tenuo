@@ -110,7 +110,10 @@ enum SecretKeyInner {
 
 impl Zeroize for SecretKeyInner {
     fn zeroize(&mut self) {
-        // No-op: ed25519-dalek handles zeroization on Drop.
+        match self {
+            // ed25519-dalek SigningKey implements ZeroizeOnDrop.
+            Self::Ed25519(_) => {}
+        }
     }
 }
 
@@ -134,12 +137,23 @@ impl SigningKey {
     }
 
     /// Generate a new random Ed25519 signing key.
+    ///
+    /// [`Self::generate_for`] is the form that names the algorithm.
     pub fn generate() -> Self {
-        let mut key_bytes = [0u8; 32];
-        rand::rngs::SysRng
-            .try_fill_bytes(&mut key_bytes)
-            .expect("OS RNG unavailable — cannot generate signing key");
-        Self::from_ed25519(Ed25519SigningKey::from_bytes(&key_bytes))
+        Self::generate_for(SignatureAlgorithm::Ed25519)
+    }
+
+    /// Generate a new random signing key for `algorithm`.
+    pub fn generate_for(algorithm: SignatureAlgorithm) -> Self {
+        match algorithm {
+            SignatureAlgorithm::Ed25519 => {
+                let mut key_bytes = Zeroizing::new([0u8; ED25519_SECRET_KEY_LEN]);
+                rand::rngs::SysRng
+                    .try_fill_bytes(key_bytes.as_mut())
+                    .expect("OS RNG unavailable — cannot generate signing key");
+                Self::from_ed25519(Ed25519SigningKey::from_bytes(&key_bytes))
+            }
+        }
     }
 
     /// Create an Ed25519 signing key from secret key bytes.
@@ -366,9 +380,8 @@ impl PublicKey {
 
 impl std::hash::Hash for PublicKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // Hashes the same bytes as before the algorithm was a field: with
-        // one algorithm the key bytes alone identify the key.
-        self.to_bytes().hash(state);
+        self.algorithm().hash(state);
+        self.as_bytes().hash(state);
     }
 }
 
@@ -469,6 +482,42 @@ where
     tup.end()
 }
 
+/// A CBOR byte string (major type 2); rejects integer sequences.
+struct StrictBytes(Vec<u8>);
+
+impl<'de> serde::Deserialize<'de> for StrictBytes {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct BytesVisitor;
+
+        impl serde::de::Visitor<'_> for BytesVisitor {
+            type Value = StrictBytes;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a byte string")
+            }
+
+            fn visit_bytes<E>(self, v: &[u8]) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictBytes(v.to_vec()))
+            }
+
+            fn visit_byte_buf<E>(self, v: Vec<u8>) -> std::result::Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(StrictBytes(v))
+            }
+        }
+
+        deserializer.deserialize_byte_buf(BytesVisitor)
+    }
+}
+
 /// Reads the wire form `[algorithm, bytes]`. An identifier this build does
 /// not implement is an error; the length of `bytes` is for the caller to
 /// check against the algorithm.
@@ -494,7 +543,7 @@ impl<'de> serde::de::Visitor<'de> for TaggedBytesVisitor {
         let algorithm = SignatureAlgorithm::from_id(id)
             .ok_or_else(|| serde::de::Error::custom(format!("unsupported algorithm id: {}", id)))?;
 
-        let bytes: Vec<u8> = seq
+        let StrictBytes(bytes) = seq
             .next_element()?
             .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
 
@@ -1010,6 +1059,24 @@ MCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n\
         assert!(!signature_ok(&encode(1, &signature[..63])));
         assert!(!key_ok(&encode(1, &[])));
         assert!(!signature_ok(&encode(1, &[])));
+
+        // Non-byte-string CBOR (e.g., an array of integers) is rejected.
+        let key_as_int_array = crate::wire::to_vec(&(1u8, public_key)).unwrap();
+        let sig_as_int_array = crate::wire::to_vec(&(1u8, signature)).unwrap();
+        assert!(!key_ok(&key_as_int_array));
+        assert!(!signature_ok(&sig_as_int_array));
+    }
+
+    #[test]
+    fn generate_for_creates_a_key_of_the_requested_algorithm() {
+        let key = SigningKey::generate_for(SignatureAlgorithm::Ed25519);
+        let public_key = key.public_key();
+        let signature = key.sign(b"message");
+
+        assert_eq!(key.algorithm(), SignatureAlgorithm::Ed25519);
+        assert_eq!(public_key.algorithm(), SignatureAlgorithm::Ed25519);
+        assert_eq!(signature.algorithm(), SignatureAlgorithm::Ed25519);
+        assert!(public_key.verify(b"message", &signature).is_ok());
     }
 
     #[test]

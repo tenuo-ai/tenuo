@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **`tenuo::SignatureAlgorithm`** and accessors that name the algorithm of a key or signature: `algorithm()`, `as_bytes()`, `to_vec()` and `from_algorithm_bytes()` on `PublicKey`, `Signature` and `SigningKey` (`secret_bytes()` for the secret key). Ed25519 is the only algorithm. The wire format and the fixed-size Ed25519 methods are unchanged.
+- **`tenuo::SignatureAlgorithm`** and accessors that name the algorithm of a key or signature: `algorithm()`, `as_bytes()`, `to_vec()` and `from_algorithm_bytes()` on `PublicKey`, `Signature` and `SigningKey` (`generate_for()` and `secret_bytes()` for the secret key). Ed25519 is the only algorithm. The wire format and the fixed-size Ed25519 methods are unchanged.
 
 ## [0.3.10] - 2026-12-04
 
