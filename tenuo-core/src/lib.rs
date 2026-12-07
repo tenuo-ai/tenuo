@@ -160,7 +160,7 @@ pub use constraints::{
     OneOf, Pattern, Range, RegexConstraint, Subpath, Subset, UrlPattern, Wildcard,
     MAX_CONSTRAINT_DEPTH,
 };
-pub use crypto::{PublicKey, Signature, SigningKey};
+pub use crypto::{PublicKey, Signature, SignatureAlgorithm, SigningKey};
 pub use error::{Error, ErrorCode, Result};
 
 #[allow(deprecated)]
