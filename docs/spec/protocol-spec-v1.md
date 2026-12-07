@@ -4,7 +4,7 @@
 **Status:** Normative  
 **Date:** 2026-01-01  
 
-**Documentation Revision:** 5 (2026-11-29)
+**Documentation Revision:** 6 (2026-12-07)
 
 **Authors:** Niki Aimable Niyikiza
 
@@ -16,6 +16,7 @@
 
 ## Revision History
 
+- **Rev 6** (2026-12-07): Assigned post-quantum signature algorithm wire IDs for NIST FIPS 204 ML-DSA (`3` = `ML-DSA-44`, `4` = `ML-DSA-65`, `5` = `ML-DSA-87`) and reserved ranges for FN-DSA (`6–7`) and PQ/traditional composites (`8–15`) in §13. Clarified empty native context (`ctx = b""`) for context-capable algorithms in §8.5, added verifier algorithm allowlist and mixed-algorithm chain rules in §13.2, and updated §12.1 and §13 quantum threat guidance. No existing Ed25519 wire bytes changed.
 - **Rev 5** (2026-11-29): Aligned with the reference implementation at v0.3.9. Corrected the proof-of-possession signed message and warrant ID form (§7), the revocation list fields and signed messages (§11), the constraint value shapes and examples (§2, §3), and the expiry boundary (§6, §10). Added the `*` tool entry (§2.3.2), warrant type transitions and approval rules for delegation (§4.7, §4.8), the complete link checks in the chain verification algorithm (§5.2), argument matching (§6.1) and approval gates (§6.2). Stated the 90-day lifetime limit as a rule for issuers (§4.4, §9). Recorded changes made since Rev 4 without an entry: the Shlex constraint (2026-03-11), approval gate evaluation in §6 (2026-07-01) and the behaviour of an empty `trusted_roots` in §12.4 (2026-10-10). No wire bytes changed.
 - **Rev 4** (2026-03-06): Clarified `pop_failed` error description to "outside replay window".
 - **Rev 3** (2026-01-21): Verification and enforcement. Confirmed normative invariants (I1-I6) against codebase and test vectors.
@@ -722,8 +723,8 @@ SignedWarrant = CBOR Array [
 ]
 
 Signature = CBOR Array [
-    0: algorithm (u8),  // 1 = Ed25519
-    1: bytes (bytes),
+    0: algorithm (u8),  // 1 = Ed25519; see §13 for assigned IDs
+    1: bytes (bytes),   // CBOR byte string (major type 2)
 ]
 
 WarrantPayload = CBOR Map {
@@ -783,7 +784,7 @@ Warrant signatures are computed over:
 preimage = b"tenuo-warrant-v1" || envelope_version || payload_bytes
 ```
 
-This domain separation prevents cross-protocol signature reuse.
+This domain separation prevents cross-protocol signature reuse. Algorithms that accept a native context parameter (such as [FIPS 204] ML-DSA) MUST use the empty context string (`ctx = b""`) and pure (non-pre-hashed) mode; see [wire-format-v1.md](wire-format-v1.md#4-algorithm-agility) §4.
 
 ---
 
@@ -901,7 +902,8 @@ Verifiers receiving an SRL MUST:
 
 ### 12.1 Cryptographic Assumptions
 
-- Ed25519 signatures are existentially unforgeable under chosen-message attack (EUF-CMA) at the 128-bit security level, assuming the discrete logarithm problem on edwards25519 is hard.
+- Ed25519 ([RFC 8032]) signatures are existentially unforgeable under chosen-message attack (EUF-CMA) at the 128-bit classical security level, assuming the discrete logarithm problem on edwards25519 is hard.
+- When ML-DSA ([FIPS 204]) is enabled, `ML-DSA-44`, `ML-DSA-65`, and `ML-DSA-87` signatures are EUF-CMA at NIST security categories 2, 3, and 5 respectively, assuming the hardness of Module-LWE and Module-SIS.
 - SHA-256 is collision-resistant
 - UUIDv7 provides sufficient entropy for warrant IDs
 
@@ -941,25 +943,35 @@ Verifiers receiving an SRL MUST:
 
 ### 13.1 Current Algorithms
 
-| Purpose | Algorithm | ID |
-|---------|-----------|-----|
-| Signatures | Ed25519 | 1 |
-| Hashing | SHA-256 | - |
+| Purpose | Algorithm | ID | Status |
+|---------|-----------|---:|--------|
+| Signatures | `Ed25519` ([RFC 8032]) | `1` | Mandatory to implement (default) |
+| Signatures | `ML-DSA-44` / `ML-DSA-65` / `ML-DSA-87` ([FIPS 204]) | `3`, `4`, `5` | Assigned (optional, post-quantum) |
+| Hashing | SHA-256 | — | Mandatory to implement |
 
-### 13.2 Extension Path
+### 13.2 Algorithm Registry and Verifier Policy
 
-The `algorithm` field in Signature and PublicKey enables future algorithms:
+The `algorithm` field in `Signature` and `PublicKey` identifies the signature algorithm on the wire (see [wire-format-v1.md](wire-format-v1.md#4-algorithm-agility) §4 for exact key, signature, and seed lengths):
 
 | ID | Algorithm | Status |
-|----|-----------|--------|
-| 1 | Ed25519 | Required |
-| 2 | Ed448 | Reserved |
-| 3-4 | ML-DSA (Dilithium) | Reserved (post-quantum) |
+|---:|-----------|--------|
+| `0` | Invalid | Reserved (MUST reject) |
+| `1` | `Ed25519` ([RFC 8032]) | Mandatory to implement (default) |
+| `2` | `Ed448` ([RFC 8032]) | Reserved |
+| `3` | `ML-DSA-44` ([FIPS 204]) | Assigned (optional, post-quantum) |
+| `4` | `ML-DSA-65` ([FIPS 204]) | Assigned (optional, post-quantum) |
+| `5` | `ML-DSA-87` ([FIPS 204]) | Assigned (optional, post-quantum) |
+| `6–7` | `FN-DSA` (FIPS 206, draft) | Reserved (post-quantum) |
+| `8–15` | PQ/Traditional Composites | Reserved (hybrid) |
+| `16–255` | Unassigned | Reserved (MUST reject) |
 
-Verifiers MUST reject unknown algorithm IDs.
+**Rules:**
+- Verifiers MUST reject unknown or unimplemented algorithm IDs.
+- Verifiers implementing more than one algorithm MUST enforce an explicit permitted-algorithm allowlist (defaulting to `[Ed25519]`) independently on every warrant in a chain, every bound `holder` key, the PoP signature, and every approval key/signature.
+- Configuring a trusted root key does NOT implicitly permit its algorithm; mixed-algorithm chains are accepted if and only if every algorithm appearing in the chain, PoP, and approvals is permitted by the allowlist.
 
 > [!NOTE]
-> **Quantum Threats:** Ed25519 is vulnerable to quantum attacks (Shor's algorithm). Algorithm IDs 3-4 are reserved for NIST-approved post-quantum algorithms (ML-DSA/Dilithium). Deployments requiring long-term security (>10 years) should plan migration paths and ensure verifiers already reject unknown IDs.
+> **Quantum Threats and Migration:** Ed25519 is vulnerable to quantum attacks (Shor's algorithm). Unlike encryption, forging a short-lived warrant or 30-second PoP requires a live cryptographically relevant quantum computer during its validity window; the primary early post-quantum targets in Tenuo are long-lived root trust anchors and long-term verifiable audit receipts. Mixed-algorithm chains allow deployments to migrate root issuers to `ML-DSA-65` or `ML-DSA-87` ahead of ephemeral leaf keys, and tighten the verifier allowlist to post-quantum algorithms once migration completes.
 
 ---
 
@@ -1009,10 +1021,12 @@ Each test vector includes:
 
 ### Normative
 
+- **[FIPS 204]** NIST, "Module-Lattice-Based Digital Signature Standard", FIPS PUB 204, August 2024. https://doi.org/10.6028/NIST.FIPS.204
 - **[RFC 2119]** Bradner, S., "Key words for use in RFCs to Indicate Requirement Levels", BCP 14, March 1997. https://datatracker.ietf.org/doc/html/rfc2119
 - **[RFC 4648]** Josefsson, S., "The Base16, Base32, and Base64 Data Encodings", October 2006. https://datatracker.ietf.org/doc/html/rfc4648
 - **[RFC 8032]** Josefsson, S., Liusvaara, I., "Edwards-Curve Digital Signature Algorithm (EdDSA)", January 2017. https://datatracker.ietf.org/doc/html/rfc8032
 - **[RFC 8949]** Bormann, C., Hoffman, P., "Concise Binary Object Representation (CBOR)", December 2020. https://datatracker.ietf.org/doc/html/rfc8949
+- **[RFC 9964]** Prorock, M., Steele, O., "ML-DSA for JSON Object Signing and Encryption (JOSE) and CBOR Object Signing and Encryption (COSE)", May 2026. https://datatracker.ietf.org/doc/html/rfc9964
 
 ### Informative
 

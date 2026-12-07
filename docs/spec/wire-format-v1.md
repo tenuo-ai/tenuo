@@ -4,7 +4,7 @@
 **Status:** Normative  
 **Date:** 2026-01-01  
 
-**Documentation Revision:** 7 (2026-11-29)
+**Documentation Revision:** 8 (2026-12-07)
 
 **Related Documents:**
 - [protocol-spec-v1.md](protocol-spec-v1.md) - Protocol Specification (concepts, invariants, algorithms)
@@ -14,6 +14,17 @@
 
 ## Revision History
 
+- **Rev 8** (2026-12-07): Assigned wire algorithm IDs for NIST FIPS 204 ML-DSA
+  (`3` = `ML-DSA-44`, `4` = `ML-DSA-65`, `5` = `ML-DSA-87`) and reserved ranges
+  for FN-DSA (`6–7`) and PQ/traditional composites (`8–15`) in §4. Resolved the
+  context-string rule for context-capable algorithms (pure ML-DSA with empty
+  FIPS 204 context `b""` over Tenuo's message-prefix preimage), pinned the
+  32-byte seed as ML-DSA's canonical secret key form, added verifier algorithm
+  allowlist rules, required CBOR major type 2 byte strings for key/signature
+  bytes (§10), defined the backward-compatible algorithm-tagged text form
+  (§12.5) and RFC 9881 ML-DSA PEM OIDs (§12.2), and documented post-quantum
+  transport sizing guidance (§13). No existing Ed25519 wire bytes or type IDs
+  changed.
 - **Rev 7** (2026-11-29): Aligned with the reference implementation at v0.3.9.
   Corrected the value shapes of Range, Cidr, UrlPattern, Cel, Subpath and UrlSafe
   (§6); the encoding of `parent_hash` and extension values (§8, §10); the signed
@@ -358,55 +369,95 @@ Public keys and signatures are self-describing.
 
 ```rust
 #[repr(u8)]
-pub enum Algorithm {
-    /// Ed25519: 32-byte public keys, 64-byte signatures
+pub enum SignatureAlgorithm {
+    /// Ed25519 (RFC 8032): 32-byte public keys, 64-byte signatures.
+    /// Mandatory to implement; v1 default.
     Ed25519 = 1,
-    
-    // Reserved for future use (Examples):
+
     // Reserved_Ed448 = 2,
-    // Reserved_Dilithium2 = 3,
-    // Reserved_Dilithium3 = 4,
+
+    /// ML-DSA-44 (FIPS 204): 1,312-byte public keys, 2,420-byte signatures (optional).
+    MlDsa44 = 3,
+    /// ML-DSA-65 (FIPS 204): 1,952-byte public keys, 3,309-byte signatures (optional).
+    MlDsa65 = 4,
+    /// ML-DSA-87 (FIPS 204): 2,592-byte public keys, 4,627-byte signatures (optional).
+    MlDsa87 = 5,
+
+    // Reserved for future post-quantum and hybrid algorithms:
+    // 6..=7   FN-DSA (FIPS 206, once finalized)
+    // 8..=15  PQ/Traditional composites (e.g., ML-DSA-44-Ed25519)
+    // 16..=255 Unassigned (MUST reject)
 }
 
 pub struct PublicKey {
     /// Algorithm identifier
-    pub algorithm: Algorithm,
-    
+    pub algorithm: SignatureAlgorithm,
+
     /// Raw key bytes (length depends on algorithm)
     pub bytes: Vec<u8>,
 }
 
 pub struct Signature {
-    /// Algorithm identifier (must match issuer's public key)
-    pub algorithm: Algorithm,
-    
+    /// Algorithm identifier (must match verifying public key)
+    pub algorithm: SignatureAlgorithm,
+
     /// Raw signature bytes (length depends on algorithm)
     pub bytes: Vec<u8>,
 }
 ```
 
+### Algorithm registry and sizes
+
+| ID | Canonical Name | Standard | Public Key | Signature | Secret Key | Status |
+|---:|---|---|---:|---:|---:|---|
+| `0` | — | — | — | — | — | Invalid (MUST reject) |
+| `1` | `Ed25519` | [RFC 8032] | 32 bytes | 64 bytes | 32 bytes | Mandatory to implement (default) |
+| `2` | `Ed448` | [RFC 8032] | 57 bytes | 114 bytes | 57 bytes | Reserved |
+| `3` | `ML-DSA-44` | [FIPS 204] | 1,312 bytes | 2,420 bytes | 32 bytes (seed) | Assigned (optional, post-quantum) |
+| `4` | `ML-DSA-65` | [FIPS 204] | 1,952 bytes | 3,309 bytes | 32 bytes (seed) | Assigned (optional, post-quantum) |
+| `5` | `ML-DSA-87` | [FIPS 204] | 2,592 bytes | 4,627 bytes | 32 bytes (seed) | Assigned (optional, post-quantum) |
+| `6–7` | `FN-DSA` | FIPS 206 (draft) | — | — | — | Reserved (post-quantum) |
+| `8–15` | PQ/Traditional Composites | IETF LAMPS / JOSE | — | — | — | Reserved (hybrid) |
+| `16–255` | — | — | — | — | — | Unassigned (MUST reject) |
+
+- **Mandatory baseline:** Every v1 implementation MUST implement `Ed25519` (ID `1`). `ML-DSA-44` (`3`), `ML-DSA-65` (`4`), and `ML-DSA-87` (`5`) are optional to implement; verifiers that do not implement a given algorithm MUST reject keys and signatures tagged with its ID (`UnsupportedAlgorithm`).
+- **ML-DSA key encodings:** Public keys and signatures use the exact byte encodings defined in [FIPS 204] (`pkEncode` / `sigEncode`). The canonical secret key representation for import, export, and PKCS#8 storage is the **32-byte seed (ξ)** ([FIPS 204] §5.1, [RFC 9881], [RFC 9964]), not the expanded private key.
+- **Ed25519 strict verification:** Implementations MUST reject small-order / weak Ed25519 public keys at parse time and use strict verification (rejecting non-canonical `s` scalars and small-order `R` points).
+
 ### Signature domain separation
 
-- The signature preimage MUST be `b"tenuo-warrant-v1" || envelope_version || payload_bytes`.
-- Algorithms that support contexts (e.g., Ed25519ctx/Ed25519ph) MUST use the context string `tenuo-warrant-v1`.
-- Verifiers MUST reject signatures that omit the required domain separation or that use a different context.
-- Verification step: reconstruct the preimage from the received `envelope_version` and raw `payload` bytes; verify the signature against that exact preimage before deserializing.
+- Every signature preimage carries Tenuo's explicit message-prefix domain separation:
+  - Warrants: `b"tenuo-warrant-v1" || envelope_version || payload_bytes`
+  - Proof-of-Possession (§15): `b"tenuo-warrant-v1" || b"tenuo-pop-v1" || CBOR(PopChallenge)`
+  - Approvals (§16): `b"tenuo-warrant-v1" || b"tenuo-approval-v1" || approval_version || payload_bytes`
+  - Signed Revocation Lists (§17): `b"tenuo-warrant-v1" || b"tenuo-srl-v1" || CBOR(payload)`
+  - Revocation Requests (§18): `b"tenuo-warrant-v1" || b"tenuo-revocation-request-v1" || CBOR((warrant_id, reason, requestor, requested_at))`
+- **Native context parameters (FIPS 204 ML-DSA):** Because domain separation is already encoded in the signed message prefix across all Tenuo artifacts, ML-DSA (`3`, `4`, `5`) MUST use **pure ML-DSA** (`ML-DSA.Sign` / `ML-DSA.Verify`, not HashML-DSA) with the **empty context string (`ctx = b""`)**, matching [RFC 9964]. Verifiers MUST reject ML-DSA signatures produced with a non-empty context string.
+- Verification step for warrants: reconstruct `b"tenuo-warrant-v1" || envelope_version || payload_bytes` from the received `envelope_version` and raw `payload` bytes; verify the signature against that exact byte string before trusting the payload.
+
+### Verifier algorithm policy and mixed chains
+
+- Verifiers that implement more than one signature algorithm MUST maintain an explicit **permitted algorithm allowlist**, defaulting to `[Ed25519]` unless configured otherwise.
+- The allowlist MUST be applied **independently** to:
+  1. Every warrant signature in a chain (root and every delegated hop),
+  2. Every bound `holder` public key in the chain,
+  3. The Proof-of-Possession signature, and
+  4. Every `SignedApproval` signature and `required_approvers` key.
+- Configuring a trusted root public key MUST NOT implicitly add its algorithm to the allowlist, and accepting a stronger algorithm at one hop MUST NOT permit a disallowed algorithm at another hop.
+- **Mixed-algorithm chains** (for example, an `ML-DSA-65` root issuing to an `Ed25519` or `ML-DSA-44` holder during migration) are valid if and only if every algorithm appearing in the chain, PoP, and approvals is on the verifier's allowlist.
 
 **Validation rules:**
 
 | Check | Failure |
 |-------|---------|
-| Unknown algorithm ID | Reject |
-| Key length doesn't match algorithm | Reject |
-| Signature algorithm ≠ key algorithm | Reject |
+| Unknown or unimplemented algorithm ID | Reject (`UnsupportedAlgorithm`) |
+| Algorithm not on verifier allowlist | Reject (`UnsupportedAlgorithm`) |
+| Key or signature bytes not a CBOR byte string (major type 2) | Reject (`MalformedCBOR`) |
+| Key length doesn't match algorithm | Reject (`InvalidKeyLength`) |
+| Signature length doesn't match algorithm | Reject (`InvalidSignatureLength`) |
+| Signature algorithm ≠ verifying key algorithm | Reject (`SignatureAlgorithmMismatch`) |
 
-**Key sizes by algorithm:**
-
-| Algorithm | Public Key | Signature |
-|-----------|------------|-----------|
-| Ed25519 | 32 bytes | 64 bytes |
-
-**Rationale:** Hardcoding `[u8; 32]` would inextricably bind the protocol to Elliptic Curve keys (like Ed25519). Post-Quantum Cryptography (PQC) algorithms require significantly larger keys (e.g., Dilithium2 public keys are ~1,312 bytes). Using variable-length byte arrays (`Vec<u8>`) ensures the wire format remains valid even when we migrate to quantum-resistant primitives.
+**Rationale:** Hardcoding `[u8; 32]` would inextricably bind the protocol to Elliptic Curve keys (like Ed25519). Post-quantum algorithms require significantly larger keys and signatures (for example, `ML-DSA-44` public keys are 1,312 bytes and `ML-DSA-87` signatures are 4,627 bytes). Self-describing `[algorithm, bytes]` tuples keep the v1 wire format valid across both classical and post-quantum migrations.
 
 ---
 
@@ -1282,7 +1333,7 @@ CBOR Map {
 }
 ```
 
-**Byte fields:** `id` and the bytes of a public key or signature are CBOR byte strings. `parent_hash` and each extension value are CBOR arrays with one unsigned integer per byte.
+**Byte fields:** `id` and the `bytes` element of a `PublicKey` or `Signature` MUST be CBOR byte strings (major type 2); verifiers MUST reject CBOR integer arrays (major type 4) for key or signature bytes. `parent_hash` and each extension value are CBOR arrays with one unsigned integer per byte.
 
 **Metadata (not auth-critical):**
 
@@ -1410,7 +1461,11 @@ Use for individual warrants (e.g. root keys, intermediate tickets).
 
 **Key Formats:**
 - Public Keys: Standard SPKI PEM (`-----BEGIN PUBLIC KEY-----`)
+  - `Ed25519`: [RFC 8410] OID `1.3.101.112`
+  - `ML-DSA-44` / `ML-DSA-65` / `ML-DSA-87`: [RFC 9881] OIDs `2.16.840.1.101.3.4.3.17`, `.18`, `.19`
 - Private Keys: Standard PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`)
+  - `Ed25519`: [RFC 8410] 32-byte seed
+  - `ML-DSA-44` / `ML-DSA-65` / `ML-DSA-87`: [RFC 9881] 32-byte seed form
 
 ### 12.3 PEM Transport Summary
 
@@ -1444,6 +1499,24 @@ Concatenated PEM blocks. Order: Root -> Leaf (parser handles either order; verif
 - Magic bytes appear at the **start of the file**, immediately followed by the CBOR bytes.
 - Magic bytes are NOT used in PEM-armored text files (headers serve that purpose)
 
+### 12.5 Human-Readable (JSON/Text) Key and Signature Encoding
+
+When a standalone `PublicKey` or `Signature` is serialized in a human-readable text format (such as JSON audit logs, configuration files, or HTTP JSON APIs) rather than binary CBOR:
+
+- **Ed25519 (ID `1`):** Serializes as bare unpadded base64url ([RFC 4648] §5) of the 32-byte public key or 64-byte signature, preserving v1.0 compatibility. Decoders MUST accept both the bare form and the explicitly tagged form `Ed25519:<base64url>`.
+- **Non-Ed25519 algorithms (ID `3`, `4`, `5`, and future algorithms):** MUST serialize as `<canonical-name>:<base64url>`, where `<canonical-name>` is the exact case-sensitive name from the §4 registry (`ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87`) and `<base64url>` is strict unpadded base64url of the raw key or signature bytes.
+
+Because `:` is outside the RFC 4648 base64url alphabet, text decoding is unambiguous:
+1. If the string contains `:`, split once on `:`. Reject if the prefix is not a recognized canonical algorithm name, if the suffix contains another `:` or padding `=`, or if the decoded byte length does not match the algorithm.
+2. If the string contains no `:`, decode as `Ed25519` (exact length 32 bytes for a public key, 64 bytes for a signature).
+
+```json
+{
+  "ed25519_key": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+  "ml_dsa_65_key": "ML-DSA-65:QksvJn5Y1bO0TXGs..."
+}
+```
+
 ---
 
 ## 13. Size Limits
@@ -1464,6 +1537,9 @@ Concatenated PEM blocks. Order: Root -> Leaf (parser handles either order; verif
 Verifiers must reject warrants exceeding these limits before full parsing. Max TTL is the exception: it binds the issuer, and a verifier applies a lifetime ceiling only when the deployment sets one.
 
 **WarrantStack size:** The combined encoded size of a warrant plus its ancestors (see Section 11) MUST NOT exceed 256 KB.
+
+> [!NOTE]
+> **Post-quantum sizing and transport:** `MAX_WARRANT_SIZE` (64 KB) and `MAX_STACK_SIZE` (256 KB) remain unchanged and accommodate typical ML-DSA chains (each hop adds ~3.7 KB for `ML-DSA-44`, ~5.3 KB for `ML-DSA-65`, or ~7.2 KB for `ML-DSA-87`; a single `ML-DSA-87` warrant is ~10 KB raw / ~13.5 KB base64url, and a 9-warrant `ML-DSA-87` chain is ~90 KB raw). However, base64-encoded ML-DSA warrants and PoP signatures commonly exceed default 8–16 KB HTTP proxy header limits. Deployments using ML-DSA SHOULD prefer `ML-DSA-65` (or `ML-DSA-44` where size-constrained) and carry warrants in non-header transports such as MCP `params._meta`, request bodies, or out-of-band `X-Tenuo-Warrant-Id` references.
 
 ---
 
@@ -1507,7 +1583,7 @@ Preimage = POP_CONTEXT || CBOR(PopChallenge)
 SignedMessage = b"tenuo-warrant-v1" || Preimage
 ```
 
-The holder's Ed25519 signature is computed over `SignedMessage`. In the snippets
+The holder's signature is computed over `SignedMessage`. In the snippets
 below, `sign` and `verify` are the reference implementation's `SigningKey::sign`
 and `PublicKey::verify`, which prepend `b"tenuo-warrant-v1"` to the message they
 are given.
@@ -1711,7 +1787,7 @@ preimage = b"tenuo-approval-v1" || approval_version || payload_bytes
 signed_message = b"tenuo-warrant-v1" || preimage
 ```
 
-The approver's Ed25519 signature is computed over `signed_message`. As in §15,
+The approver's signature is computed over `signed_message`. As in §15,
 `sign` and `verify` in the snippets below prepend `b"tenuo-warrant-v1"`.
 
 Where:
@@ -2114,10 +2190,13 @@ Implementations MUST pass all test vectors defined in [test-vectors.md](test-vec
 
 #### 21.3 Algorithm Agility
 - [ ] Sign and verify with Ed25519
-- [ ] Reject unknown algorithm IDs
+- [ ] Reject unknown or unimplemented algorithm IDs (including `0`)
 - [ ] Reject mismatched key/signature algorithms
 - [ ] Reject invalid key lengths
 - [ ] Reject invalid signature lengths
+- [ ] Reject non-byte-string CBOR (e.g., integer arrays) in `[algorithm, bytes]`
+- [ ] Enforce verifier algorithm allowlist independently per warrant, holder key, PoP, and approval
+- [ ] When ML-DSA is implemented: verify with empty FIPS 204 context (`b""`) and reject non-empty contexts
 
 #### 21.4 Invariant Validation (Critical)
 - [ ] I1: Reject if `child.issuer != parent.holder`
@@ -2226,7 +2305,7 @@ Test vectors MUST include:
   "input_hex": "83010102...",
   "expected": "valid",
   "warrant_id": "a3d7f8b2-...",
-  "holder": "ed25519:...",
+  "holder": "Ed25519:...",
   "tools": ["read_file"]
 }
 ```
@@ -2264,9 +2343,13 @@ Test vectors MUST include:
 
 ### Normative
 
+- **[FIPS 204]** NIST, "Module-Lattice-Based Digital Signature Standard", FIPS PUB 204, August 2024. https://doi.org/10.6028/NIST.FIPS.204
 - **[RFC 4648]** Josefsson, S., "The Base16, Base32, and Base64 Data Encodings", October 2006. https://datatracker.ietf.org/doc/html/rfc4648
 - **[RFC 8032]** Josefsson, S., Liusvaara, I., "Edwards-Curve Digital Signature Algorithm (EdDSA)", January 2017. https://datatracker.ietf.org/doc/html/rfc8032
+- **[RFC 8410]** Josefsson, S., Schaad, J., "Algorithm Identifiers for Ed25519, Ed448, X25519, and X448 for Use in the Internet X.509 Public Key Infrastructure", August 2018. https://datatracker.ietf.org/doc/html/rfc8410
 - **[RFC 8949]** Bormann, C., Hoffman, P., "Concise Binary Object Representation (CBOR)", December 2020. https://datatracker.ietf.org/doc/html/rfc8949
+- **[RFC 9881]** Massimo, J., Kampanakis, P., Turner, S., Westerbaan, B. E., "Internet X.509 Public Key Infrastructure -- Algorithm Identifiers for the Module-Lattice-Based Digital Signature Algorithm (ML-DSA)", October 2025. https://datatracker.ietf.org/doc/html/rfc9881
+- **[RFC 9964]** Prorock, M., Steele, O., "ML-DSA for JSON Object Signing and Encryption (JOSE) and CBOR Object Signing and Encryption (COSE)", May 2026. https://datatracker.ietf.org/doc/html/rfc9964
 
 ### Informative
 
