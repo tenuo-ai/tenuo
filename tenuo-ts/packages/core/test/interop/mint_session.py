@@ -42,7 +42,7 @@ def apply_allow(builder: Any, allow: dict[str, dict[str, Any]]) -> Any:
     for tool, fields in allow.items():
         builder = builder.capability(
             tool,
-            {field: constraint_from_expr(expr) for field, expr in fields.items()},
+            {field: (expr if field == "_optional" else constraint_from_expr(expr)) for field, expr in fields.items()},
         )
     return builder
 
@@ -84,7 +84,8 @@ def mint(spec: dict[str, Any] | None = None) -> dict[str, Any]:
             capabilities=capabilities_from_narrow(allow, narrow),
             signing_key=holder,
             holder=holder.public_key,
-            ttl_seconds=min(ttl, 200),
+            # These fixtures narrow paths, not time. Inherit the exact parent
+            # expiry rather than racing a second boundary with a repeated TTL.
         )
         chain.append(current)
     return {

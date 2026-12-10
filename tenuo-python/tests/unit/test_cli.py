@@ -6,16 +6,14 @@ Covers:
 - tenuo.fastapi
 """
 
-import os
+import json
 import sys
-import tempfile
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 import tenuo.testing  # noqa: F401 - Applies monkey-patch for Warrant.quick_mint
 from tenuo import Warrant
-from tenuo.cli import inspect_warrant, parse_kv_args, verify_warrant
 
 try:
     from fastapi import HTTPException
@@ -25,56 +23,72 @@ except ImportError:
     FASTAPI_AVAILABLE = False
 
 
-class TestCLI:
-    """Test CLI functions."""
+def _tenuo(capsys, *argv):
+    from tenuo.cli import main
 
-    def test_parse_kv_args(self):
-        """Test argument parsing."""
-        args = parse_kv_args(["foo=bar", "num=123", "flag=true", "pi=3.14"])
-        assert args["foo"] == "bar"
-        assert args["num"] == 123
-        assert args["flag"] is True
-        assert args["pi"] == 3.14
+    capsys.readouterr()
+    try:
+        main([str(a) for a in argv])
+        status = 0
+    except SystemExit as done:
+        status = done.code or 0
+    captured = capsys.readouterr()
+    return status, captured.out, captured.err
 
-    def test_verify_warrant_valid(self, capsys):
-        """Test verify command output."""
+
+class TestWarrantCommandsWithoutAWorkspace:
+    """`warrant show` and `warrant check` read a warrant given as base64, with no workspace."""
+
+    def test_check_allows_and_refuses(self, capsys, tmp_path):
         warrant, _ = Warrant.quick_mint(["search"], ttl=300)
-        verify_warrant(warrant.to_base64(), "search", {})
+        home = tmp_path / "none"
+        status, out, _ = _tenuo(capsys, "warrant", "check", warrant.to_base64(), "--tool", "search", "--home", home, "--json")
+        result = json.loads(out)
+        assert status == 0 and result["allowed"] is True and result["trust"] == "not checked: no workspace"
 
-        captured = capsys.readouterr()
-        # Should not see DENIED
-        assert "DENIED" not in captured.out
-        assert "Verifying warrant" in captured.out
+        status, _, err = _tenuo(capsys, "warrant", "check", warrant.to_base64(), "--tool", "delete", "--home", home)
+        assert status == 3 and "allowed: false" in err and "does not authorize tool" in err
 
-    def test_verify_warrant_expiry(self, capsys):
-        """Test verify detects expiry."""
-        # Issue expired warrant (-100s TTL) - requires support for pre-expired issuance or mocking
-        # Quick issue doesn't support negative TTL easily, but we can check the logic
-        # if we could force it.
-        # Alternatively, we just check tool mismatch.
-        pass
+    def test_check_refuses_a_gated_call_no_one_can_approve(self, capsys, tmp_path):
+        from tenuo import SigningKey
 
-    def test_verify_warrant_denied_tool(self, capsys):
-        """Test verify detects missing tool."""
+        key, approver = SigningKey.generate(), SigningKey.generate()
+        gated = Warrant.mint_builder().capability("refund").approval_gates({"refund": None}).holder(key.public_key).ttl(300)
+        home = tmp_path / "none"
+        status, _, err = _tenuo(capsys, "warrant", "check", gated.mint(key).to_base64(), "--tool", "refund", "--home", home)
+        assert status == 3 and "allowed: false" in err and "names no approvers" in err
+
+        approvable = gated.required_approvers([approver.public_key]).min_approvals(1).mint(key)
+        status, out, _ = _tenuo(capsys, "warrant", "check", approvable.to_base64(), "--tool", "refund", "--home", home)
+        assert status == 0 and "allowed: true" in out and "approval: required" in out
+
+    def test_show_prints_the_warrant(self, capsys, tmp_path):
         warrant, _ = Warrant.quick_mint(["search"], ttl=300)
-        verify_warrant(warrant.to_base64(), "delete", {})
+        status, out, _ = _tenuo(capsys, "warrant", "show", warrant.to_base64(), "--home", tmp_path / "none", "--json")
+        assert status == 0 and json.loads(out)["warrant"]["id"] == str(warrant.id)
 
-        captured = capsys.readouterr()
-        assert "DENIED" in captured.out
-        assert "not in allowed tools" in captured.out
-
-    def test_inspect_warrant(self, capsys):
-        """Test inspect command output (fallback mode)."""
+    def test_older_spellings_run_the_command_that_replaced_them(self, capsys, tmp_path):
         warrant, _ = Warrant.quick_mint(["search"], ttl=300)
+        home = tmp_path / "none"
+        status, out, err = _tenuo(capsys, "validate", warrant.to_base64(), "--tool", "search", "--home", home)
+        assert status == 0 and "allowed: true" in out and "tenuo warrant check" in err
+        status, out, err = _tenuo(capsys, "decode", warrant.to_base64(), "--home", home)
+        assert status == 0 and str(warrant.id) in out and "tenuo warrant show" in err
 
-        # Force fallback to plain text by mocking print_rich_warrant
-        with patch("tenuo.cli.print_rich_warrant", return_value=False):
-            inspect_warrant(warrant.to_base64())
+    def test_older_spellings_work_after_leading_options(self, capsys, tmp_path):
+        warrant, _ = Warrant.quick_mint(["search"], ttl=300)
+        home = tmp_path / "none"
+        status, out, err = _tenuo(capsys, "--home", home, "--json", "validate", warrant.to_base64(), "--tool", "search")
+        assert status == 0 and json.loads(out)["allowed"] is True and "tenuo warrant check" in err
+        status, out, _ = _tenuo(capsys, "--json", f"--home={home}", "decode", warrant.to_base64())
+        assert status == 0 and json.loads(out)["warrant"]["id"] == str(warrant.id)
+        status, _, err = _tenuo(capsys, "--json", "mint", "--tool", "x")
+        assert status == 2 and "tenuo mint was removed" in err
 
-        captured = capsys.readouterr()
-        # Expect the plain text header we set previously
-        assert "=== Warrant Inspection ===" in captured.out
-        assert "tnu_wrt_" in captured.out
+    @pytest.mark.parametrize("command", ["mint", "constrain", "helper"])
+    def test_removed_commands_name_what_to_use(self, capsys, command):
+        status, out, err = _tenuo(capsys, command, "--tool", "x")
+        assert status == 2 and out == "" and f"tenuo {command} was removed" in err and "tenuo " in err.split(":", 1)[1]
 
 
 @pytest.mark.skipif(not FASTAPI_AVAILABLE, reason="FastAPI not installed")
@@ -105,65 +119,20 @@ class TestFastAPI:
         assert get_warrant_header(mock_request, None) is None
 
 
-def test_init_command():
-    """Test 'tenuo init' command."""
-    from tenuo.cli import init_project
+@pytest.mark.skipif(sys.platform == "win32", reason="the local workspace needs POSIX file locking")
+def test_init_command(tmp_path, monkeypatch, capsys):
+    """'tenuo init --dev' creates the workspace and writes nothing into the project."""
+    from tenuo.cli import main
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        # Change to temp dir
-        current_dir = os.getcwd()
-        os.chdir(temp_dir)
-        try:
-            # Mock SigningKey.generate
-            with patch("tenuo_core.SigningKey") as MockKey:
-                mock_k = MagicMock()
-                mock_k.secret_key_bytes.return_value = b"test_key_bytes"
-                MockKey.generate.return_value = mock_k
-
-                init_project()
-
-                # Check .env
-                assert os.path.exists(".env")
-                with open(".env") as f:
-                    content = f.read()
-                    assert "TENUO_ROOT_KEY=" in content
-
-                # Check tenuo_config.py
-                assert os.path.exists("tenuo_config.py")
-                with open("tenuo_config.py") as f:
-                    content = f.read()
-                    assert "configure" in content
-        finally:
-            os.chdir(current_dir)
-
-
-class TestRichInspector:
-    def test_rich_decode_available(self):
-        """Test decode with rich installed."""
-        from tenuo.cli import print_rich_warrant
-
-        mock_warrant = MagicMock()
-        mock_warrant.id = "w_test_123"
-        mock_warrant.tools = ["tool_a", "tool_b"]
-        mock_warrant.is_expired.return_value = False
-
-        # Mock rich
-        sys.modules["rich"] = MagicMock()
-        sys.modules["rich.tree"] = MagicMock()
-        sys.modules["rich.table"] = MagicMock()
-        sys.modules["rich.console"] = MagicMock()
-        sys.modules["rich.panel"] = MagicMock()
-        sys.modules["rich.text"] = MagicMock()
-
-        # Should not raise
-        print_rich_warrant(mock_warrant)
-
-        # Verify calls
-        sys.modules["rich.tree"].Tree.assert_called()
-
-    def test_rich_decode_missing(self):
-        """Test decode without rich (fallback)."""
-        # Simulate missing rich
-        with patch.dict(sys.modules, {"rich": None}):
-            # This simple check relies on the implementation checking ImportError
-            pass
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    home = tmp_path / "home"
+    with pytest.raises(SystemExit) as done:
+        main(["init", "--dev", "--home", str(home)])
+    assert done.value.code == 0
+    assert (home / "keys" / "issuer.key").exists() and (home / "trust" / "issuer.pub").exists()
+    assert list(project.iterdir()) == []
+    with pytest.raises(SystemExit) as done:
+        main(["init", "--dev", "--home", str(home)])
+    assert done.value.code == 1 and "already exists" in capsys.readouterr().err

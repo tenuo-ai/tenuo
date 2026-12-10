@@ -933,6 +933,7 @@ mod tests {
         assert_eq!(receipts.len(), 1);
         let payload = receipts[0].verify_signature().unwrap();
         assert_eq!(payload.outcome, crate::receipt::Outcome::Deny);
+        assert_eq!(payload.action, "write");
         assert!(payload.trusted_roots_hash.is_some());
         assert_eq!(payload.srl_version, Some(4));
         assert!(payload.srl_hash.is_some());
@@ -948,6 +949,7 @@ mod tests {
         let chained = second.peek_receipts();
         assert_eq!(chained.len(), 1);
         let next = chained[0].verify_signature().unwrap();
+        assert_eq!(next.action, "read");
         assert_eq!(next.prev_receipt_hash, Some(receipts[0].digest().unwrap()));
     }
 

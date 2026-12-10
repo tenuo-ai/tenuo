@@ -1,0 +1,57 @@
+name: Microsoft Agent Framework Sample
+
+on:
+  pull_request:
+    paths:
+      - 'tests/compatibility/microsoft-agent-framework/**'
+      - '.github/workflows/microsoft-agent-framework-sample.yml'
+      - 'docs/microsoft-agent-framework.md'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/compatibility/microsoft-agent-framework/**'
+      - '.github/workflows/microsoft-agent-framework-sample.yml'
+      - 'docs/microsoft-agent-framework.md'
+  schedule:
+    - cron: '30 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  published-sample:
+    name: Published Tenuo 0.3.10 / Agent Framework 1.26.0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PYTHON_DOTENV_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: '3.11.14'
+      - name: Install published packages in a clean environment
+        run: |
+          python -m venv "${RUNNER_TEMP}/sample-venv"
+          "${RUNNER_TEMP}/sample-venv/bin/python" -m pip install --only-binary=:all: -r tests/compatibility/microsoft-agent-framework/requirements.txt
+          "${RUNNER_TEMP}/sample-venv/bin/python" -m pip check
+          "${RUNNER_TEMP}/sample-venv/bin/python" -m pip freeze
+      - name: Fetch and verify pinned upstream sample
+        env:
+          TENUO_MAF_SAMPLE: ${{ runner.temp }}/task_scoped_authority_middleware.py
+        run: python tests/compatibility/microsoft-agent-framework/fetch_sample.py "$TENUO_MAF_SAMPLE"
+      - name: Check authorization and tool execution without model credentials
+        env:
+          TENUO_MAF_SAMPLE: ${{ runner.temp }}/task_scoped_authority_middleware.py
+        run: |
+          "${RUNNER_TEMP}/sample-venv/bin/python" -I -m pytest tests/compatibility/microsoft-agent-framework/test_sample.py -v --tb=short --junitxml=sample-results.xml
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: microsoft-agent-framework-sample-results
+          path: sample-results.xml
+          if-no-files-found: ignore

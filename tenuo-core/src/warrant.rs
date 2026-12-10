@@ -38,7 +38,7 @@
 
 use crate::approval::{AuditEvent, AuditEventType};
 use crate::audit::log_event;
-use crate::constraints::{Constraint, ConstraintSet, ConstraintValue};
+use crate::constraints::{Constraint, ConstraintDiagnostics, ConstraintSet, ConstraintValue};
 use crate::crypto::{PublicKey, Signature, SigningKey};
 use crate::diff::ClearanceDiff;
 use crate::error::{Error, Result};
@@ -140,6 +140,28 @@ impl<'de> Deserialize<'de> for WarrantType {
 #[repr(transparent)]
 #[serde(transparent)]
 pub struct Clearance(pub u8);
+
+/// Clearance may only stay the same, decrease, or be dropped along a chain.
+///
+/// A warrant without a clearance is untrusted, so a child cannot introduce a
+/// clearance its parent never had.
+pub(crate) fn validate_clearance_attenuation(
+    parent: Option<Clearance>,
+    child: Option<Clearance>,
+) -> Result<()> {
+    match (parent, child) {
+        (_, None) => Ok(()),
+        (Some(parent), Some(child)) if child <= parent => Ok(()),
+        (Some(parent), Some(child)) => Err(Error::MonotonicityViolation(format!(
+            "clearance cannot increase: parent {:?}, child {:?}",
+            parent, child
+        ))),
+        (None, Some(child)) => Err(Error::MonotonicityViolation(format!(
+            "cannot introduce clearance {:?} in child when parent has none",
+            child
+        ))),
+    }
+}
 
 impl Clearance {
     /// Untrusted - anonymous or unauthenticated entities (0).
@@ -504,6 +526,10 @@ impl<'de> Deserialize<'de> for Warrant {
                     .next_element()?
                     .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
 
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(serde::de::Error::invalid_length(4, &self));
+                }
+
                 // Deserialize payload
                 let payload: WarrantPayload = ciborium::de::from_reader(&payload_bytes[..])
                     .map_err(|e| {
@@ -571,6 +597,31 @@ impl Warrant {
         }
     }
 
+    /// Inspect optional arguments in the signed policy applicable to a tool.
+    ///
+    /// Execution entries use exact-tool precedence over wildcard fallback.
+    /// Issuer bounds apply only to tools authorized by `issuable_tools`.
+    pub fn optional_fields(&self, tool: &str) -> impl Iterator<Item = &str> {
+        let constraints = match self.r#type() {
+            WarrantType::Execution => self
+                .payload
+                .tools
+                .get(tool)
+                .or_else(|| self.payload.tools.get("*")),
+            WarrantType::Issuer => self
+                .issuable_tools()
+                .filter(|tools| {
+                    tools
+                        .iter()
+                        .any(|candidate| candidate == tool || candidate == "*")
+                })
+                .and(self.constraint_bounds()),
+        };
+        constraints
+            .into_iter()
+            .flat_map(ConstraintSet::optional_fields)
+    }
+
     /// Retain only specific tools (attenuation).
     pub fn retain_capabilities(&mut self, tools: &[String]) {
         let tools_set: std::collections::HashSet<_> = tools.iter().map(|s| s.as_str()).collect();
@@ -594,6 +645,39 @@ impl Warrant {
     /// Get max issue depth (None for execution warrants).
     pub fn max_issue_depth(&self) -> Option<u32> {
         self.payload.max_issue_depth
+    }
+
+    /// Check that `child` stays within this issuer warrant's `max_issue_depth`.
+    ///
+    /// The limit bounds the `max_depth` of every warrant issued under it. A
+    /// child issuer warrant may keep or lower the limit, never raise or drop it.
+    /// A warrant with no limit accepts any child.
+    pub(crate) fn validate_issue_depth(&self, child: &Warrant) -> Result<()> {
+        let Some(limit) = self.payload.max_issue_depth else {
+            return Ok(());
+        };
+        match child.payload.warrant_type {
+            WarrantType::Issuer => match child.payload.max_issue_depth {
+                Some(child_limit) if child_limit <= limit => Ok(()),
+                Some(child_limit) => Err(Error::IssueDepthExceeded {
+                    depth: child_limit,
+                    max: limit,
+                }),
+                None => Err(Error::MonotonicityViolation(
+                    "child issuer warrant drops the parent's max_issue_depth".to_string(),
+                )),
+            },
+            WarrantType::Execution => {
+                let child_max = child.effective_max_depth();
+                if child_max > limit {
+                    return Err(Error::IssueDepthExceeded {
+                        depth: child_max,
+                        max: limit,
+                    });
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Get constraint bounds (None for execution warrants).
@@ -670,6 +754,8 @@ impl Warrant {
                 "warrant expires_at must be strictly greater than issued_at".to_string(),
             ));
         }
+
+        self.validate_depth_ceiling()?;
 
         // Validate expiry (informational check in some contexts, but good to validate structure)
         if self.is_expired() {
@@ -760,10 +846,11 @@ impl Warrant {
         if let (Some(approvers), Some(min)) =
             (&self.payload.required_approvers, self.payload.min_approvals)
         {
-            let len = approvers.len() as u32;
+            // Distinct keys: a repeated approver cannot count twice toward the quorum.
+            let len = distinct_approver_count(approvers);
             if min > len {
                 return Err(Error::Validation(format!(
-                    "min_approvals ({}) exceeds number of required_approvers ({})",
+                    "min_approvals ({}) exceeds number of distinct required_approvers ({})",
                     min, len
                 )));
             }
@@ -774,6 +861,20 @@ impl Warrant {
             }
         }
 
+        Ok(())
+    }
+
+    /// Protocol ceiling on delegation depth (protocol-spec-v1 §9).
+    ///
+    /// The builders apply the same limit at issuance. Checking it here applies
+    /// it to every decoded and verified warrant, whoever built it.
+    fn validate_depth_ceiling(&self) -> Result<()> {
+        if self.payload.depth > MAX_DELEGATION_DEPTH {
+            return Err(Error::DepthExceeded(
+                self.payload.depth,
+                MAX_DELEGATION_DEPTH,
+            ));
+        }
         Ok(())
     }
 
@@ -797,6 +898,8 @@ impl Warrant {
                 "warrant expires_at must be strictly greater than issued_at".to_string(),
             ));
         }
+
+        self.validate_depth_ceiling()?;
 
         match self.payload.warrant_type {
             WarrantType::Execution => {
@@ -863,10 +966,11 @@ impl Warrant {
         if let (Some(approvers), Some(min)) =
             (&self.payload.required_approvers, self.payload.min_approvals)
         {
-            let len = approvers.len() as u32;
+            // Distinct keys: a repeated approver cannot count twice toward the quorum.
+            let len = distinct_approver_count(approvers);
             if min > len {
                 return Err(Error::Validation(format!(
-                    "min_approvals ({}) exceeds number of required_approvers ({})",
+                    "min_approvals ({}) exceeds number of distinct required_approvers ({})",
                     min, len
                 )));
             }
@@ -959,15 +1063,20 @@ impl Warrant {
 
     /// Get the effective approval threshold.
     pub fn approval_threshold(&self) -> u32 {
-        use std::convert::TryInto;
-        match (&self.payload.required_approvers, self.payload.min_approvals) {
-            (Some(approvers), Some(min)) => {
-                let len: u32 = approvers.len().try_into().unwrap_or(u32::MAX);
-                min.min(len)
-            }
-            (Some(approvers), None) => approvers.len().try_into().unwrap_or(u32::MAX),
-            (None, _) => 0,
-        }
+        approval_threshold(
+            self.payload.required_approvers.as_ref(),
+            self.payload.min_approvals,
+        )
+    }
+
+    /// Tools an approval gate is scoped against: the execution tools, or for an
+    /// issuer warrant, the tools it may issue.
+    pub(crate) fn approval_gate_scope(&self) -> BTreeMap<String, ConstraintSet> {
+        approval_gate_scope(
+            self.payload.warrant_type,
+            &self.payload.tools,
+            self.payload.issuable_tools.as_ref(),
+        )
     }
 
     /// Parse the signed `tenuo.approval_gates` extension.
@@ -1171,43 +1280,15 @@ impl Warrant {
         constraint_args: &HashMap<String, ConstraintValue>,
         signature: Option<&Signature>,
     ) -> Result<()> {
-        // Check expiration
-        if self.is_expired() {
-            return Err(Error::WarrantExpired {
-                warrant_id: self.id().to_string(),
-                expired_at: self.expires_at(),
-            });
-        }
-
-        // Only execution warrants can authorize actions
-        if self.payload.warrant_type != WarrantType::Execution {
-            return Err(Error::InvalidWarrantType {
-                message: "only execution warrants can authorize actions".to_string(),
-            });
-        }
-
-        // Check if tool is allowed
-        let constraints = if let Some(c) = self.payload.tools.get(tool) {
-            c
-        } else if let Some(c) = self.payload.tools.get("*") {
-            c
-        } else {
-            return Err(Error::ToolNotAuthorized {
-                tool: tool.to_string(),
-            });
-        };
-
-        // Check Proof-of-Possession over the wire-args view (mandatory)
-        self.verify_pop(
+        self.authorize_with_pop_args_and_config_as_of(
             tool,
             pop_args,
+            constraint_args,
             signature,
             POP_TIMESTAMP_WINDOW_SECS,
             POP_MAX_WINDOWS,
-        )?;
-
-        // Check warrant constraints against the extracted view
-        constraints.matches(constraint_args)
+            Utc::now().timestamp(),
+        )
     }
 
     /// Authorize an action with custom PoP window configuration.
@@ -1255,8 +1336,43 @@ impl Warrant {
     }
 
     /// Authorize against a committed evaluation instant (test / replay seam).
+    ///
+    /// Decoding is clock-neutral, so this standalone path rejects a warrant
+    /// issued after `as_of` by more than [`CLOCK_SKEW_TOLERANCE_SECS`].
+    /// Verifiers with their own tolerance (`Authorizer`, `DataPlane`) check
+    /// issuance themselves and call the shared core instead.
     #[allow(clippy::too_many_arguments)]
     pub fn authorize_with_pop_args_and_config_as_of(
+        &self,
+        tool: &str,
+        pop_args: &HashMap<String, ConstraintValue>,
+        constraint_args: &HashMap<String, ConstraintValue>,
+        signature: Option<&Signature>,
+        pop_window_secs: i64,
+        pop_max_windows: u32,
+        as_of: i64,
+    ) -> Result<()> {
+        if self.is_issued_in_future_as_of(
+            as_of,
+            chrono::Duration::seconds(CLOCK_SKEW_TOLERANCE_SECS as i64),
+        ) {
+            return Err(Error::IssuedInFuture);
+        }
+        self.authorize_issuance_checked_as_of(
+            tool,
+            pop_args,
+            constraint_args,
+            signature,
+            pop_window_secs,
+            pop_max_windows,
+            as_of,
+        )
+    }
+
+    /// Authorization after the caller has applied its own future-issuance
+    /// policy: expiry, warrant type, tool, proof of possession, constraints.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn authorize_issuance_checked_as_of(
         &self,
         tool: &str,
         pop_args: &HashMap<String, ConstraintValue>,
@@ -1320,6 +1436,28 @@ impl Warrant {
         };
 
         constraints.matches(args)
+    }
+
+    /// Diagnose all capability-constraint failures without authorizing the call.
+    ///
+    /// This resolves exact and wildcard tool capabilities exactly as
+    /// [`Self::check_constraints`] does, but returns deterministic structured
+    /// diagnostics for adapters and developer tooling. It does not verify any
+    /// cryptographic or temporal security property.
+    pub fn diagnose_constraints(
+        &self,
+        tool: &str,
+        args: &HashMap<String, ConstraintValue>,
+    ) -> Result<ConstraintDiagnostics> {
+        let constraints = if let Some(c) = self.payload.tools.get(tool) {
+            c
+        } else if let Some(c) = self.payload.tools.get("*") {
+            c
+        } else {
+            return Ok(ConstraintDiagnostics::tool_not_authorized(tool));
+        };
+
+        constraints.diagnose(args)
     }
 
     /// Canonical PoP preimage: `POP_CONTEXT || CBOR((warrant_id_hex, tool, sorted_args, window_ts))`.
@@ -1536,6 +1674,153 @@ impl Warrant {
     }
 }
 
+/// The depth of a warrant issued under a parent at `parent_depth`.
+///
+/// A warrant built in-process can carry any `u32` depth, so the increment is
+/// checked rather than assumed to fit.
+fn next_depth(parent_depth: u32) -> Result<u32> {
+    parent_depth
+        .checked_add(1)
+        .ok_or(Error::DepthExceeded(parent_depth, MAX_DELEGATION_DEPTH))
+}
+
+/// Count distinct approvers in `approvers`.
+///
+/// Hash-set based: lists arrive from untrusted wire payloads before the
+/// issuer is checked, so the count must stay linear in the list length.
+fn distinct_approver_count(approvers: &[PublicKey]) -> u32 {
+    use std::convert::TryInto;
+    approvers
+        .iter()
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
+/// Count distinct approvers in `child` that are not present in `parent`.
+pub(crate) fn added_approver_count(parent: &[PublicKey], child: &[PublicKey]) -> u32 {
+    use std::collections::HashSet;
+    use std::convert::TryInto;
+    let parent: HashSet<_> = parent.iter().collect();
+    child
+        .iter()
+        .collect::<HashSet<_>>()
+        .difference(&parent)
+        .count()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
+/// Effective approval threshold: `min_approvals` capped at the distinct
+/// approver count, or every distinct approver when unset.
+fn approval_threshold(approvers: Option<&Vec<PublicKey>>, min: Option<u32>) -> u32 {
+    match (approvers, min) {
+        (Some(approvers), Some(min)) => min.min(distinct_approver_count(approvers)),
+        (Some(approvers), None) => distinct_approver_count(approvers),
+        (None, _) => 0,
+    }
+}
+
+/// A parent gate with no approvers can never be approved. A child that keeps
+/// such a gate must not name approvers: they apply warrant-wide, so the
+/// delegator could approve calls the parent could never make.
+pub(crate) fn check_approvers_under_unapprovable_gate(
+    parent: &Warrant,
+    child_scope: &BTreeMap<String, ConstraintSet>,
+    child_approvers: Option<&Vec<PublicKey>>,
+) -> Result<()> {
+    if parent
+        .payload
+        .required_approvers
+        .as_ref()
+        .is_some_and(|a| !a.is_empty())
+        || child_approvers.is_none_or(|a| a.is_empty())
+    {
+        return Ok(());
+    }
+    let parent_gates = crate::approval_gate::parse_approval_gate_map(
+        parent.extension(crate::approval_gate::APPROVAL_GATE_EXTENSION_KEY),
+    )?;
+    if parent_gates
+        .is_some_and(|g| crate::approval_gate::propagate_approval_gates(&g, child_scope).is_some())
+    {
+        return Err(Error::MonotonicityViolation(
+            "cannot add approvers under a parent approval gate that has none".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Approvers sorted and deduplicated, as the builders store them, so an
+/// inherited list compares equal to the parent's however the parent wrote it.
+fn canonical_approvers(approvers: Option<&Vec<PublicKey>>) -> Option<Vec<PublicKey>> {
+    approvers.map(|approvers| {
+        let mut approvers = approvers.clone();
+        approvers.sort_by_key(|a| a.to_bytes());
+        approvers.dedup();
+        approvers
+    })
+}
+
+/// Approvers in `child` that `parent` does not already list.
+fn delegated_added_approvers(parent: &Warrant, child: Option<&Vec<PublicKey>>) -> u32 {
+    match (parent.payload.required_approvers.as_deref(), child) {
+        (Some(p), Some(c)) => added_approver_count(p, c),
+        _ => 0,
+    }
+}
+
+/// A delegated child's minimum. Left at the parent's value, it rises by one per
+/// added approver, as issuance does, so adding a key never needs a separate
+/// `raise_min_approvals` call.
+fn delegated_min_approvals(
+    parent: &Warrant,
+    approvers: Option<&Vec<PublicKey>>,
+    min: Option<u32>,
+) -> Option<u32> {
+    let parent_min = parent.payload.min_approvals;
+    match (min.or(parent_min), parent_min) {
+        (Some(min), Some(parent_min)) if min == parent_min => {
+            Some(parent_min.saturating_add(delegated_added_approvers(parent, approvers)))
+        }
+        (min, _) => min,
+    }
+}
+
+/// Error text for a child threshold below `base` plus one per added approver.
+pub(crate) fn threshold_violation(base: u32, added: u32, threshold: u32) -> String {
+    if added == 0 {
+        format!(
+            "cannot lower approval threshold from {} to {}",
+            base, threshold
+        )
+    } else {
+        format!(
+            "adding {} approver(s) requires an approval threshold of at least {}, got {}",
+            added,
+            base.saturating_add(added),
+            threshold
+        )
+    }
+}
+
+/// See [`Warrant::approval_gate_scope`].
+fn approval_gate_scope(
+    warrant_type: WarrantType,
+    tools: &BTreeMap<String, ConstraintSet>,
+    issuable_tools: Option<&Vec<String>>,
+) -> BTreeMap<String, ConstraintSet> {
+    match warrant_type {
+        WarrantType::Execution => tools.clone(),
+        WarrantType::Issuer => issuable_tools
+            .into_iter()
+            .flatten()
+            .map(|name| (name.clone(), ConstraintSet::new()))
+            .collect(),
+    }
+}
+
 /// Builder for creating root warrants.
 #[derive(Debug, Clone)]
 pub struct WarrantBuilder {
@@ -1712,10 +1997,12 @@ impl WarrantBuilder {
         // Canonicalize lists for deterministic serialization
         if let Some(tools) = &mut self.issuable_tools {
             tools.sort();
+            tools.dedup();
         }
         if let Some(approvers) = &mut self.required_approvers {
             // PublicKey doesn't implement Ord, so sort by bytes
             approvers.sort_by_key(|a| a.to_bytes());
+            approvers.dedup();
         }
 
         let warrant_type = self
@@ -1958,6 +2245,31 @@ impl Default for WarrantBuilder {
     }
 }
 
+/// Expiry for a delegated warrant that requested `ttl_secs`.
+///
+/// A child may not outlive its parent. A request that would is rejected
+/// rather than silently shortened, so the caller learns that it asked for
+/// more than it was given. Omitting the TTL inherits the parent's expiry.
+fn child_expiry_within_parent(now_sec: u64, ttl_secs: u64, parent_expires_at: u64) -> Result<u64> {
+    let proposed = now_sec.saturating_add(ttl_secs);
+    if proposed > parent_expires_at {
+        return Err(Error::MonotonicityViolation(format!(
+            "ttl {}s would outlive the parent warrant, which expires in {}s",
+            ttl_secs,
+            parent_expires_at.saturating_sub(now_sec)
+        )));
+    }
+    Ok(proposed)
+}
+
+/// Expiry for a high-level delegation API that promises to cap a requested
+/// lifetime at the parent's expiry. This calculation is deliberately done in
+/// the core, using the same clock read as warrant construction, so language
+/// bindings cannot race a wall-clock second boundary.
+fn child_expiry_capped_to_parent(now_sec: u64, ttl_secs: u64, parent_expires_at: u64) -> u64 {
+    now_sec.saturating_add(ttl_secs).min(parent_expires_at)
+}
+
 /// Builder for attenuating existing warrants.
 #[derive(Debug)]
 pub struct AttenuationBuilder<'a> {
@@ -1971,6 +2283,7 @@ pub struct AttenuationBuilder<'a> {
     // Common fields
     clearance: Option<Clearance>,
     ttl: Option<Duration>,
+    cap_ttl_to_parent: bool,
     max_depth: Option<u32>,
     session_id: Option<String>,
     agent_id: Option<String>,
@@ -2030,6 +2343,7 @@ impl<'a> AttenuationBuilder<'a> {
             constraint_bounds,
             clearance: parent.payload.clearance,
             ttl: None,
+            cap_ttl_to_parent: false,
             max_depth: None, // Will inherit from parent if not set
             session_id: parent.payload.session_id.clone(),
             agent_id: parent.payload.agent_id.clone(),
@@ -2085,9 +2399,33 @@ impl<'a> AttenuationBuilder<'a> {
         self.tool(tool, constraints)
     }
 
+    /// Set a single tool for issuable_tools (for issuer warrants).
+    pub fn issuable_tool(mut self, tool: impl Into<String>) -> Self {
+        self.issuable_tools = Some(vec![tool.into()]);
+        self
+    }
+
+    /// Set multiple tools for issuable_tools (for issuer warrants).
+    pub fn issuable_tools(mut self, tools: Vec<String>) -> Self {
+        self.issuable_tools = Some(tools);
+        self
+    }
+
     /// Set a shorter TTL.
     pub fn ttl(mut self, ttl: Duration) -> Self {
         self.ttl = Some(ttl);
+        self.cap_ttl_to_parent = false;
+        self
+    }
+
+    /// Set a TTL, shortening it atomically to the parent's expiry if needed.
+    ///
+    /// This is intended for high-level SDKs whose documented behavior is to
+    /// clamp a requested lifetime. Low-level callers should use [`Self::ttl`]
+    /// when an overlong request must be reported as an error.
+    pub fn ttl_capped_to_parent(mut self, ttl: Duration) -> Self {
+        self.ttl = Some(ttl);
+        self.cap_ttl_to_parent = true;
         self
     }
 
@@ -2153,6 +2491,16 @@ impl<'a> AttenuationBuilder<'a> {
 
     /// Validate multi-sig monotonicity (cannot remove approvers or lower threshold).
     fn validate_multisig_monotonicity(&self) -> Result<()> {
+        check_approvers_under_unapprovable_gate(
+            self.parent,
+            &approval_gate_scope(
+                self.parent.payload.warrant_type,
+                &self.tools,
+                self.issuable_tools.as_ref(),
+            ),
+            self.required_approvers.as_ref(),
+        )?;
+
         if let Some(parent_approvers) = &self.parent.payload.required_approvers {
             if let Some(child_approvers) = &self.required_approvers {
                 for parent_key in parent_approvers {
@@ -2191,6 +2539,25 @@ impl<'a> AttenuationBuilder<'a> {
             }
         }
 
+        // An unset parent minimum still means every parent approver; each added
+        // approver must also raise the effective threshold so a new key cannot
+        // satisfy the quorum in place of a parent approver.
+        let added = delegated_added_approvers(self.parent, self.required_approvers.as_ref());
+        let base = self.parent.approval_threshold();
+        let threshold = approval_threshold(
+            self.required_approvers.as_ref(),
+            delegated_min_approvals(
+                self.parent,
+                self.required_approvers.as_ref(),
+                self.min_approvals,
+            ),
+        );
+        if threshold < base.saturating_add(added) {
+            return Err(Error::MonotonicityViolation(threshold_violation(
+                base, added, threshold,
+            )));
+        }
+
         Ok(())
     }
 
@@ -2221,7 +2588,16 @@ impl<'a> AttenuationBuilder<'a> {
 
     /// Freeze the child payload for an external or local parent signer.
     pub fn prepare(mut self) -> Result<PreparedDelegation> {
-        let new_depth = self.parent.depth() + 1;
+        if let Some(tools) = &mut self.issuable_tools {
+            tools.sort();
+            tools.dedup();
+        }
+        if let Some(approvers) = &mut self.required_approvers {
+            approvers.sort_by_key(|a| a.to_bytes());
+            approvers.dedup();
+        }
+
+        let new_depth = next_depth(self.parent.depth())?;
         if new_depth > MAX_DELEGATION_DEPTH {
             return Err(Error::DepthExceeded(new_depth, MAX_DELEGATION_DEPTH));
         }
@@ -2266,18 +2642,11 @@ impl<'a> AttenuationBuilder<'a> {
             WarrantType::Execution => {
                 let parent_tools = &self.parent.payload.tools;
 
-                for (tool, constraints) in &self.tools {
-                    if let Some(parent_constraints) = parent_tools.get(tool) {
-                        parent_constraints.validate_attenuation(constraints)?;
-                    } else if let Some(parent_wildcard) = parent_tools.get("*") {
-                        parent_wildcard.validate_attenuation(constraints)?;
-                    } else {
-                        return Err(Error::MonotonicityViolation(format!(
-                            "tool '{}' not in parent's tools",
-                            tool
-                        )));
-                    }
-                }
+                crate::constraints::validate_tool_map_attenuation(
+                    parent_tools,
+                    &self.tools,
+                    "tools",
+                )?;
 
                 if self.tools.is_empty() {
                     return Err(Error::Validation(
@@ -2307,10 +2676,11 @@ impl<'a> AttenuationBuilder<'a> {
                 }
             }
             WarrantType::Issuer => {
+                validate_clearance_attenuation(self.parent.payload.clearance, self.clearance)?;
                 if let Some(parent_issuable) = &self.parent.payload.issuable_tools {
                     if let Some(ref child_issuable) = self.issuable_tools {
                         for tool in child_issuable {
-                            if !parent_issuable.contains(tool) {
+                            if !parent_issuable.iter().any(|t| t == tool || t == "*") {
                                 return Err(Error::MonotonicityViolation(format!(
                                     "issuable_tool '{}' not in parent's issuable_tools",
                                     tool
@@ -2325,8 +2695,6 @@ impl<'a> AttenuationBuilder<'a> {
             }
         }
 
-        self.validate_multisig_monotonicity()?;
-
         // Propagate approval gates: scope inherited gate map to the child's tool set.
         // Gates for tools the child doesn't have are dropped.
         if let Some(gate_bytes) = self
@@ -2336,7 +2704,14 @@ impl<'a> AttenuationBuilder<'a> {
         {
             let parent_gates = crate::approval_gate::parse_approval_gate_map(Some(&gate_bytes))?;
             if let Some(parent_gates) = parent_gates {
-                match crate::approval_gate::propagate_approval_gates(&parent_gates, &self.tools) {
+                match crate::approval_gate::propagate_approval_gates(
+                    &parent_gates,
+                    &approval_gate_scope(
+                        self.parent.payload.warrant_type,
+                        &self.tools,
+                        self.issuable_tools.as_ref(),
+                    ),
+                ) {
                     Some(scoped) => {
                         let encoded = crate::approval_gate::encode_approval_gate_map(&scoped)?;
                         self.extensions.insert(
@@ -2345,11 +2720,31 @@ impl<'a> AttenuationBuilder<'a> {
                         );
                     }
                     None => {
+                        // No gate survives: inherited approvers have nothing to
+                        // approve. Approvers set on this builder would be lost.
+                        if canonical_approvers(self.required_approvers.as_ref())
+                            != canonical_approvers(self.parent.payload.required_approvers.as_ref())
+                            || self.min_approvals != self.parent.payload.min_approvals
+                        {
+                            return Err(Error::Validation(
+                                "required_approvers requires an approval gate map".to_string(),
+                            ));
+                        }
                         self.extensions
                             .remove(crate::approval_gate::APPROVAL_GATE_EXTENSION_KEY);
+                        self.required_approvers = None;
+                        self.min_approvals = None;
                     }
                 }
             }
+        }
+
+        if self
+            .extensions
+            .contains_key(crate::approval_gate::APPROVAL_GATE_EXTENSION_KEY)
+            || self.required_approvers.is_some()
+        {
+            self.validate_multisig_monotonicity()?;
         }
 
         // Validate extensions
@@ -2385,18 +2780,28 @@ impl<'a> AttenuationBuilder<'a> {
 
         let now_sec = Utc::now().timestamp() as u64;
         let expires_at = if let Some(ttl) = self.ttl {
-            let ttl_secs = ttl.as_secs();
-            let proposed = now_sec + ttl_secs;
-            if proposed > self.parent.payload.expires_at {
-                self.parent.payload.expires_at
+            if self.cap_ttl_to_parent {
+                child_expiry_capped_to_parent(
+                    now_sec,
+                    ttl.as_secs(),
+                    self.parent.payload.expires_at,
+                )
             } else {
-                proposed
+                child_expiry_within_parent(now_sec, ttl.as_secs(), self.parent.payload.expires_at)?
             }
         } else {
             self.parent.payload.expires_at
         };
 
-        let effective_min = self.min_approvals.or(self.parent.payload.min_approvals);
+        let effective_min = if self.required_approvers.is_some() {
+            delegated_min_approvals(
+                self.parent,
+                self.required_approvers.as_ref(),
+                self.min_approvals,
+            )
+        } else {
+            None
+        };
 
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
@@ -2433,7 +2838,7 @@ impl<'a> AttenuationBuilder<'a> {
             max_depth: effective_max
                 .map(|d| d as u8)
                 .unwrap_or(MAX_DELEGATION_DEPTH as u8),
-            depth: self.parent.depth() + 1, // Increment depth from parent
+            depth: new_depth, // Incremented from parent
             session_id: self.session_id,
             agent_id: self.agent_id,
             issuer: self.parent.authorized_holder().clone(),
@@ -2559,6 +2964,7 @@ pub struct OwnedAttenuationBuilder {
     // Common fields
     clearance: Option<Clearance>,
     ttl: Option<Duration>,
+    cap_ttl_to_parent: bool,
     max_depth: Option<u32>,
     session_id: Option<String>,
     agent_id: Option<String>,
@@ -2628,6 +3034,7 @@ impl OwnedAttenuationBuilder {
             max_issue_depth,
             constraint_bounds,
             ttl: None,
+            cap_ttl_to_parent: false,
             max_depth: None,
             intent: None,
             extensions,
@@ -2803,12 +3210,27 @@ impl OwnedAttenuationBuilder {
     /// Set a shorter TTL.
     pub fn ttl(mut self, ttl: Duration) -> Self {
         self.ttl = Some(ttl);
+        self.cap_ttl_to_parent = false;
         self
     }
 
     /// Set TTL (mutable version for FFI).
     pub fn set_ttl(&mut self, ttl: Duration) {
         self.ttl = Some(ttl);
+        self.cap_ttl_to_parent = false;
+    }
+
+    /// Set a TTL, shortening it atomically to the parent's expiry if needed.
+    pub fn ttl_capped_to_parent(mut self, ttl: Duration) -> Self {
+        self.ttl = Some(ttl);
+        self.cap_ttl_to_parent = true;
+        self
+    }
+
+    /// Mutable variant of [`Self::ttl_capped_to_parent`] for FFI bindings.
+    pub fn set_ttl_capped_to_parent(&mut self, ttl: Duration) {
+        self.ttl = Some(ttl);
+        self.cap_ttl_to_parent = true;
     }
 
     /// Set a lower maximum delegation depth.
@@ -2824,13 +3246,13 @@ impl OwnedAttenuationBuilder {
 
     /// Make this warrant terminal (cannot be delegated further).
     pub fn terminal(mut self) -> Self {
-        self.max_depth = Some(self.parent.depth() + 1);
+        self.max_depth = Some(self.parent.depth().saturating_add(1));
         self
     }
 
     /// Make this warrant terminal (mutable version for FFI).
     pub fn set_terminal(&mut self) {
-        self.max_depth = Some(self.parent.depth() + 1);
+        self.max_depth = Some(self.parent.depth().saturating_add(1));
     }
 
     /// Set or change the agent ID.
@@ -3041,7 +3463,7 @@ impl OwnedAttenuationBuilder {
         // Depth
         let depth = DepthDiff::new(
             self.parent.depth(),
-            self.parent.depth() + 1,
+            self.parent.depth().saturating_add(1),
             self.parent.max_depth(),
         );
 
@@ -3060,6 +3482,16 @@ impl OwnedAttenuationBuilder {
 
     /// Validate multi-sig monotonicity.
     fn validate_multisig_monotonicity(&self) -> Result<()> {
+        check_approvers_under_unapprovable_gate(
+            &self.parent,
+            &approval_gate_scope(
+                self.parent.payload.warrant_type,
+                &self.tools,
+                self.issuable_tools.as_ref(),
+            ),
+            self.required_approvers.as_ref(),
+        )?;
+
         if let Some(parent_approvers) = &self.parent.payload.required_approvers {
             if let Some(child_approvers) = &self.required_approvers {
                 for parent_key in parent_approvers {
@@ -3098,6 +3530,25 @@ impl OwnedAttenuationBuilder {
             }
         }
 
+        // An unset parent minimum still means every parent approver; each added
+        // approver must also raise the effective threshold so a new key cannot
+        // satisfy the quorum in place of a parent approver.
+        let added = delegated_added_approvers(&self.parent, self.required_approvers.as_ref());
+        let base = self.parent.approval_threshold();
+        let threshold = approval_threshold(
+            self.required_approvers.as_ref(),
+            delegated_min_approvals(
+                &self.parent,
+                self.required_approvers.as_ref(),
+                self.min_approvals,
+            ),
+        );
+        if threshold < base.saturating_add(added) {
+            return Err(Error::MonotonicityViolation(threshold_violation(
+                base, added, threshold,
+            )));
+        }
+
         Ok(())
     }
 
@@ -3110,9 +3561,11 @@ impl OwnedAttenuationBuilder {
         // Canonicalize lists for deterministic serialization
         if let Some(tools) = &mut self.issuable_tools {
             tools.sort();
+            tools.dedup();
         }
         if let Some(approvers) = &mut self.required_approvers {
             approvers.sort_by_key(|a| a.to_bytes());
+            approvers.dedup();
         }
 
         // Delegation authority check: signer must be the parent's holder
@@ -3123,7 +3576,7 @@ impl OwnedAttenuationBuilder {
             });
         }
 
-        let new_depth = self.parent.depth() + 1;
+        let new_depth = next_depth(self.parent.depth())?;
 
         let parent_max = self.parent.payload.max_depth as u32;
         let effective_max = match self.max_depth {
@@ -3166,19 +3619,11 @@ impl OwnedAttenuationBuilder {
                 // For execution warrants, validate tool attenuation
                 let parent_tools = &self.parent.payload.tools;
 
-                for (tool, constraints) in &self.tools {
-                    if let Some(parent_constraints) = parent_tools.get(tool) {
-                        // Constraints must be a subset (monotonicity)
-                        parent_constraints.validate_attenuation(constraints)?;
-                    } else if let Some(parent_wildcard) = parent_tools.get("*") {
-                        parent_wildcard.validate_attenuation(constraints)?;
-                    } else {
-                        return Err(Error::MonotonicityViolation(format!(
-                            "tool '{}' not in parent's tools",
-                            tool
-                        )));
-                    }
-                }
+                crate::constraints::validate_tool_map_attenuation(
+                    parent_tools,
+                    &self.tools,
+                    "tools",
+                )?;
 
                 if self.tools.is_empty() {
                     return Err(Error::Validation(
@@ -3208,10 +3653,11 @@ impl OwnedAttenuationBuilder {
                 }
             }
             WarrantType::Issuer => {
+                validate_clearance_attenuation(self.parent.payload.clearance, self.clearance)?;
                 if let Some(parent_issuable) = &self.parent.payload.issuable_tools {
                     if let Some(ref child_issuable) = self.issuable_tools {
                         for tool in child_issuable {
-                            if !parent_issuable.contains(tool) {
+                            if !parent_issuable.iter().any(|t| t == tool || t == "*") {
                                 return Err(Error::MonotonicityViolation(format!(
                                     "issuable_tool '{}' not in parent's issuable_tools",
                                     tool
@@ -3226,8 +3672,6 @@ impl OwnedAttenuationBuilder {
             }
         }
 
-        self.validate_multisig_monotonicity()?;
-
         // Propagate approval gates: scope inherited gate map to the child's tool set.
         if let Some(gate_bytes) = self
             .extensions
@@ -3236,7 +3680,14 @@ impl OwnedAttenuationBuilder {
         {
             let parent_gates = crate::approval_gate::parse_approval_gate_map(Some(&gate_bytes))?;
             if let Some(parent_gates) = parent_gates {
-                match crate::approval_gate::propagate_approval_gates(&parent_gates, &self.tools) {
+                match crate::approval_gate::propagate_approval_gates(
+                    &parent_gates,
+                    &approval_gate_scope(
+                        self.parent.payload.warrant_type,
+                        &self.tools,
+                        self.issuable_tools.as_ref(),
+                    ),
+                ) {
                     Some(scoped) => {
                         let encoded = crate::approval_gate::encode_approval_gate_map(&scoped)?;
                         self.extensions.insert(
@@ -3245,11 +3696,31 @@ impl OwnedAttenuationBuilder {
                         );
                     }
                     None => {
+                        // No gate survives: inherited approvers have nothing to
+                        // approve. Approvers set on this builder would be lost.
+                        if canonical_approvers(self.required_approvers.as_ref())
+                            != canonical_approvers(self.parent.payload.required_approvers.as_ref())
+                            || self.min_approvals != self.parent.payload.min_approvals
+                        {
+                            return Err(Error::Validation(
+                                "required_approvers requires an approval gate map".to_string(),
+                            ));
+                        }
                         self.extensions
                             .remove(crate::approval_gate::APPROVAL_GATE_EXTENSION_KEY);
+                        self.required_approvers = None;
+                        self.min_approvals = None;
                     }
                 }
             }
+        }
+
+        if self
+            .extensions
+            .contains_key(crate::approval_gate::APPROVAL_GATE_EXTENSION_KEY)
+            || self.required_approvers.is_some()
+        {
+            self.validate_multisig_monotonicity()?;
         }
 
         // Defense-in-depth: verify the final child gate map is monotonically
@@ -3268,7 +3739,11 @@ impl OwnedAttenuationBuilder {
             crate::approval_gate::verify_approval_gate_monotonicity(
                 parent_gates.as_ref(),
                 child_gates.as_ref(),
-                &self.tools,
+                &approval_gate_scope(
+                    self.parent.payload.warrant_type,
+                    &self.tools,
+                    self.issuable_tools.as_ref(),
+                ),
             )
             .map_err(|e| Error::Validation(format!("approval gate monotonicity violation: {e}")))?;
         }
@@ -3283,17 +3758,32 @@ impl OwnedAttenuationBuilder {
         let expires_at = if let Some(ttl) = self.ttl {
             let chrono_ttl = ChronoDuration::from_std(ttl)
                 .map_err(|_| Error::InvalidTtl("TTL too large".to_string()))?;
-            let proposed = now_sec + chrono_ttl.num_seconds() as u64;
-            if proposed > self.parent.payload.expires_at {
-                self.parent.payload.expires_at
+            if self.cap_ttl_to_parent {
+                child_expiry_capped_to_parent(
+                    now_sec,
+                    chrono_ttl.num_seconds() as u64,
+                    self.parent.payload.expires_at,
+                )
             } else {
-                proposed
+                child_expiry_within_parent(
+                    now_sec,
+                    chrono_ttl.num_seconds() as u64,
+                    self.parent.payload.expires_at,
+                )?
             }
         } else {
             self.parent.payload.expires_at
         };
 
-        let effective_min = self.min_approvals.or(self.parent.payload.min_approvals);
+        let effective_min = if self.required_approvers.is_some() {
+            delegated_min_approvals(
+                &self.parent,
+                self.required_approvers.as_ref(),
+                self.min_approvals,
+            )
+        } else {
+            None
+        };
 
         let payload = WarrantPayload {
             version: WARRANT_VERSION as u8,
@@ -3323,7 +3813,7 @@ impl OwnedAttenuationBuilder {
             issued_at: now_sec,
             expires_at,
             max_depth: effective_max.unwrap_or(MAX_DELEGATION_DEPTH) as u8,
-            depth: self.parent.depth() + 1, // Increment depth from parent
+            depth: new_depth, // Incremented from parent
             session_id: self.session_id,
             agent_id: self.agent_id,
             issuer: signing_key.public_key(),
@@ -3584,6 +4074,7 @@ impl<'a> IssuanceBuilder<'a> {
         // Note: IssuanceBuilder only creates execution warrants, so no issuable_tools
         if let Some(approvers) = &mut self.required_approvers {
             approvers.sort_by_key(|a| a.to_bytes());
+            approvers.dedup();
         }
 
         // Delegation authority check: signer must be the issuer warrant's holder
@@ -3618,7 +4109,7 @@ impl<'a> IssuanceBuilder<'a> {
         if let Some(issuable_tools) = &self.issuer.payload.issuable_tools {
             for (tool, constraints) in &self.tools {
                 // 1. Tool must be issuable
-                if !issuable_tools.contains(tool) {
+                if !issuable_tools.iter().any(|t| t == tool || t == "*") {
                     return Err(Error::Validation(format!(
                         "tool '{}' is not in issuer's issuable_tools",
                         tool
@@ -3662,7 +4153,7 @@ impl<'a> IssuanceBuilder<'a> {
         // Validate all tools are in issuable_tools
         if let Some(issuable_tools) = &self.issuer.payload.issuable_tools {
             for tool in self.tools.keys() {
-                if !issuable_tools.contains(tool) {
+                if !issuable_tools.iter().any(|t| t == tool || t == "*") {
                     return Err(Error::UnauthorizedToolIssuance {
                         tool: tool.clone(),
                         allowed: issuable_tools.clone(),
@@ -3715,8 +4206,11 @@ impl<'a> IssuanceBuilder<'a> {
             }
         }
 
-        // Validate depth doesn't exceed max_issue_depth
-        let new_depth = self.issuer.depth() + 1;
+        // Validate depth doesn't exceed the protocol ceiling or max_issue_depth
+        let new_depth = next_depth(self.issuer.depth())?;
+        if new_depth > MAX_DELEGATION_DEPTH {
+            return Err(Error::DepthExceeded(new_depth, MAX_DELEGATION_DEPTH));
+        }
         if let Some(max_issue_depth) = self.issuer.payload.max_issue_depth {
             if new_depth > max_issue_depth {
                 return Err(Error::IssueDepthExceeded {
@@ -3735,17 +4229,6 @@ impl<'a> IssuanceBuilder<'a> {
                         max: max_issue_depth,
                     });
                 }
-            }
-        }
-
-        // Validate min_approvals if set
-        if let (Some(approvers), Some(min)) = (&self.required_approvers, self.min_approvals) {
-            if min as usize > approvers.len() {
-                return Err(Error::Validation(format!(
-                    "min_approvals ({}) cannot exceed required_approvers count ({})",
-                    min,
-                    approvers.len()
-                )));
             }
         }
 
@@ -3775,6 +4258,78 @@ impl<'a> IssuanceBuilder<'a> {
                             .remove(crate::approval_gate::APPROVAL_GATE_EXTENSION_KEY);
                     }
                 }
+            }
+        }
+
+        // The issuer's approvers and threshold are part of its approval template:
+        // wherever a gate survives scoping, the issued warrant keeps them. Issuance
+        // may add approvers or raise the threshold, never remove or lower them.
+        if self
+            .extensions
+            .contains_key(crate::approval_gate::APPROVAL_GATE_EXTENSION_KEY)
+        {
+            if let Some(issuer_approvers) = &self.issuer.payload.required_approvers {
+                match &self.required_approvers {
+                    None => self.required_approvers = Some(issuer_approvers.clone()),
+                    Some(approvers) => {
+                        for key in issuer_approvers {
+                            if !approvers.contains(key) {
+                                return Err(Error::MonotonicityViolation(format!(
+                                    "cannot remove issuer approver {}",
+                                    hex::encode(key.to_bytes())
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+            let added = match (
+                self.issuer.payload.required_approvers.as_deref(),
+                self.required_approvers.as_deref(),
+            ) {
+                (Some(p), Some(c)) => added_approver_count(p, c),
+                _ => 0,
+            };
+            if let Some(issuer_min) = self.issuer.payload.min_approvals {
+                match self.min_approvals {
+                    None => self.min_approvals = Some(issuer_min.saturating_add(added)),
+                    Some(min) if min < issuer_min => {
+                        return Err(Error::MonotonicityViolation(format!(
+                            "cannot lower min_approvals from {} to {}",
+                            issuer_min, min
+                        )));
+                    }
+                    Some(_) => {}
+                }
+            }
+            // An unset issuer minimum still means every issuer approver; each added
+            // approver must also raise the effective threshold so a new key cannot
+            // satisfy the quorum in place of an issuer approver.
+            let required_threshold = self.issuer.approval_threshold().saturating_add(added);
+            let threshold =
+                approval_threshold(self.required_approvers.as_ref(), self.min_approvals);
+            if threshold < required_threshold {
+                return Err(Error::MonotonicityViolation(threshold_violation(
+                    self.issuer.approval_threshold(),
+                    added,
+                    threshold,
+                )));
+            }
+        }
+        check_approvers_under_unapprovable_gate(
+            self.issuer,
+            &self.tools,
+            self.required_approvers.as_ref(),
+        )?;
+
+        // Validate min_approvals if set
+        if let (Some(approvers), Some(min)) = (&self.required_approvers, self.min_approvals) {
+            if min as usize > approvers.len() {
+                return Err(Error::Validation(format!(
+                    "min_approvals ({}) cannot exceed required_approvers count ({})",
+                    min,
+                    approvers.len()
+                )));
             }
         }
 
@@ -3824,7 +4379,11 @@ impl<'a> IssuanceBuilder<'a> {
         let chrono_ttl = ChronoDuration::from_std(ttl)
             .map_err(|_| Error::InvalidTtl("TTL too large".to_string()))?;
         let now_sec = Utc::now().timestamp() as u64;
-        let expires_at = now_sec + chrono_ttl.num_seconds() as u64;
+        let expires_at = child_expiry_within_parent(
+            now_sec,
+            chrono_ttl.num_seconds() as u64,
+            self.issuer.payload.expires_at,
+        )?;
 
         // Effective max depth: logic needs to align with requirement for concrete u8
         // If max_depth not set, inherit or default?
@@ -3838,12 +4397,13 @@ impl<'a> IssuanceBuilder<'a> {
             }
             configured as u8
         } else {
-            // Inherit from parent? Or default?
-            // Since this is issuance (creation of EXECUTION warrant), typically we set strict limits.
-            // If parent has a max_depth (u8), we should probably use that or less.
-            // self.issuer.payload.max_depth is the limit of the ISSUER warrant itself.
-            // That limit applies to the DELEGATION chain length.
-            self.issuer.payload.max_depth
+            // Not set: inherit the issuer's own limit, held to its max_issue_depth,
+            // which bounds the max_depth of every warrant it issues.
+            let inherited = self.issuer.payload.max_depth;
+            match self.issuer.payload.max_issue_depth {
+                Some(limit) => inherited.min(u8::try_from(limit).unwrap_or(u8::MAX)),
+                None => inherited,
+            }
         };
 
         let payload = WarrantPayload {
@@ -3859,7 +4419,7 @@ impl<'a> IssuanceBuilder<'a> {
             issued_at: now_sec,
             expires_at,
             max_depth: effective_max_u8,
-            depth: self.issuer.depth() + 1, // Increment depth from issuer
+            depth: new_depth, // Incremented from issuer
             session_id: self.session_id,
             agent_id: self.agent_id,
             issuer: signing_key.public_key(),
@@ -4069,13 +4629,13 @@ impl OwnedIssuanceBuilder {
 
     /// Make this warrant terminal (cannot be delegated further).
     pub fn terminal(mut self) -> Self {
-        self.max_depth = Some(self.issuer.depth() + 1);
+        self.max_depth = Some(self.issuer.depth().saturating_add(1));
         self
     }
 
     /// Make this warrant terminal (mutable version for FFI).
     pub fn set_terminal(&mut self) {
-        self.max_depth = Some(self.issuer.depth() + 1);
+        self.max_depth = Some(self.issuer.depth().saturating_add(1));
     }
 
     /// Set the session ID (mutable version for FFI).
@@ -4216,6 +4776,37 @@ mod tests {
         assert_eq!(warrant.depth(), 0);
         assert!(warrant.is_root());
         assert!(!warrant.is_expired());
+    }
+
+    #[test]
+    fn test_decoded_future_warrant_cannot_authorize_standalone() {
+        // Decoding is clock-neutral, so the standalone authorize path must
+        // reject a correctly signed warrant dated beyond the default skew.
+        let keypair = create_test_keypair();
+        let args = HashMap::new();
+        for (offset, accepted) in [(3600, false), (10, true)] {
+            let mut warrant = Warrant::builder()
+                .tool("test", ConstraintSet::new())
+                .ttl(Duration::from_secs(300))
+                .holder(keypair.public_key())
+                .build(&keypair)
+                .unwrap();
+            let now = Utc::now().timestamp() as u64;
+            warrant.payload.issued_at = now + offset;
+            warrant.payload.expires_at = now + offset + 300;
+            warrant.payload_bytes = crate::wire::to_vec(&warrant.payload).unwrap();
+            warrant.signature = keypair.sign_raw(&warrant.signed_message());
+
+            let decoded = crate::wire::decode(&crate::wire::encode(&warrant).unwrap()).unwrap();
+            decoded.verify(&keypair.public_key()).unwrap();
+            let pop = decoded.sign(&keypair, "test", &args).unwrap();
+            let result = decoded.authorize("test", &args, Some(&pop));
+            if accepted {
+                assert!(result.is_ok(), "issued {offset}s ahead: {result:?}");
+            } else {
+                assert!(matches!(result, Err(Error::IssuedInFuture)), "{result:?}");
+            }
+        }
     }
 
     #[test]
@@ -4394,15 +4985,44 @@ mod tests {
             .build(&parent_keypair)
             .unwrap();
 
-        // Request longer TTL - should be capped to parent
-        let child = parent
+        // Requesting a longer TTL than the parent has left is a widening attempt.
+        let result = parent
             .attenuate()
             .inherit_all() // POLA: explicitly inherit all capabilities
             .ttl(Duration::from_secs(3600))
-            .build(&parent_keypair) // parent_keypair is parent's holder
-            .unwrap();
+            .build(&parent_keypair); // parent_keypair is parent's holder
+        assert!(
+            matches!(result, Err(Error::MonotonicityViolation(ref m)) if m.contains("outlive")),
+            "expected rejection, got {:?}",
+            result.map(|w| w.expires_at())
+        );
 
+        // Omitting the TTL inherits the parent's expiry.
+        let child = parent
+            .attenuate()
+            .inherit_all()
+            .build(&parent_keypair)
+            .unwrap();
+        assert_eq!(child.expires_at(), parent.expires_at());
+
+        // A TTL within the parent's remaining lifetime is accepted as requested.
+        let child = parent
+            .attenuate()
+            .inherit_all()
+            .ttl(Duration::from_secs(30))
+            .build(&parent_keypair)
+            .unwrap();
         assert!(child.expires_at() <= parent.expires_at());
+
+        // High-level SDKs can explicitly request atomic clamping without a
+        // separate, racy wall-clock calculation in the language binding.
+        let child = parent
+            .attenuate()
+            .inherit_all()
+            .ttl_capped_to_parent(Duration::from_secs(3600))
+            .build(&parent_keypair)
+            .unwrap();
+        assert_eq!(child.expires_at(), parent.expires_at());
     }
 
     #[test]
@@ -5043,6 +5663,32 @@ mod tests {
         hasher.update(issuer_warrant.payload_bytes());
         let parent_hash: [u8; 32] = hasher.finalize().into();
         assert_eq!(execution_warrant.parent_hash(), Some(&parent_hash));
+    }
+
+    #[test]
+    fn test_issuance_ttl_cannot_exceed_issuer() {
+        let issuer_kp = create_test_keypair();
+        let holder_kp = create_test_keypair();
+        let issuer_warrant = Warrant::builder()
+            .r#type(WarrantType::Issuer)
+            .issuable_tools(vec!["read_file".to_string()])
+            .ttl(Duration::from_secs(60))
+            .holder(issuer_kp.public_key())
+            .build(&issuer_kp)
+            .unwrap();
+
+        let result = issuer_warrant
+            .issue_execution_warrant()
+            .unwrap()
+            .tool("read_file", ConstraintSet::new())
+            .ttl(Duration::from_secs(3600))
+            .holder(holder_kp.public_key())
+            .build(&issuer_kp);
+
+        assert!(
+            matches!(result, Err(Error::MonotonicityViolation(ref message)) if message.contains("outlive")),
+            "expected overlong issuance TTL to be rejected"
+        );
     }
 
     #[test]

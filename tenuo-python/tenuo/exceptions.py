@@ -153,6 +153,7 @@ __all__ = [
     "UnknownProvider",
     # Configuration errors
     "ConfigurationError",
+    "InvalidReceipt",
     "MCPToolCallError",
     "FeatureNotEnabled",
     # Runtime errors
@@ -1348,6 +1349,18 @@ class ConfigurationError(TenuoError):
 
     error_code = "configuration_error"
     rust_variant = ""  # ConfigError is separate in Rust
+
+
+@wire_code(ErrorCode.INVALID_PAYLOAD_STRUCTURE)
+class InvalidReceipt(TenuoError):
+    """A receipt could not be decoded, or its signature does not verify."""
+
+    error_code = "invalid_receipt"
+    rust_variant = "InvalidReceipt"
+
+    def __init__(self, reason: str, hint: Optional[str] = None):
+        message = reason if reason.lower().startswith("invalid receipt") else f"Invalid receipt: {reason}"
+        super().__init__(message, {"reason": reason}, hint=hint)
 
 
 @wire_code(ErrorCode.INVALID_PAYLOAD_STRUCTURE)

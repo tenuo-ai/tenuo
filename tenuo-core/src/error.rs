@@ -440,6 +440,17 @@ pub enum Error {
         max: Option<f64>,
     },
 
+    /// Integer is not within the specified range.
+    ///
+    /// Carries the integer itself, for one that [`Error::ValueNotInRange`]'s
+    /// float cannot hold exactly.
+    #[error("value {value} not in range [{min:?}, {max:?}]")]
+    IntegerNotInRange {
+        value: i64,
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+
     /// Pattern attenuation cannot be verified (complex patterns with multiple wildcards).
     #[error("pattern attenuation cannot be verified: parent pattern '{parent}' has multiple wildcards (child: '{child}'). Use UrlPattern for URL constraints, or use exact equality")]
     PatternExpanded { parent: String, child: String },
@@ -722,6 +733,7 @@ impl Error {
             Self::RangeExpanded { .. } => ErrorCode::CapabilityExpansion,
             Self::RangeInclusivityExpanded { .. } => ErrorCode::CapabilityExpansion,
             Self::ValueNotInRange { .. } => ErrorCode::ConstraintViolation,
+            Self::IntegerNotInRange { .. } => ErrorCode::ConstraintViolation,
             Self::PatternExpanded { .. } => ErrorCode::CapabilityExpansion,
             Self::InvalidCidr { .. } => ErrorCode::ConstraintViolation,
             Self::InvalidIpAddress { .. } => ErrorCode::ConstraintViolation,

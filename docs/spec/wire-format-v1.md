@@ -4,7 +4,7 @@
 **Status:** Normative  
 **Date:** 2026-01-01  
 
-**Documentation Revision:** 4 (2026-03-06)
+**Documentation Revision:** 7 (2026-11-29)
 
 **Related Documents:**
 - [protocol-spec-v1.md](protocol-spec-v1.md) - Protocol Specification (concepts, invariants, algorithms)
@@ -14,6 +14,24 @@
 
 ## Revision History
 
+- **Rev 7** (2026-11-29): Aligned with the reference implementation at v0.3.9.
+  Corrected the value shapes of Range, Cidr, UrlPattern, Cel, Subpath and UrlSafe
+  (§6); the encoding of `parent_hash` and extension values (§8, §10); the signed
+  message for proof-of-possession, approvals, revocation lists and revocation
+  requests (§15 to §18); the approval and revocation list encodings (§16, §17);
+  the depth rule (§2); and the `_meta.tenuo` alphabet (Appendix A). Stated the
+  90-day lifetime limit as a rule for issuers (§2, §13). Brought the
+  attenuation matrix rows for All, Any and Not in line with the rules (§6).
+  Added the `*` tool entry (§7) and the `tenuo.approval_gates` key (§8). No wire
+  bytes or type IDs changed.
+- **Rev 6** (2026-11-24): Stated the delegation rules for a constraint set's
+  arguments in §7: a child may declare an argument its parent admits without
+  declaring, and may leave out an optional one when it admits no undeclared
+  arguments. No wire bytes or type IDs changed.
+- **Rev 5** (2026-10-20): Security erratum for `UrlSafe` host policy. Clarified
+  that `allow_domains` constrains every host, including IP literals; domain
+  patterns are canonicalized with the URL host parser; and malformed patterns
+  invalidate the policy and fail closed. No wire bytes or type IDs changed.
 - **Rev 4** (2026-03-06): Added MCP JSON-RPC error code mappings and `params._meta` warrant transport to §A.2. Clarified `PopExpired` description.
 - **Rev 3** (2026-01-21): Verification and enforcement. Fixed `MAX_CONSTRAINT_DEPTH` (16-->32), added Size Limits table, and added test vector cross-references.
 - **Rev 2** (2026-01-10): Normative specification updates.
@@ -23,7 +41,11 @@
 
 ## Overview
 
-This specification defines the wire format for Tenuo warrants. These decisions are baked into v0.1 and cannot change without a major version bump.
+This specification defines the wire format for Tenuo warrants. Encoding and
+schema decisions are baked into v0.1 and cannot change without a major version
+bump. A revision may issue a security erratum that only narrows authority
+without changing the encoded representation; implementations claiming v1
+conformance MUST implement the latest revision's errata.
 
 **Design principles:**
 
@@ -47,7 +69,7 @@ pub struct SignedWarrant {
     /// Raw CBOR bytes of WarrantPayload
     pub payload: Vec<u8>,
     
-    /// Signature computed over `payload` bytes
+    /// Signature over `b"tenuo-warrant-v1" || envelope_version || payload` (§4)
     pub signature: Signature,
 }
 
@@ -195,7 +217,8 @@ assert_eq!(child.issuer(), parent.holder(), "Invariant I1 violated");
 ```
 child.depth == parent.depth + 1
 child.depth <= MAX_DELEGATION_DEPTH (64)
-child.depth < parent.max_depth  (for delegation capability)
+child.depth <= parent.max_depth
+child.max_depth <= parent.max_depth
 ```
 
 **Rationale:** Prevents unbounded chains (DoS) and enforces delegation limits.
@@ -214,19 +237,20 @@ Child3: depth=3, max_depth=3  → TERMINAL: Can use, cannot delegate (3 >= 3)
 
 **Enforcement points:**
 1. **Builder**: Verify `parent.depth < parent.max_depth` (delegation allowed), increment depth, ensure `≤ 64`
-2. **Verifier**: Reject if `child.depth != parent.depth + 1` or `child.depth > parent.max_depth`
+2. **Verifier**: Reject if `child.depth != parent.depth + 1` or `child.depth > parent.max_depth`. Reject any warrant with `depth > 64`, including a root and a warrant presented alone
 
 #### I3: TTL Monotonicity
 ```
 child.expires_at <= parent.expires_at
-child.ttl <= MAX_WARRANT_TTL_SECS (90 days)
 ```
+
+An issuer MUST NOT sign a warrant whose lifetime (`expires_at - issued_at`) is above `MAX_WARRANT_TTL_SECS` (90 days).
 
 **Rationale:** Authority cannot outlive its source. Prevents time-based privilege escalation.
 
 **Enforcement points:**
-1. **Builder**: Cap child TTL at parent's remaining time
-2. **Verifier**: Check expiration doesn't exceed parent
+1. **Builder**: Refuse a root warrant lifetime above 90 days; keep a child's expiry within its parent's
+2. **Verifier**: Check expiration doesn't exceed parent; MAY apply a lifetime ceiling set by the deployment
 
 #### I4: Capability Monotonicity
 ```
@@ -417,7 +441,7 @@ pub struct WarrantPayload {
 - Matches Unix timestamp convention
 - Avoids confusion between seconds/milliseconds
 
-**Clock tolerance:** TTL validation uses ±30 seconds; PoP verification uses ±60 seconds (default, configurable). See §15 for PoP configuration details.
+**Clock tolerance:** `issued_at` is checked with a 30-second tolerance. Expiry has no tolerance: a warrant is expired when the current time is at or after `expires_at`. PoP verification uses ±60 seconds (default, configurable). See §15 for PoP configuration details.
 
 ### Integer Value Limits
 
@@ -568,7 +592,7 @@ pub enum Constraint {
         block_internal_tlds: bool,      // Default: false
     },
 
-    /// Shell command safety -- extension constraint (conservative approximation)
+    /// Shell command safety -- extension constraint (shell word rules)
     Shlex {
         allow: Vec<String>,             // Allowed binary names or paths (literal, no globs)
     },
@@ -576,41 +600,45 @@ pub enum Constraint {
     /// Unknown constraint type (deserialized but not understood)
     Unknown {
         type_id: u8,
-        payload: Vec<u8>,
+        payload: Vec<u8>,  // CBOR encoding of the unknown value
     },
 }
 ```
 
 **Wire type IDs and serialization (standard 1–127):**
 
-All constraints serialize as `[type_id, value]` tuples. The `value` is the serde serialization of the constraint struct.
+All constraints serialize as exactly two-element `[type_id, value]` tuples. The
+`value` is the serde serialization of the constraint struct. Verifiers MUST reject
+missing or trailing tuple elements rather than silently ignoring them.
 
 | ID | Type | Value Shape | Notes |
 |----|------|-------------|-------|
 | 1 | Exact | `{value: any}` | Exact value match |
 | 2 | Pattern | `{pattern: string}` | Glob (`*`, `?`, `[abc]`) |
-| 3 | Range | `{min?: f64, max?: f64}` | Numeric bounds |
+| 3 | Range | `{min: f64 \| null, max: f64 \| null, min_inclusive: bool, max_inclusive: bool}` | Numeric bounds |
 | 4 | OneOf | `{values: [any]}` | Allowed set |
 | 5 | Regex | `{pattern: string}` | Regex pattern |
 | 6 | (reserved) | - | Reserved for IntRange |
 | 7 | NotOneOf | `{excluded: [any]}` | Excluded set |
-| 8 | Cidr | `{network: string}` | CIDR notation |
-| 9 | UrlPattern | `{pattern: string}` | URL pattern |
+| 8 | Cidr | `string` | CIDR notation, as a bare text string |
+| 9 | UrlPattern | `string` | URL pattern, as a bare text string |
 | 10 | Contains | `{required: [any]}` | List must contain all |
 | 11 | Subset | `{allowed: [any]}` | List must be subset |
 | 12 | All | `{constraints: [Constraint]}` | AND of children |
 | 13 | Any | `{constraints: [Constraint]}` | OR of children |
 | 14 | Not | `{constraint: Constraint}` | Negation |
-| 15 | Cel | `{expr: string}` | CEL expression |
+| 15 | Cel | `{expression: string, parent_expression?: string}` | CEL expression |
 | 16 | Wildcard | `null` | Matches anything |
-| 17 | Subpath | `{root: string, case_sensitive?: bool, allow_equal?: bool}` | Path containment |
-| 18 | UrlSafe | `{schemes?: [string], allow_domains?: [string], deny_domains?: [string], ...}` | SSRF protection |
+| 17 | Subpath | `{root: string, case_sensitive: bool, allow_equal: bool}` | Path containment |
+| 18 | UrlSafe | `{schemes, allow_domains, deny_domains, allow_ports, block_private, block_loopback, block_metadata, block_reserved, block_internal_tlds}` | SSRF protection |
 
 **Extension constraints (128-255):**
 
 | ID | Name | Value Format | Description |
 |----|------|-------------|-------------|
 | 128 | Shlex | `{allow: [string]}` | Shell command safety (see notes) |
+
+**Members on the wire:** Encoders write every member of Range, Subpath and UrlSafe. An unset bound or list is `null`. Cel omits `parent_expression` when it is unset. Floats use the shortest IEEE 754 form that preserves the value.
 
 **Range precision note:** `Range` (ID 3) uses `f64` bounds. Converting `i64` values larger than 2^53 (9,007,199,254,740,992) to `f64` loses precision. For practical use cases (monetary amounts, counts, file sizes), this is not a concern. For very large integer constraints (e.g., snowflake IDs), use `Exact` or `OneOf` instead.
 
@@ -654,17 +682,31 @@ All constraints serialize as `[type_id, value]` tuples. The `value` is the serde
 | **Contains** | Contains | IFF | `parent.required ⊆ child.required` (can only add requirements) |
 | **Subset** | Subset | IFF | `child.allowed ⊆ parent.allowed` (can only shrink allowed set) |
 | **All** | All | IFF | Each parent clause has corresponding child clause that is ≤ strict; may add clauses |
-| **Any** | Any | NO | Not implemented. Subset checking for disjunctions is not provably sound without full evaluation. |
-| **Not** | Not | NO | Negation reverses the subset direction (`Not(B) ⊆ Not(A)` requires `A ⊆ B`, not `B ⊆ A`), making safe attenuation infeasible. |
+| **All** | Exact | IFF | The parent has at least one clause, and every parent clause matches the child value |
+| **Any** | Any | IFF | Every child alternative is a valid attenuation of some parent alternative. If evaluating any parent alternative can fail with an error, the child MUST equal the parent. |
+| **Not** | Not | IFF | Direction is inverted: `parent.constraint` MUST be a valid attenuation of `child.constraint`. The child's inner constraint MUST NOT judge a kind of value the parent's does not, and MUST keep inner rules whose evaluation can fail. Neither of these two restrictions applies when the child's inner constraint is `Wildcard`: `Not(Wildcard)` admits no value. |
 | **Cel** | Cel | IFF | `child.expr == "(parent.expr) && (extra)"` (parenthesized conjunction only; bare `||` after `&&` is rejected) |
 | **Subpath** | Subpath | IFF | `child.root` is subpath of `parent.root` |
-| **Subpath** | Exact | IFF | `parent.contains(child.path)` |
+| **Subpath** | Subset | IFF | Every allowed item is a string satisfying the parent Subpath |
+| **Subpath** | Exact | IFF | Child is a contained path string, or a list in which every item is a contained path string |
 | **UrlSafe** | UrlSafe | IFF | All child restrictions ≥ parent restrictions (see field rules) |
 | **UrlSafe** | Exact | IFF | `parent.is_safe(child.url)` |
 | **Shlex** | Shlex | IFF | `child.allow ⊆ parent.allow` |
 | **Shlex** | Exact | IFF | `parent.matches(child.value)` |
 
 **All unlisted (Parent, Child) pairs are INVALID and MUST be rejected.**
+
+An `All` with no clauses is invalid. It authorizes no value, and no child is a
+valid attenuation of it.
+
+Subpath (type 17) accepts a path string or a list of path strings. Every list
+element MUST satisfy the same scalar containment check; nested lists and
+non-string elements MUST fail. An empty list matches vacuously. An executor
+whose operation has implicit paths MUST authorize that actual scope rather than
+substituting an empty list. These rules and Subpath-to-Subset/Exact attenuation
+are shared across SDKs in `tests/vectors/subpath-lists.json`. Older verifiers
+reject list-valued Subpath arguments and these new attenuation pairs, so all
+participants in those calls must support list matching before deployment.
 
 #### Pattern Attenuation Rules
 
@@ -693,7 +735,7 @@ Pattern constraints support different levels of attenuation based on wildcard co
 |--------------|---------|------------------|-------|
 | Prefix (wildcard at end) | `"staging-*"` | `"staging-web-*"`, `"staging-web"` | Child can extend prefix or remove wildcard |
 | Suffix (wildcard at start) | `"*-safe"` | `"*-extra-safe"`, `"image-safe"` | Child can extend suffix or remove wildcard |
-| Single wildcard alone | `"*"` | `"*"` only | Conservative: requires equality |
+| Single wildcard alone | `"*"` | `"*"`, `"prefix-*"`, exact values | Treated as an empty prefix (see the table above) |
 | Exact (no wildcard) | `"production"` | `"production"` only | Terminal: no further narrowing |
 
 **Multiple Wildcard Patterns (Equality Only for Attenuation):**
@@ -806,14 +848,34 @@ child:  Pattern("/data/reports/file.txt")  # More specific but different type
 | `block_metadata` | `false` to `true` only |
 | `block_reserved` | `false` to `true` only |
 
-#### UrlSafe `deny_domains` Evaluation Order (Normative)
+#### UrlSafe Host-Policy Evaluation Order (Normative)
 
 Implementations MUST evaluate UrlSafe fields in this order:
 
 1. Scheme check, host extraction, port check, loopback/metadata/internal TLD checks.
 2. If host is an IP address: check against `block_private`, `block_loopback`, `block_metadata`, `block_reserved`.
-3. If host is a hostname: check `allow_domains` (reject if not matched).
-4. **`deny_domains` check (MUST run for both IPs and hostnames):** If `deny_domains` is set and the host matches any denied pattern, **REJECT**. Patterns are matched as strings against the host, so `deny_domains: ["169.254.169.254"]` blocks that IP address and `deny_domains: ["*.evil.com"]` blocks hostnames.
+
+Before step 1, a single trailing `.` (the DNS root label) MUST be removed from
+a domain host, and a host that still ends in `.` MUST be rejected; the same
+removal applies to allow- and deny-list patterns. In step 2, `block_reserved`
+covers every address the IANA IPv4 and IPv6 Special-Purpose Address Registries
+mark as not globally reachable and that no other flag covers; the unspecified
+addresses `0.0.0.0` and `::` are blocked by `block_reserved` or, when it is
+off, by `block_loopback`. An IPv6 address that embeds an IPv4 address
+(IPv4-mapped, IPv4-compatible, 6to4, NAT64 well-known prefix, Teredo) MUST be
+rejected when the embedded IPv4 address would be.
+3. **`allow_domains` check (MUST run for every host):** If `allow_domains` is set and the host, including an IP literal, does not match an allowed pattern, **REJECT**.
+4. **`deny_domains` check (MUST run for every host):** If `deny_domains` is set and the host matches any denied pattern, **REJECT**.
+
+Before evaluation, every allow- and deny-list pattern MUST be canonicalized by
+the same host parser used for URL hosts, including case folding, IDNA handling,
+and canonical IP formatting. A pattern is either one exact host or a single
+leading `*.` followed by a domain suffix. A bare `*`, an empty suffix, a
+wildcard IP address, a URL rather than a host, or a wildcard anywhere else is
+invalid. A malformed pattern invalidates the policy; implementations MUST fail
+closed rather than skip it. `*.example.com` matches both `example.com` and its
+subdomains. Exact IP patterns are allowed, but the `block_*` checks above still
+take precedence.
 
 **Deny wins on overlap:** A host that matches both `allow_domains` and `deny_domains` is blocked. This is a security-critical invariant -- implementations that skip `deny_domains` checking or only run it for hostnames silently widen the constraint's authority.
 
@@ -823,7 +885,19 @@ Implementations MUST evaluate UrlSafe fields in this order:
 |-------|------|
 | `allow` | Child must be subset of parent (fewer binaries allowed). Entries are literal strings, no globs. |
 
-**Shlex evaluation model:** Shlex is an extension constraint with implementation-specific evaluation behavior. The Rust `matches()` performs whitespace tokenization and rejects any shell metacharacter (`|`, `&`, `;`, `$`, `` ` ``, `<`, `>`, `(`, `)`, control chars). It does NOT handle POSIX quoting rules. Python's full `shlex` parsing with `punctuation_chars=True` accepts safely-quoted operators (e.g., `ls "foo; bar"`). The Rust layer is intentionally more restrictive, acting as a fail-closed pre-filter in the warrant verification path. Python's full evaluation is the authoritative runtime gate for annotated `@guard` constraints. Verifiers that do not implement Shlex MUST reject warrants containing it (fail closed via Unknown variant).
+**Shlex evaluation model:** One tokenizer, implemented in the Rust core and used by every SDK. The decisions in `tests/vectors/shlex.json` are normative. Verifiers that do not implement Shlex MUST reject warrants containing it (fail closed via Unknown variant).
+
+A command matches only when all of the following hold:
+
+1. The value is a non-empty string. Control characters (`NUL`, `LF`, `CR`, `VT`, `FF`, `BEL`, `BS`, `DEL`) reject the command before tokenization. `$` and backticks reject the command wherever they appear, including inside quotes and backslash escapes. A double-quoted `$` still expands in a POSIX shell; the raw scan also refuses the single-quoted and escaped forms.
+2. Words follow POSIX shell rules. This is not Python's `shlex` module. Unquoted spaces and tabs separate words. A word also ends immediately before an unquoted operator. Operators, longest match first, are `<<-`, `&&`, `||`, `;;`, `|&`, `<<`, `>>`, `<&`, `>&`, `<>`, `|`, `&`, `;`, `<`, `>`, `(`, and `)`. Single quotes are literal. Double quotes are literal except that a backslash before `$`, a backtick, `"`, or `\` escapes that character, and a backslash-newline pair is removed as a line continuation. A backslash outside quotes makes the next character literal, including an operator and `#`, and removes a following newline as a line continuation (raw `LF` is rejected by rule 1 before `check` tokenizes). An unbalanced quote or a trailing backslash rejects the command. An empty `""` is an empty argument.
+   `#` is an ordinary word character, never a comment, so a shell that does not recognize comments cannot run an operator hidden after `#`. Both `ls #; rm` and `ls foo#; rm` contain the operator `;` and are rejected, while `ls -la # note` has no operators and is allowed. A comma, bracket, brace, or other non-operator character stays in the word, so `./ls,evil` is one command name.
+3. The first token is the binary. Any binary token containing `..` is rejected so symlinks cannot combine with `..` to escape a pinned path. The binary token must equal an entry of `allow` literally: a bare entry such as `ls` matches the word `ls` only (not `/usr/bin/ls`, `./ls`, or `/tmp/attacker/ls`), and a path entry such as `/usr/bin/ls` matches `/usr/bin/ls` only. Entries are literal strings, no globs.
+4. No token is an unquoted operator. A quoted or escaped operator character is a literal argument: `echo ";"`, `ls "foo; bar"`, and `find . -exec rm {} \;` match when the binary is allowlisted. `find -exec` still runs that argument; tool semantics are outside this check.
+
+Tabs are whitespace. `*` and `?` are literal arguments to this check; a shell that later runs the command may still expand them. Bash brace expansion is not POSIX word splitting: this check keeps `{a,b,c}` as one word, and a bash host may still expand it.
+
+Type 128 accepts some commands older verifiers rejected (quoted and escaped operator characters) and rejects some that older verifiers accepted (a path such as `/tmp/attacker/ls` when `allow` only lists bare `ls`, a `#` that does not start a word, and command names that contain commas or brackets). Because type ID 128 is unchanged on the wire, older Rust verifiers in a mixed fleet still accept path-qualified binaries for bare `allow` entries; every enforcement point MUST be upgraded before relying on literal command-word matching.
 
 **Implementations MUST reject attenuations not explicitly permitted in this matrix.**
 
@@ -852,7 +926,7 @@ Implementations MUST evaluate UrlSafe fields in this order:
 
 **Extension range (128–255):** For constraints with implementation-specific behavior, proprietary extensions, or experimental types. Verifiers that do not implement a given extension type MUST reject warrants containing it (fail closed via Unknown variant). Use for:
 
-- Constraints where evaluation semantics vary by implementation (e.g., Shlex)
+- Extension constraints with a defined evaluation (Shlex is type 128; see Shlex Attenuation Rules)
 - Proprietary extensions that don't need interoperability
 - Testing new constraint types before proposing standardization
 
@@ -928,8 +1002,47 @@ pub struct WarrantPayload {
 pub struct ConstraintSet {
     /// Map of argument name to constraint
     pub constraints: BTreeMap<String, Constraint>,
+    /// Default false; omitted when false.
+    pub allow_unknown: bool,
+    /// Sorted field names; default empty and omitted when empty.
+    pub optional_fields: BTreeSet<String>,
 }
 ```
+
+Every `optional_fields` entry MUST name a field in `constraints`; decoders MUST
+reject other entries. A declared field is required unless it is listed in
+`optional_fields`. An optional field may be absent, but a present value (including
+null) MUST satisfy its value constraint. Unknown members in either the constraint
+set or a constraint payload MUST be rejected.
+
+**The `*` entry.** A `tools` entry named `*` applies to every tool that has no
+entry of its own. Authorization looks a tool up by name first and falls back to
+the `*` entry. A tool that has its own entry is never checked against `*`. In
+delegation, a child entry is checked against the parent entry of the same name,
+or against the parent's `*` entry when the parent has none of that name. A child
+`*` entry MUST also be a valid attenuation of every parent entry for a tool the
+child does not name. `issuable_tools` may contain `*`, which covers every tool
+name.
+
+A constraint set admits undeclared arguments when it is empty or
+`allow_unknown` is true. Delegation narrows a set under these rules:
+
+- A child MUST NOT admit undeclared arguments unless the parent does.
+- A child MAY declare an argument the parent does not declare only if the
+  parent admits undeclared arguments.
+- A child MUST declare every argument the parent requires.
+- For every argument both declare, required or optional, the child's value
+  constraint MUST be at least as narrow as the parent's.
+- A child MAY change optional to required, but MUST NOT change required to
+  optional.
+- A child MAY leave out an argument the parent marks optional only if the
+  child admits no undeclared arguments. The child then refuses that argument.
+
+Implementations MUST reject delegation from an optional parent predicate they
+cannot implement, whether the child makes that argument required or leaves it
+out. Implementations
+that predate `optional_fields` and enforce strict decoding reject this member;
+required-only sets retain their existing encoding.
 
 **Example:**
 
@@ -960,7 +1073,8 @@ let payload = WarrantPayload {
 |----------|----------|
 | Tool in warrant, all constraints pass | Authorized |
 | Tool in warrant, constraint fails | Denied |
-| Tool not in warrant | Denied |
+| Tool not in warrant, `*` entry present | Checked against the `*` entry |
+| Tool not in warrant, no `*` entry | Denied |
 | Tool in warrant with empty constraints | Authorized (explicitly unconstrained) |
 
 **Rationale:** Prevents ambiguity when tools have different argument schemas. A `path` constraint on `read_file` shouldn't silently skip when `search` (which has no `path` argument) is called.
@@ -982,7 +1096,7 @@ pub struct WarrantPayload {
 **Rules:**
 
 1. Extensions are included in signature (part of payload)
-2. **Extension values MUST be CBOR-encoded**
+2. **Application-defined extension values MUST be CBOR-encoded.** `tenuo.session_id` and `tenuo.agent_id` hold UTF-8 text
 3. Core verifier MAY introspect extension contents for known keys
 4. Unknown keys are preserved, not stripped
 5. Empty map is valid (and default)
@@ -999,7 +1113,7 @@ pub struct WarrantPayload {
 
 ### Extension Value Encoding
 
-Extension values MUST be CBOR-encoded. The outer `extensions` map uses string keys and byte values, where each value is a CBOR-encoded structure.
+Application-defined extension values MUST be CBOR-encoded. The outer `extensions` map uses string keys and byte values, where each value is a CBOR-encoded structure. On the wire each value is a CBOR array of unsigned integers, one per byte (§10).
 
 **Why CBOR for extension values:**
 
@@ -1051,8 +1165,9 @@ extensions.insert("com.example.request_id", cbor::encode(&uuid_bytes)?);
 
 | Key | Purpose | Status |
 |-----|---------|--------|
-| `tenuo.session_id` | Session correlation | Implemented |
-| `tenuo.agent_id` | Agent identification | Implemented |
+| `tenuo.session_id` | Session correlation (UTF-8 text) | Implemented |
+| `tenuo.agent_id` | Agent identification (UTF-8 text) | Implemented |
+| `tenuo.approval_gates` | Approval gates: CBOR map of tool name to gate (protocol-spec-v1.md §6.2) | Implemented |
 | `tenuo.audit_id` | Audit trail correlation | Reserved |
 | `tenuo.dedup_key` | Idempotency key | Reserved |
 | `tenuo.rate_limit` | Rate limiting metadata | Reserved |
@@ -1152,8 +1267,8 @@ CBOR Map {
     6: issued_at (u64),
     7: expires_at (u64),
     8: max_depth (u8),
-    9: parent_hash (bytes, optional)  // SHA256(parent payload bytes)
-    10: extensions (map<string, bytes>),
+    9: parent_hash (array of 32 unsigned integers, optional)  // SHA256(parent payload bytes)
+    10: extensions (map<string, array of unsigned integers>, optional)  // omitted when empty
 
     // Auth-critical additional fields (validated like core fields)
     11: issuable_tools (array<string>, optional),
@@ -1166,6 +1281,8 @@ CBOR Map {
     18: depth (u32, default=0),
 }
 ```
+
+**Byte fields:** `id` and the bytes of a public key or signature are CBOR byte strings. `parent_hash` and each extension value are CBOR arrays with one unsigned integer per byte.
 
 **Metadata (not auth-critical):**
 
@@ -1340,11 +1457,11 @@ Concatenated PEM blocks. Order: Root -> Leaf (parser handles either order; verif
 | Max extension value size | 8 KB | Prevents abuse |
 | Max constraint nesting depth | 32 | Prevents stack overflow |
 | Max chain depth | 64 | Prevents DoS; typical chains are 3-5 levels |
-| Max TTL | 90 days (7,776,000 seconds) | Protocol ceiling; deployments can enforce stricter |
+| Max TTL | 90 days (7,776,000 seconds) | Ceiling on the lifetime an issuer may sign; deployments can enforce stricter |
 | Max tool name length | 256 bytes | Practical limit |
 | Max constraint value length | 4 KB | Practical limit |
 
-Verifiers must reject warrants exceeding these limits before full parsing.
+Verifiers must reject warrants exceeding these limits before full parsing. Max TTL is the exception: it binds the issuer, and a verifier applies a lifetime ceiling only when the deployment sets one.
 
 **WarrantStack size:** The combined encoded size of a warrant plus its ancestors (see Section 11) MUST NOT exceed 256 KB.
 
@@ -1387,10 +1504,17 @@ PoP prevents stolen warrants from being used without the holder's private key.
 const POP_CONTEXT: &[u8] = b"tenuo-pop-v1";
 PopChallenge = (warrant_id: String, tool: String, sorted_args: Vec<(String, Value)>, timestamp_window: i64)
 Preimage = POP_CONTEXT || CBOR(PopChallenge)
+SignedMessage = b"tenuo-warrant-v1" || Preimage
 ```
+
+The holder's Ed25519 signature is computed over `SignedMessage`. In the snippets
+below, `sign` and `verify` are the reference implementation's `SigningKey::sign`
+and `PublicKey::verify`, which prepend `b"tenuo-warrant-v1"` to the message they
+are given.
 
 **Serialization:**
 - CBOR tuple (4 elements)
+- `warrant_id`: the 16-byte warrant ID as 32 lowercase hex characters, without the `tnu_wrt_` prefix
 - `sorted_args`: Arguments sorted lexicographically by key
 - `timestamp_window`: Floor division of Unix timestamp by 30 seconds, then multiply by 30
 - **Domain separation:** Preimage is `b"tenuo-pop-v1" || CBOR(challenge)` to prevent cross-protocol reuse
@@ -1473,7 +1597,7 @@ Tolerance is calculated as `±(floor(max_windows / 2) × 30)` seconds.
 
 | max_windows | Tolerance | Recommended For |
 |-------------|-----------|-----------------|
-| 2 | ±30s | High-security with strict NTP |
+| 2 | -30s | Current and previous window only |
 | **5** | **±60s** | **Modern cloud/data center (DEFAULT)** |
 | 7 | ±90s | Edge/IoT with clock drift |
 | 10 | ±150s | Legacy systems (max) |
@@ -1584,7 +1708,11 @@ pub struct ApprovalMetadata {
 
 ```
 preimage = b"tenuo-approval-v1" || approval_version || payload_bytes
+signed_message = b"tenuo-warrant-v1" || preimage
 ```
+
+The approver's Ed25519 signature is computed over `signed_message`. As in §15,
+`sign` and `verify` in the snippets below prepend `b"tenuo-warrant-v1"`.
 
 Where:
 - `b"tenuo-approval-v1"`: Domain separation context (17 bytes)
@@ -1674,24 +1802,24 @@ fn verify(
 
 **Envelope (SignedApproval):**
 ```
-CBOR Array [
-    0: approval_version (u8),
-    1: payload (bytes),
-    2: approver_key (PublicKey),
-    3: signature (Signature),
-]
+CBOR Map (text keys) {
+    "approval_version": u8,
+    "payload": bytes,              // CBOR byte string holding the encoded ApprovalPayload
+    "approver_key": PublicKey,     // [algorithm, bytes]
+    "signature": Signature,        // [algorithm, bytes]
+}
 ```
 
 **Payload (ApprovalPayload):**
 ```
-CBOR Map {
-    0: version (u8),
-    1: request_hash (bytes, 32),
-    2: nonce (bytes, 16),
-    3: external_id (string),
-    4: approved_at (u64),
-    5: expires_at (u64),
-    6: extensions (map<string, bytes>),
+CBOR Map (text keys) {
+    "version": u8,
+    "request_hash": array of 32 unsigned integers,
+    "nonce": array of 16 unsigned integers,
+    "external_id": string,
+    "approved_at": u64,
+    "expires_at": u64,
+    "extensions": map<string, array of unsigned integers>,  // omitted when absent
 }
 ```
 
@@ -1736,13 +1864,22 @@ struct SrlPayload {
 ```rust
 pub struct SignedRevocationList {
     payload: SrlPayload,
-    signature: Signature,       // Over CBOR(payload)
+    signature: Signature,       // See "Signed message" below
 }
 ```
 
-**Serialization:** CBOR.
+**Signed message:** `b"tenuo-warrant-v1" || b"tenuo-srl-v1" || CBOR(payload)`.
+
+**Serialization:** CBOR maps with text keys. `issued_at` is RFC 3339 text.
+`issuer` and `signature` are `[algorithm, bytes]`.
+
+**Warrant ID form:** `revoked_ids` hold warrant IDs in the `tnu_wrt_` text form
+(`tnu_wrt_` followed by 32 lowercase hex characters). A verifier compares each
+entry with the warrant ID in that form.
 
 **Anti-rollback:** Authorizers MUST reject SRLs with `version < current_version`.
+A list at the current version MUST revoke the same IDs as the list it replaces;
+a re-signed copy with a new `issued_at` is accepted.
 
 ---
 
@@ -1765,8 +1902,10 @@ pub struct RevocationRequest {
 ### Signable Bytes
 
 ```
-CBOR((warrant_id, reason, requestor, requested_at.timestamp()))
+b"tenuo-warrant-v1" || b"tenuo-revocation-request-v1" || CBOR((warrant_id, reason, requestor, requested_at.timestamp()))
 ```
+
+On the wire the request is a CBOR map with text keys, and `requested_at` is RFC 3339 text.
 
 **Authorization:**
 | Requestor | Can Revoke |
@@ -1856,14 +1995,15 @@ See [Appendix A](#appendix-a-error-code-reference) for the complete error code l
 ### 20.4 Clock Skew and Time Validation
 
 **Time comparisons:**
-- Use clock tolerance (±30s for TTL, ±60s default for PoP) to handle legitimate skew
+- Use clock tolerance for future-issued timestamps (30s by default) and PoP
+  (±60s by default); do not extend `expires_at`
 - Reject warrants with `issued_at` far in the future (recommend: >5 minutes)
 - Log excessive clock skew for monitoring
 
 **Timestamp validation order:**
 1. Check `issued_at` is not too far in future
 2. Check `expires_at > issued_at`
-3. Check current time is within `[issued_at, expires_at]` ± tolerance
+3. Check `issued_at <= current time + tolerance` and `current time < expires_at`
 
 ### 20.5 Constraint Validation
 
@@ -1872,7 +2012,7 @@ See [Appendix A](#appendix-a-error-code-reference) for the complete error code l
 - Reject constraints that don't make semantic sense (e.g., Range on non-numeric)
 
 **Attenuation validation:**
-- Follow the normative attenuation matrix (§6.1)
+- Follow the normative attenuation matrix (§6, "Constraint Attenuation Matrix")
 - Reject any attenuation not explicitly permitted
 - Conservative approach for complex patterns (require equality)
 
@@ -2295,13 +2435,16 @@ MCP tool calls carry warrant data in `params._meta.tenuo` -- the MCP spec's desi
   "arguments": {"query": "SELECT ..."},
   "_meta": {
     "tenuo": {
-      "warrant": "<base64url CBOR WarrantStack>",
-      "signature": "<base64url PoP signature>",
+      "warrant": "<base64 CBOR WarrantStack>",
+      "signature": "<base64 PoP signature>",
       "approvals": ["<base64 CBOR SignedApproval>", "..."]
     }
   }
 }
 ```
+
+Senders write standard base64 with padding. Receivers accept padded standard
+base64, and URL-safe base64 with or without padding.
 
 **Error codes:** MCP reuses standard JSON-RPC error codes:
 

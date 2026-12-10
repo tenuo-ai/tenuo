@@ -466,7 +466,7 @@ class ToolDenied(TenuoError):
             message += f"\n\nDid you mean: {similar}?"
         message += f"\n\nAllowed tools: {', '.join(sorted(allowed_tools))}"
         message += f"\n\nQuick fix: .allow('{tool_name}')"
-        message += f"\nDocs: https://tenuo.ai/docs/openai#allow-tools"
+        message += f"\nDocs: https://tenuo.ai/openai"
         
         super().__init__(message)
 ```
@@ -1066,3 +1066,9 @@ Study these for patterns and best practices:
 
 - Review [protocol spec](../../docs/spec/protocol-spec-v1.md) for wire format details
 - Ask in [GitHub Discussions](https://github.com/tenuo-ai/tenuo/discussions)
+
+## Microsoft Agent Framework sample
+
+See the [upstream sample compatibility check](../../docs/microsoft-agent-framework.md)
+for Microsoft's task-scoped authority middleware example, pinned package versions,
+CI results, and a reproduction command using the published Tenuo 0.3.10 wheel.
