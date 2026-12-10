@@ -2760,27 +2760,17 @@ OpenID Shared Signals. The implementation includes an AAT core based on
 supports chain verification, proof of possession, and the `exact`,
 `one_of`, `not_one_of`, `range`, and `wildcard` constraint types.
 
-## ADAE Property-Level Comparison
+## ADAE
 
-ADAE {{ADAE-EVAL}} (Python, Apache-2.0), development version 0.21.2a1
-at commit `4e4bd126`, reports a property-level comparison using its
-`adae-delegation/1` verifier and experimental, opt-in
-`adae-argument-constraints/1` companion profile. Mapped scenarios from
-the -02 suite are translated into synthetic signed ADAE envelopes;
-ADAE does not process the suite's compact AAT JWS tokens in this run.
-This comparison does not establish AAT wire-format interoperability or
-conformance, and does not cover AAT proof-of-possession, nonce, or
-replay behavior. Section 8 denial steps are not reported.
-
-Against the 229-vector suite at Tenuo revision
-`c15cf5f1d4bc2a3f149e2052c4401efa58d5bfac`, the reported results are
-153 agreements, 2 differences, 74 skips, and no missing results.
-The differences are profile boundaries: ADAE rejects unknown signed
-delegation payload members (`J.27.1`) and permits exactly `kty`, `crv`,
-`kid`, and `x` in its v1 signing-key JWK (`J.27.6`), where the AAT
-vectors permit an unknown non-critical claim and optional holder JWK
-members, respectively. The pinned report records the suite SHA-256,
-per-case classifications, and reproduction details.
+ADAE {{ADAE-EVAL}} (Python, Apache-2.0), version 0.21.2a1, reports a
+property-level comparison of -02 using synthetic ADAE envelopes with
+`adae-delegation/1` and the experimental, opt-in
+`adae-argument-constraints/1` companion. Of 229 vectors, 153 agree,
+2 differ, and 74 are skipped, with no missing results. The differences
+concern rejection of unknown payload members (`J.27.1`) and optional
+JWK members (`J.27.6`). This run does not establish AAT wire-format
+interoperability or cover AAT proof-of-possession, nonce, or replay
+behavior.
 
 ## Test Vectors
 
