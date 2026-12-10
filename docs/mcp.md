@@ -118,7 +118,7 @@ from tenuo import SigningKey, configure, mint, Capability, Subpath
 from tenuo.mcp import SecureMCPClient
 
 key = SigningKey.generate()
-configure(issuer_key=key)
+configure(issuer_key=key, trusted_roots=[key.public_key])
 
 # Print the public key for the server
 print("TENUO_ISSUER_PUB=" + bytes(key.public_key_bytes()).hex())
@@ -207,7 +207,7 @@ The middleware:
 - Extracts warrant + PoP from `params._meta.tenuo` or the reserved `arguments._tenuo`
 - Verifies the warrant chain, signature, constraints, and PoP
 - Strips the authorization envelope before forwarding to the handler
-- Returns `-32001` (denied) or `-32002` (approval required) on failure
+- On failure, returns a tool result with `isError: true` whose `structuredContent.tenuo.code` is `-32001` (denied), `-32002` (approval required) or `-32602` (invalid params); it is not a JSON-RPC error response
 
 Install the `tenuo[fastmcp]` extra, which pins FastMCP ≥3.2.1 (includes [hardened client parsing](https://github.com/PrefectHQ/fastmcp/pull/3778) of tool error results).
 
@@ -220,7 +220,7 @@ from tenuo.mcp import SecureMCPClient
 from tenuo import configure, mint, Capability, Subpath, SigningKey
 
 key = SigningKey.generate()
-configure(issuer_key=key)
+configure(issuer_key=key, trusted_roots=[key.public_key])
 
 # Stdio (local subprocess)
 async with SecureMCPClient("python", ["server.py"], inject_warrant=True) as client:
@@ -340,6 +340,53 @@ async with MultiServerMCPClient({
 > It is _not_ interchangeable with LangChain's `MultiServerMCPClient`.
 > Use `guard_tools()` to protect LangChain adapter tools.
 
+### Pattern 5: Gateway in Front of a Server You Don't Change
+
+For a server you can't add middleware to (a third-party server, another
+language, a container image), run `tenuo mcp gateway` in front of it. Clients
+connect to the gateway; it verifies every tool call against your trusted roots
+exactly as Pattern 1 does, forwards the allowed ones, and passes tool names and
+schemas through unchanged.
+
+```bash
+pip install "tenuo[fastmcp]"
+tenuo mcp gateway http://internal-server:8000/mcp \
+    --root <root public key, hex or base64> \
+    --listen 0.0.0.0:8080 \
+    --key gateway.key --receipts receipts.jsonl
+```
+
+- The gateway trusts roots, not agents: a delegated child warrant verifies
+  because its chain ends at the root and can only narrow.
+- With `--receipts`, every decision over a presented warrant (allowed or
+  refused) is signed with the gateway's own key (`--key`, created if missing)
+  and appended to the file. Check it with `tenuo receipt chain receipts.jsonl`.
+- Put the upstream where only the gateway can reach it (a private network or
+  loopback). Otherwise callers can skip the gateway.
+- The gateway keeps the caller's warrant and proof to itself: it removes them
+  from the request it forwards, and passes other request metadata through.
+- The gateway always enforces, whatever mode the SDK is configured with in the
+  process that embeds it.
+- An identical signed request is accepted again until its proof expires. Pass
+  `--refuse-replays` in front of tools that change things; two identical calls
+  within 30 seconds are then refused too.
+- With `--receipts`, the gateway tries to write an allowed call's receipt before
+  it forwards the call. A failed write does not stop the call: it is logged, the
+  receipt stays in memory and is retried with the next call, and it is lost if
+  the process exits first.
+
+With a [local workspace](local-cli.md), pass `--home` instead of `--root`. The
+gateway reads trusted issuers and the signed revocation list from the workspace
+on every call, so `tenuo trust add` and `tenuo revocations add` take effect
+without a restart, and `--key NAME` signs receipts with a workspace key:
+
+```bash
+tenuo mcp gateway http://internal-server:8000/mcp --home --key gateway
+```
+
+From Python, `tenuo.mcp.gateway.create_gateway(upstream, trusted_roots=[...])`
+returns the FastMCP server, for embedding or other transports.
+
 ---
 
 ## Approval Gates
@@ -395,9 +442,11 @@ except MCPApprovalRequired as e:
     )
 ```
 
-### JSON-RPC Error Codes
+### Denial Codes
 
-| Code | Meaning | `error.data` | Action |
+`TenuoMiddleware` and `TenuoServerMiddleware` return denials as tool results with `isError: true`, the reason as text, and the code below in `structuredContent.tenuo.code` (with `request_hash`, `got`, `need` beside it). `SecureMCPClient` reads that block (raising `MCPApprovalRequired` for `-32002`). A raw handler that uses `MCPVerifier` directly can send the code as a JSON-RPC error with `result.to_jsonrpc_error()`, which puts the extra fields in `error.data`.
+
+| Code | Meaning | Extra fields | Action |
 |------|---------|--------------|--------|
 | `-32602` | Invalid params (missing required extraction field) | — | Fix arguments |
 | `-32001` | Access denied (constraint, expired, bad PoP, invalid approval) | — | Fix warrant or args |
@@ -410,6 +459,10 @@ Both first-call gate hits and partial multi-sig use `-32002` so clients can shar
 ## MCP Configuration
 
 Define how to extract constraints from MCP tool call arguments.
+
+> With a config, `MCPVerifier` is closed-world, as without one: an argument (or nested key) that no rule reads is checked as an unknown field under its dotted path (`follow_symlinks`, `query.where`), which the warrant denies unless it allows unknown fields. When a rule's `default` is used because the argument is missing, the tool receives that default, so it runs with the value that was checked.
+
+Defaults on wildcard or indexed body paths are denied when used because there is no unambiguous argument location at which to inject the checked value. Put defaults on ordinary object-field paths, or have the caller supply the value explicitly.
 
 > This configuration defines **extraction**, not **policy**. It tells Tenuo where to find the arguments in the JSON-RPC call. The actual limits (which paths are allowed, what ranges are valid) are defined in the Warrant. See [Argument Extraction](./constraints#argument-extraction) for a deep dive.
 
@@ -580,6 +633,15 @@ decoded string/key bytes (a single string or key may use all of it), and 256
 entries per container.
 The root object is depth zero; values may reach depth nine. Limits are checked
 while building the tree, not after allocating the complete result.
+
+### 5. Replay Protection
+
+`MCPVerifier` rejects a repeated PoP signature only when it has a nonce store: pass `nonce_store=NonceStore(...)` (a shared backend such as Redis when you run several servers) or call `tenuo.nonce.enable_default_nonce_store()` at startup. Without one, an identical envelope can be replayed until its PoP window closes. The PoP covers the warrant, tool, arguments and a 30-second time window, so two legitimate identical calls in the same window produce the same signature; with a nonce store the second is rejected as a replay. Enable it for tools with side effects, and expect callers to vary arguments (or wait) when they repeat such a call.
+
+Configure shared nonce namespaces before serving: every client must agree on the retention floor, PoP bucket size, and `max_clock_skew_seconds`. Retention must cover the longest verifier PoP interval plus that clock budget. New stores default to 210 seconds (150 seconds of PoP validity plus a 60-second budget). The budget bounds clock disagreement and adjustments across verifiers and expiry backends; if every participating clock stays within S seconds of UTC, allow at least 2*S seconds. Keep actual clocks within the declared bound. Wider verifier configurations cannot consume the reserved margin. The retention floor is an elapsed-time guarantee. [Redis expiry follows its wall clock](https://redis.io/docs/latest/commands/expire/), so the Redis example adds another clock-budget margin to cache TTLs to preserve that floor during a bounded forward adjustment.
+
+
+Nonce backends must implement atomic owner-aware `reserve` and `release` operations as well as `check_and_record`. Admission uses a fresh owner token, so a failed insert reply can be cleaned up without deleting another caller's nonce. If the backend also fails during cleanup, the nonce remains reserved until expiry and the request stays denied.
 
 ### Envelope and argument contract
 
@@ -829,6 +891,38 @@ authorizer.authorize_one(warrant, "read_file", dict(result.constraints), signatu
 - MCP Server Framework: Use [`fastmcp`](https://github.com/jlowin/fastmcp) or the official SDK to build servers. Tenuo's `MCPVerifier` plugs into any framework.
 - MCP Transport: Tenuo relies on standard transports (stdio, SSE, StreamableHTTP).
 - Prompt Injection Detection: Tenuo assumes injection will happen. Instead of detecting it, Tenuo fails closed on unauthorized actions — a successful injection can still influence agent reasoning, but cannot invoke tools outside the warrant's scope.
+
+### Server identity and destination binding
+
+The current warrant format authorizes a tool name and its arguments. It does
+not bind that authority to a particular MCP server, transport URL, or other
+destination. If an agent can reach two servers that expose the same tool name,
+a warrant for that name is valid at either server when both trust the same
+issuer and accept the same argument constraints.
+
+Until the protocol defines destination binding, deployments must enforce that
+boundary out of band. Use one or more of these controls:
+
+- Give tools server-qualified capability names.
+- Use distinct trusted issuer sets for servers with different authority.
+- Route calls through a proxy or gateway that maps each destination to its
+  permitted tool names.
+- Prevent an agent from selecting any destination outside the operator-approved
+  routing policy, including a different trusted server.
+
+Do not assume that the MCP transport destination is covered by Tenuo's current
+warrant or proof-of-possession signature. The Agent Authorization Token draft
+already defines two relevant mechanisms: the token chain's `aud` claim and the
+PoP JWT's optional `aat_aud` presentation audience. Tenuo's MCP integration does
+not currently populate or verify either mechanism as a destination-binding
+profile.
+
+[Issue #754](https://github.com/tenuo-ai/tenuo/issues/754) tracks the remaining
+profile and implementation decisions, including destination identifier
+canonicalization, which audience claim deployments require, proxy and alias
+handling, compatibility, and test vectors. Changes to the AAT claim semantics
+should be considered through the relevant IETF discussion so the broader
+community can evaluate interoperability and security tradeoffs.
 
 ---
 

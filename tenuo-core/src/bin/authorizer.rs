@@ -78,7 +78,8 @@ use tenuo::{
     gateway_config::{CompiledGatewayConfig, GatewayConfig},
     heartbeat::{
         self, create_audit_channel, ApprovalRecord, AuditEventSender, AuthorizationEvent,
-        ControlPlaneStatus, EnvironmentInfo, HeartbeatConfig, MetricsCollector,
+        ControlPlaneStatus, EnvironmentInfo, HeartbeatConfig, MetricsCollector, ReceiptEvidence,
+        ReceiptTrustCache,
     },
     planes::Authorizer,
     revocation::SignedRevocationList,
@@ -112,6 +113,17 @@ struct Cli {
     /// Persistent SRL floor file. Heartbeat fetches go through RevocationTracker.
     #[arg(long, env = "TENUO_REVOCATION_FLOOR")]
     revocation_floor: Option<PathBuf>,
+
+    /// Seconds after start during which requests are decided before the first
+    /// signed revocation list has been accepted. The default, 0, refuses
+    /// requests until a list is accepted. At most 300.
+    #[arg(
+        long,
+        env = "TENUO_REVOCATION_STARTUP_GRACE",
+        default_value_t = 0,
+        value_parser = clap::value_parser!(u64).range(0..=MAX_SRL_STARTUP_GRACE_SECS)
+    )]
+    revocation_startup_grace: u64,
 
     // === Control Plane Configuration ===
     /// One-token onboarding for a control plane.
@@ -582,8 +594,8 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 use tracing::{debug, error, info, warn};
 
-/// Fixed warm-up: allow only when the tracker has never accepted a list.
-const SRL_WARMUP: Duration = Duration::from_secs(60);
+/// Upper bound for `--revocation-startup-grace`.
+const MAX_SRL_STARTUP_GRACE_SECS: u64 = 300;
 const DEFAULT_SRL_MAX_AGE_SECS: u64 = 300;
 const SRL_FRESHNESS_SLACK_SECS: u64 = 60;
 
@@ -604,8 +616,11 @@ struct AppState {
     started_at: std::time::Instant,
     /// Decision-time SRL freshness. `None` when no tracker was requested.
     revocation_tracker: Option<Arc<tenuo::revocation_tracker::RevocationTracker>>,
-    /// Allow requests only while no list has ever been accepted, up to this bound.
-    srl_warmup: Duration,
+    /// How long after start a request is decided before the first list is
+    /// accepted. Zero refuses until a list is accepted.
+    srl_startup_grace: Duration,
+    /// Revocation list and trusted roots commitments for receipts.
+    receipt_trust: ReceiptTrustCache,
 }
 
 struct HeartbeatShutdown {
@@ -915,17 +930,18 @@ async fn prepare_serve(
                 agent_id: resolved_agent_id,
                 connect_token: resolved_connect_token,
                 revocation_tracker: revocation_tracker.clone(),
-                status: status.clone(),
             };
 
             let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
             let authorizer_id_writer = shared_authorizer_id.clone();
+            let loop_status = status.clone();
             let handle = tokio::spawn(async move {
-                heartbeat::start_heartbeat_loop_until(
+                heartbeat::start_heartbeat_loop_with_status(
                     heartbeat_config,
                     Some(rx),
                     authorizer_id_writer,
                     Some(stop_rx),
+                    loop_status,
                 )
                 .await;
             });
@@ -955,7 +971,8 @@ async fn prepare_serve(
         metrics,
         started_at: std::time::Instant::now(),
         revocation_tracker,
-        srl_warmup: SRL_WARMUP,
+        srl_startup_grace: Duration::from_secs(cli.revocation_startup_grace),
+        receipt_trust: ReceiptTrustCache::new(),
     });
 
     Ok(ServeReady {
@@ -1051,7 +1068,7 @@ fn with_health_routes(router: Router<Arc<AppState>>) -> Router<Arc<AppState>> {
     router
         .route("/health", axum::routing::get(health_check))
         .route("/healthz", axum::routing::get(health_check))
-        .route("/ready", axum::routing::get(health_check))
+        .route("/ready", axum::routing::get(ready_check))
         .route("/status", axum::routing::get(status_handler))
 }
 
@@ -1156,18 +1173,29 @@ fn srl_max_age(heartbeat_interval_secs: u64) -> Duration {
     )
 }
 
-/// Fail closed unless a fresh list is present. Warm-up covers only
-/// "never fetched yet" — a stale or failed tracker still denies.
+/// Fail closed unless a fresh list is present. The start-up grace covers only
+/// "never accepted yet": a stale or failed tracker still denies.
 fn srl_freshness_allows(
     tracker: &tenuo::revocation_tracker::RevocationTracker,
-    warmup_active: bool,
+    grace_active: bool,
 ) -> Result<(), tenuo::revocation_tracker::RevocationError> {
     if tracker.has_accepted() {
         tracker.latest(chrono::Utc::now()).map(|_| ())
-    } else if warmup_active {
+    } else if grace_active {
         Ok(())
     } else {
         Err(tenuo::revocation_tracker::RevocationError::Unavailable)
+    }
+}
+
+/// True while the authorizer waits for its first revocation list and would
+/// refuse every request for that reason.
+fn awaiting_first_revocation_list(state: &AppState) -> bool {
+    match &state.revocation_tracker {
+        Some(tracker) => {
+            !tracker.has_accepted() && state.started_at.elapsed() >= state.srl_startup_grace
+        }
+        None => false,
     }
 }
 
@@ -1497,6 +1525,26 @@ async fn health_check() -> impl axum::response::IntoResponse {
     )
 }
 
+/// Readiness endpoint for Kubernetes probes.
+///
+/// Answers 503 while the authorizer waits for its first signed revocation
+/// list, so traffic is held back instead of refused. After that it answers
+/// 200 like `/health`.
+async fn ready_check(State(state): State<Arc<AppState>>) -> Response {
+    if awaiting_first_revocation_list(&state) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "status": "starting",
+                "service": "tenuo-authorizer",
+                "reason": "waiting for the first signed revocation list"
+            })),
+        )
+            .into_response();
+    }
+    health_check().await.into_response()
+}
+
 /// Registration and runtime status endpoint.
 ///
 /// Returns the authorizer's control plane registration state and uptime.
@@ -1563,6 +1611,69 @@ fn deny_response(debug_mode: bool, status: StatusCode, body: Value) -> Response 
         }
     }
     response
+}
+
+/// The first query parameter or header that an extraction rule reads and the
+/// request gives more than once, described for the refusal.
+///
+/// Only fields a rule reads are checked: a repeated parameter that takes no
+/// part in the decision is the service's own business.
+fn repeated_extracted_field(
+    rules: &tenuo::extraction::CompiledExtractionRules,
+    query: Option<&str>,
+    headers: &HeaderMap,
+) -> Option<String> {
+    use tenuo::extraction::ExtractionSource;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut repeated = std::collections::HashSet::new();
+    for (name, _) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
+        if !seen.insert(name.clone()) {
+            repeated.insert(name.into_owned());
+        }
+    }
+    let mut fields: Vec<_> = rules.rules.values().collect();
+    fields.sort_by(|a, b| a.rule.path.cmp(&b.rule.path));
+    for field in fields {
+        match field.rule.from {
+            ExtractionSource::Query if repeated.contains(&field.rule.path) => {
+                return Some(format!(
+                    "the query parameter '{}' is given more than once",
+                    field.rule.path
+                ));
+            }
+            ExtractionSource::Header => {
+                let Some(key) = field.lowercase_key.as_deref() else {
+                    continue;
+                };
+                if headers.get_all(key).iter().count() > 1 {
+                    return Some(format!("the header '{key}' is given more than once"));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Refuse a request in which a field the decision depends on has no single value.
+fn ambiguous_request(state: &AppState, request_id: &str, path: &str, what: &str) -> Response {
+    warn!(
+        request_id = %request_id,
+        route = %path,
+        event = "authorization_denied",
+        reason = "ambiguous_request",
+        "{what}"
+    );
+    deny_response(
+        state.debug_mode,
+        StatusCode::BAD_REQUEST,
+        json!({
+            "error": "ambiguous_request",
+            "message": format!("Request refused: {what}"),
+            "request_id": request_id
+        }),
+    )
 }
 
 /// Handle an incoming HTTP request
@@ -1746,14 +1857,34 @@ async fn handle_request(
     }
 
     // 4. Parse body as JSON (if present)
+    //
+    // The request that was checked is forwarded as it arrived, and the service
+    // behind may read a repeated field differently. A field given twice has no
+    // single value to check, so it is refused here.
     let json_body: Value = if body.is_empty() {
         Value::Null
     } else {
-        match serde_json::from_slice(&body) {
-            Ok(v) => v,
-            Err(_) => Value::Null, // Non-JSON body, use null
+        match std::str::from_utf8(&body)
+            .ok()
+            .map(tenuo::strict_json::parse_json_strict)
+        {
+            Some(Ok(v)) => v,
+            Some(Err(tenuo::strict_json::StrictJsonError::DuplicateKey)) => {
+                return ambiguous_request(
+                    &state,
+                    &request_id,
+                    &path,
+                    "the JSON body repeats a key",
+                );
+            }
+            _ => Value::Null, // Non-JSON body, use null
         }
     };
+    if let Some(field) =
+        repeated_extracted_field(&route_match.route.extraction_rules, uri.query(), &headers)
+    {
+        return ambiguous_request(&state, &request_id, &path, &field);
+    }
 
     let arguments_json = if json_body.is_null() {
         None
@@ -1903,8 +2034,10 @@ async fn handle_request(
     let total_start = std::time::Instant::now();
 
     if let Some(tracker) = &state.revocation_tracker {
-        if let Err(e) = srl_freshness_allows(tracker, state.started_at.elapsed() < state.srl_warmup)
-        {
+        if let Err(e) = srl_freshness_allows(
+            tracker,
+            state.started_at.elapsed() < state.srl_startup_grace,
+        ) {
             warn!(
                 request_id = %request_id,
                 event = "authorization_denied",
@@ -1931,14 +2064,39 @@ async fn handle_request(
 
     // Phase 2: Chain verification + leaf authorization (single atomic call)
     let check_start = std::time::Instant::now();
-    let result = authorizer.check_chain(
+    let evaluated_at = chrono::Utc::now();
+    let result = authorizer.check_chain_with_pop_args_as_of(
         &chain,
         &extraction_result.tool,
         &extraction_result.constraints,
+        &extraction_result.constraints,
         pop_signature.as_ref(),
         &approvals,
+        evaluated_at.timestamp(),
     );
     let check_us = check_start.elapsed().as_micros() as u64;
+
+    // What the decision was made under, for the receipt. Only a connected
+    // control plane takes receipts.
+    let receipt_trust = state
+        .audit_tx
+        .is_some()
+        .then(|| state.receipt_trust.context(&authorizer));
+
+    // ConstraintViolation can also come from chain attenuation, before PoP.
+    // Establish that the chain passed before interpreting a leaf-stage code.
+    let denial_pop = result.as_ref().err().and_then(|error| {
+        pop_signature
+            .as_ref()
+            .filter(|_| {
+                state.audit_tx.is_some()
+                    && tenuo::receipt::denial_follows_pop(error.code())
+                    && authorizer
+                        .verify_chain_as_of(&chain, evaluated_at.timestamp())
+                        .is_ok()
+            })
+            .map(|signature| signature.to_bytes())
+    });
 
     // Release the lock before building the response
     drop(authorizer);
@@ -2008,7 +2166,17 @@ async fn handle_request(
                     request_id.clone(),
                     arguments_json.clone(),
                     approval_records,
-                ),
+                )
+                .bind_request(
+                    &extraction_result.constraints,
+                    Some(leaf_warrant.authorized_holder()),
+                )
+                .evaluated_at(evaluated_at)
+                .with_receipt_evidence(ReceiptEvidence {
+                    pop_signature: cvr.pop_signature,
+                    decision_code: None,
+                    trust: receipt_trust.unwrap_or_default(),
+                }),
             )
             .await;
 
@@ -2161,7 +2329,18 @@ async fn handle_request(
                     request_id.clone(),
                     arguments_json,
                     None,
-                ),
+                )
+                .bind_request(
+                    &extraction_result.constraints,
+                    Some(leaf_warrant.authorized_holder()),
+                )
+                .evaluated_at(evaluated_at)
+                .with_receipt_evidence(ReceiptEvidence {
+                    // Recorded only when the refusal came after it verified.
+                    pop_signature: denial_pop,
+                    decision_code: Some(e.name().to_string()),
+                    trust: receipt_trust.unwrap_or_default(),
+                }),
             )
             .await;
 
@@ -2261,8 +2440,7 @@ fn decode_warrant_or_chain(b64: &str) -> Result<Vec<tenuo::Warrant>, tenuo::Erro
     }
 
     // Fall back to single warrant decode
-    let warrant: tenuo::Warrant = ciborium::de::from_reader(&bytes[..])
-        .map_err(|e| tenuo::Error::DeserializationError(format!("CBOR decode failed: {}", e)))?;
+    let warrant = wire::decode(&bytes)?;
 
     Ok(vec![warrant])
 }
@@ -2386,6 +2564,25 @@ routes:
 "#;
 
     #[test]
+    fn single_warrant_fallback_uses_strict_wire_decode() {
+        let key = tenuo::SigningKey::generate();
+        let warrant = tenuo::Warrant::builder()
+            .capability("test", ConstraintSet::new())
+            .ttl(Duration::from_secs(60))
+            .holder(key.public_key())
+            .build(&key)
+            .unwrap();
+        let valid = wire::encode(&warrant).unwrap();
+        let valid_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&valid);
+        assert_eq!(decode_warrant_or_chain(&valid_b64).unwrap().len(), 1);
+
+        let mut trailing = valid;
+        trailing.push(0x00);
+        let trailing_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(trailing);
+        assert!(decode_warrant_or_chain(&trailing_b64).is_err());
+    }
+
+    #[test]
     fn parse_deny_reason_distinguishes_tool_scope_from_argument_constraint() {
         let missing_tool = tenuo::Error::ToolNotAuthorized {
             tool: "delete_file".to_string(),
@@ -2429,7 +2626,8 @@ routes:
             metrics: None,
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
-            srl_warmup: Duration::from_secs(60),
+            srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
         });
         build_router(state, false)
     }
@@ -2825,6 +3023,254 @@ routes:
         assert_eq!(body["authorized"], true);
     }
 
+    fn build_test_app_audited(
+        authorizer: Authorizer,
+    ) -> (Router, tokio::sync::mpsc::Receiver<AuthorizationEvent>) {
+        let config = GatewayConfig::from_yaml(GATEWAY_YAML).unwrap();
+        let compiled = CompiledGatewayConfig::compile(config).unwrap();
+        let (tx, rx) = create_audit_channel(8);
+        let state = Arc::new(AppState {
+            authorizer: Arc::new(tokio::sync::RwLock::new(authorizer)),
+            config: compiled,
+            debug_mode: true,
+            audit_tx: Some(tx),
+            control_plane_status: None,
+            authorizer_id: Arc::new(tokio::sync::RwLock::new(None)),
+            metrics: None,
+            started_at: std::time::Instant::now(),
+            revocation_tracker: None,
+            srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
+        });
+        (build_router(state, false), rx)
+    }
+
+    /// The receipt event names the call with the same hash an approval for
+    /// that call carries, and holds the argument bytes the hash covers.
+    #[tokio::test]
+    async fn allowed_call_event_is_bound_to_the_call() {
+        let root_key = SigningKey::generate();
+        let approver_key = SigningKey::generate();
+        let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let (app, mut events) = build_test_app_audited(authorizer);
+
+        let warrant = create_gated_warrant(&root_key, &approver_key.public_key());
+        let args: HashMap<String, ConstraintValue> = [(
+            "service".to_string(),
+            ConstraintValue::String("api".to_string()),
+        )]
+        .into();
+        let pop = warrant.sign(&root_key, "deploy", &args).unwrap();
+        let approval = create_approval(&warrant, "deploy", &args, &approver_key);
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/api")
+            .header("X-Tenuo-Warrant", encode_warrant_header(&warrant))
+            .header("X-Tenuo-PoP", encode_pop_header(&pop))
+            .header("X-Tenuo-Approvals", encode_approvals_header(&[approval]))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let event = events.try_recv().expect("an allow event");
+        assert_eq!(event.decision, "allow");
+        let expected = compute_request_hash(
+            &warrant.id().to_string(),
+            "deploy",
+            &args,
+            Some(warrant.authorized_holder()),
+        );
+        assert_eq!(event.request_hash, Some(hex::encode(expected)));
+        let approvals = event.approvals.expect("approval records");
+        assert_eq!(Some(approvals[0].request_hash.clone()), event.request_hash);
+
+        // The receipt for an allowed call records the proof of possession
+        // that verified and the roots the call was decided under.
+        let evidence = event.receipt_evidence.expect("receipt evidence");
+        assert_eq!(evidence.pop_signature, Some(pop.to_bytes()));
+        assert_eq!(evidence.decision_code, None);
+        assert_eq!(
+            evidence.trust.trusted_roots_hash,
+            Some(tenuo::trusted_roots_digest(&[root_key
+                .public_key()
+                .to_bytes()]))
+        );
+        assert_eq!(evidence.trust.srl_hash, None);
+
+        let args_cbor = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            event.request_args_cbor.expect("argument bytes"),
+        )
+        .unwrap();
+        assert_eq!(
+            tenuo::approval::request_hash_from_args_cbor(
+                &event.warrant_id,
+                &event.tool,
+                &args_cbor,
+                Some(warrant.authorized_holder()),
+            ),
+            expected
+        );
+    }
+
+    /// A refused call is bound too. A request refused before any arguments
+    /// are read has no call to name.
+    #[tokio::test]
+    async fn refused_call_event_is_bound_when_arguments_were_read() {
+        let root_key = SigningKey::generate();
+        let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let (app, mut events) = build_test_app_audited(authorizer);
+
+        // A valid warrant for another tool: refused after the arguments are read.
+        let warrant = tenuo::Warrant::builder()
+            .capability("other_tool", ConstraintSet::new())
+            .ttl(std::time::Duration::from_secs(300))
+            .holder(root_key.public_key())
+            .build(&root_key)
+            .unwrap();
+        let args: HashMap<String, ConstraintValue> = [(
+            "service".to_string(),
+            ConstraintValue::String("api".to_string()),
+        )]
+        .into();
+        let pop = warrant.sign(&root_key, "deploy", &args).unwrap();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/api")
+            .header("X-Tenuo-Warrant", encode_warrant_header(&warrant))
+            .header("X-Tenuo-PoP", encode_pop_header(&pop))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let event = events.try_recv().expect("a deny event");
+        assert_eq!(event.decision, "deny");
+        let expected = compute_request_hash(
+            &warrant.id().to_string(),
+            "deploy",
+            &args,
+            Some(warrant.authorized_holder()),
+        );
+        assert_eq!(event.request_hash, Some(hex::encode(expected)));
+        // Refused at the tool lookup, before the proof of possession is
+        // checked: the receipt has the reason and no proof.
+        let evidence = event.receipt_evidence.expect("receipt evidence");
+        assert_eq!(evidence.pop_signature, None);
+        assert_eq!(
+            evidence.decision_code.as_deref(),
+            Some(
+                tenuo::Error::ToolNotAuthorized {
+                    tool: "deploy".to_string()
+                }
+                .name()
+            )
+        );
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/api")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let event = events.try_recv().expect("a deny event");
+        assert_eq!(event.request_hash, None);
+        assert_eq!(event.request_args_cbor, None);
+        // No warrant was presented, so there is nothing for a receipt to hold.
+        assert_eq!(event.receipt_evidence, None);
+    }
+
+    #[tokio::test]
+    async fn chain_constraint_failure_does_not_claim_possession() {
+        let root = SigningKey::generate();
+        let mut constraints = ConstraintSet::new();
+        constraints.insert(
+            "service",
+            tenuo::Range::new(Some(0.0), Some(100.0)).unwrap(),
+        );
+        let parent = tenuo::Warrant::builder()
+            .capability("deploy", constraints)
+            .holder(root.public_key())
+            .build(&root)
+            .unwrap();
+        let mut child = parent.attenuate().inherit_all().build(&root).unwrap();
+        let mut widened = ConstraintSet::new();
+        widened.insert("service", tenuo::Exact::new(200));
+        child.payload.tools.insert("deploy".into(), widened);
+        child.payload_bytes = tenuo::wire::to_vec(&child.payload).unwrap();
+        child.signature = root.sign_raw(&child.signed_message());
+        let chain = [parent, child];
+        let authorizer = Authorizer::new().with_trusted_root(root.public_key());
+        let error = authorizer.verify_chain(&chain).unwrap_err();
+        assert_eq!(error.code(), tenuo::ErrorCode::ConstraintViolation);
+        let (app, mut events) = build_test_app_audited(authorizer);
+        let forged = SigningKey::generate().sign(b"not a proof of possession");
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/200")
+            .header(
+                "X-Tenuo-Warrant",
+                encode_warrant_stack_for_audit(&chain).unwrap(),
+            )
+            .header("X-Tenuo-PoP", encode_pop_header(&forged))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.oneshot(req).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let event = events.try_recv().unwrap();
+        assert_eq!(event.receipt_evidence.unwrap().pop_signature, None);
+    }
+
+    /// A call refused after its proof of possession verified keeps the proof
+    /// in the receipt, with the revocation list it was decided under.
+    #[tokio::test]
+    async fn refusal_after_the_proof_of_possession_keeps_the_proof() {
+        let root_key = SigningKey::generate();
+        let approver_key = SigningKey::generate();
+        let mut authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let srl = SignedRevocationList::builder()
+            .revoke("wrt-unrelated")
+            .version(7)
+            .build(&root_key)
+            .unwrap();
+        let srl_hash = tenuo::srl_commitment_digest(&srl.to_bytes().unwrap());
+        authorizer
+            .set_revocation_list(srl, &root_key.public_key())
+            .unwrap();
+        let (app, mut events) = build_test_app_audited(authorizer);
+
+        // The warrant asks for an approval and none is sent.
+        let warrant = create_gated_warrant(&root_key, &approver_key.public_key());
+        let args: HashMap<String, ConstraintValue> = [(
+            "service".to_string(),
+            ConstraintValue::String("api".to_string()),
+        )]
+        .into();
+        let pop = warrant.sign(&root_key, "deploy", &args).unwrap();
+        let req = Request::builder()
+            .method("POST")
+            .uri("/deploy/api")
+            .header("X-Tenuo-Warrant", encode_warrant_header(&warrant))
+            .header("X-Tenuo-PoP", encode_pop_header(&pop))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        let event = events.try_recv().expect("a deny event");
+        let evidence = event.receipt_evidence.expect("receipt evidence");
+        assert_eq!(evidence.pop_signature, Some(pop.to_bytes()));
+        assert_eq!(
+            evidence.decision_code.as_deref(),
+            Some(tenuo::ErrorCode::ApprovalRequired.name())
+        );
+        assert_eq!(evidence.trust.srl_version, Some(7));
+        assert_eq!(evidence.trust.srl_hash, Some(srl_hash));
+    }
+
     #[tokio::test]
     async fn empty_approval_header_treated_as_absent() {
         let root_key = SigningKey::generate();
@@ -2974,11 +3420,20 @@ routes:
         authorizer: Authorizer,
         tracker: Arc<tenuo::revocation_tracker::RevocationTracker>,
         started_at: std::time::Instant,
-        warmup: Duration,
+        grace: Duration,
     ) -> Router {
+        build_router(tracked_state(authorizer, tracker, started_at, grace), false)
+    }
+
+    fn tracked_state(
+        authorizer: Authorizer,
+        tracker: Arc<tenuo::revocation_tracker::RevocationTracker>,
+        started_at: std::time::Instant,
+        grace: Duration,
+    ) -> Arc<AppState> {
         let config = GatewayConfig::from_yaml(GATEWAY_YAML).unwrap();
         let compiled = CompiledGatewayConfig::compile(config).unwrap();
-        let state = Arc::new(AppState {
+        Arc::new(AppState {
             authorizer: Arc::new(tokio::sync::RwLock::new(authorizer)),
             config: compiled,
             debug_mode: true,
@@ -2988,9 +3443,28 @@ routes:
             metrics: None,
             started_at,
             revocation_tracker: Some(tracker),
-            srl_warmup: warmup,
-        });
-        build_router(state, false)
+            srl_startup_grace: grace,
+            receipt_trust: ReceiptTrustCache::new(),
+        })
+    }
+
+    fn accept_empty_list(
+        tracker: &tenuo::revocation_tracker::RevocationTracker,
+        issuer: &SigningKey,
+    ) {
+        let now = chrono::Utc::now();
+        tracker
+            .accept(
+                tenuo::revocation_tracker::RevocationUpdate {
+                    srl: tenuo::revocation::SignedRevocationList::builder()
+                        .version(1)
+                        .build(issuer)
+                        .unwrap(),
+                    fetched_at: now,
+                },
+                now,
+            )
+            .unwrap();
     }
 
     async fn deploy_request(root_key: &SigningKey, app: Router) -> (StatusCode, Value) {
@@ -3018,6 +3492,121 @@ routes:
         (status, parse_body(resp).await)
     }
 
+    // ----------------------------------------------------------------
+    // A field the decision reads must have one value
+    // ----------------------------------------------------------------
+
+    const TRANSFER_YAML: &str = r#"
+version: "1"
+settings:
+  debug_mode: true
+tools:
+  transfer:
+    description: "Transfer"
+    constraints:
+      account:
+        from: query
+        path: "account"
+        required: true
+      tenant:
+        from: header
+        path: "X-Tenant"
+        required: true
+      amount:
+        from: body
+        path: "amount"
+        required: true
+routes:
+  - pattern: "/transfer"
+    method: ["POST"]
+    tool: "transfer"
+"#;
+
+    /// Send a transfer whose proof covers account a1, tenant t1 and amount 5.
+    async fn transfer_request(query: &str, tenants: &[&str], body: &str) -> (StatusCode, Value) {
+        let root_key = SigningKey::generate();
+        let config = GatewayConfig::from_yaml(TRANSFER_YAML).unwrap();
+        let state = Arc::new(AppState {
+            authorizer: Arc::new(tokio::sync::RwLock::new(
+                Authorizer::new().with_trusted_root(root_key.public_key()),
+            )),
+            config: CompiledGatewayConfig::compile(config).unwrap(),
+            debug_mode: true,
+            audit_tx: None,
+            control_plane_status: None,
+            authorizer_id: Arc::new(tokio::sync::RwLock::new(None)),
+            metrics: None,
+            started_at: std::time::Instant::now(),
+            revocation_tracker: None,
+            srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
+        });
+        let warrant = tenuo::Warrant::builder()
+            .capability("transfer", ConstraintSet::new())
+            .ttl(Duration::from_secs(300))
+            .holder(root_key.public_key())
+            .build(&root_key)
+            .unwrap();
+        let args: HashMap<String, ConstraintValue> = [
+            ("account".to_string(), ConstraintValue::from("a1")),
+            ("tenant".to_string(), ConstraintValue::from("t1")),
+            ("amount".to_string(), ConstraintValue::Integer(5)),
+        ]
+        .into();
+        let pop = warrant.sign(&root_key, "transfer", &args).unwrap();
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(format!("/transfer?{query}"))
+            .header("content-type", "application/json")
+            .header("X-Tenuo-Warrant", encode_warrant_header(&warrant))
+            .header("X-Tenuo-PoP", encode_pop_header(&pop));
+        for tenant in tenants {
+            request = request.header("X-Tenant", *tenant);
+        }
+        let response = build_router(state, false)
+            .oneshot(request.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, parse_body(response).await)
+    }
+
+    #[tokio::test]
+    async fn a_request_with_single_values_is_authorized() {
+        let (status, body) = transfer_request("account=a1", &["t1"], r#"{"amount": 5}"#).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // A repeated parameter that no rule reads is the service's own business.
+        let (status, body) =
+            transfer_request("account=a1&tag=x&tag=y", &["t1"], r#"{"amount": 5}"#).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_repeated_field_the_decision_reads_is_refused() {
+        // Each repeats the checked value beside another one, in either order.
+        for (query, tenants, body) in [
+            ("account=a1&account=other", vec!["t1"], r#"{"amount": 5}"#),
+            ("account=other&account=a1", vec!["t1"], r#"{"amount": 5}"#),
+            ("account=a1", vec!["t1", "other"], r#"{"amount": 5}"#),
+            ("account=a1", vec!["other", "t1"], r#"{"amount": 5}"#),
+            ("account=a1", vec!["t1"], r#"{"amount": 5, "amount": 900}"#),
+            ("account=a1", vec!["t1"], r#"{"amount": 900, "amount": 5}"#),
+            (
+                "account=a1",
+                vec!["t1"],
+                r#"{"amount": 5, "note": {"a": 1, "a": 2}}"#,
+            ),
+        ] {
+            let (status, response) = transfer_request(query, &tenants, body).await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{query} {tenants:?} {body}: {response}"
+            );
+            assert_eq!(response["error"], "ambiguous_request", "{response}");
+        }
+    }
+
     #[test]
     fn srl_max_age_outlasts_long_heartbeat() {
         assert_eq!(srl_max_age(30), Duration::from_secs(300));
@@ -3026,7 +3615,7 @@ routes:
     }
 
     #[test]
-    fn warmup_allows_only_when_never_fetched() {
+    fn startup_grace_covers_only_a_list_never_accepted() {
         let issuer = SigningKey::generate();
         let tracker = tenuo::revocation_tracker::RevocationTracker::with_in_memory_floors(
             vec![issuer.public_key()],
@@ -3053,12 +3642,67 @@ routes:
         assert!(tracker.has_accepted());
         assert!(
             srl_freshness_allows(&tracker, true).is_err(),
-            "stale list must deny even during warm-up"
+            "stale list must deny even during the start-up grace"
         );
     }
 
+    #[test]
+    fn startup_grace_defaults_to_zero_and_is_bounded() {
+        let cli = Cli::try_parse_from(["tenuo-authorizer", "info"]).unwrap();
+        assert_eq!(cli.revocation_startup_grace, 0);
+
+        let cli = Cli::try_parse_from([
+            "tenuo-authorizer",
+            "--revocation-startup-grace",
+            "60",
+            "info",
+        ])
+        .unwrap();
+        assert_eq!(cli.revocation_startup_grace, 60);
+
+        assert!(Cli::try_parse_from([
+            "tenuo-authorizer",
+            "--revocation-startup-grace",
+            "301",
+            "info",
+        ])
+        .is_err());
+    }
+
     #[tokio::test]
-    async fn warmup_never_fetched_allows_request() {
+    async fn no_list_at_start_denies_by_default() {
+        let root_key = SigningKey::generate();
+        let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let tracker = empty_tracker(&root_key.public_key());
+        let app = build_test_app_tracked(
+            authorizer,
+            tracker,
+            std::time::Instant::now(),
+            Duration::ZERO,
+        );
+        let (status, body) = deploy_request(&root_key, app).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"], "revocation_unavailable");
+    }
+
+    #[tokio::test]
+    async fn accepted_list_allows_request() {
+        let root_key = SigningKey::generate();
+        let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
+        let tracker = empty_tracker(&root_key.public_key());
+        accept_empty_list(&tracker, &root_key);
+        let app = build_test_app_tracked(
+            authorizer,
+            tracker,
+            std::time::Instant::now(),
+            Duration::ZERO,
+        );
+        let (status, body) = deploy_request(&root_key, app).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn startup_grace_allows_request_before_first_list() {
         let root_key = SigningKey::generate();
         let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
         let tracker = empty_tracker(&root_key.public_key());
@@ -3074,7 +3718,7 @@ routes:
     }
 
     #[tokio::test]
-    async fn warmup_expired_without_list_denies() {
+    async fn startup_grace_expired_without_list_denies() {
         let root_key = SigningKey::generate();
         let authorizer = Authorizer::new().with_trusted_root(root_key.public_key());
         let tracker = empty_tracker(&root_key.public_key());
@@ -3085,6 +3729,105 @@ routes:
         let (status, body) = deploy_request(&root_key, app).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body["error"], "revocation_unavailable");
+    }
+
+    /// `/ready` holds traffic back while requests would be refused for want
+    /// of a first list; `/health` keeps answering so the process is not killed.
+    #[tokio::test]
+    async fn ready_waits_for_first_revocation_list() {
+        let root_key = SigningKey::generate();
+        let tracker = empty_tracker(&root_key.public_key());
+        let state = tracked_state(
+            Authorizer::new().with_trusted_root(root_key.public_key()),
+            tracker.clone(),
+            std::time::Instant::now(),
+            Duration::ZERO,
+        );
+
+        let (status, body) = get(build_health_router(state.clone()), "/ready").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["status"], "starting", "{body}");
+        let (status, _) = get(build_health_router(state.clone()), "/health").await;
+        assert_eq!(status, StatusCode::OK);
+
+        accept_empty_list(&tracker, &root_key);
+        let (status, body) = get(build_health_router(state), "/ready").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "healthy", "{body}");
+    }
+
+    /// Without a control plane there is no list to wait for. The real
+    /// start-up path builds no tracker, so requests and `/ready` behave as
+    /// before, with or without a list loaded from a file.
+    #[tokio::test]
+    async fn no_control_plane_never_waits_for_a_list() {
+        let root_key = SigningKey::generate();
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("gateway.yaml");
+        std::fs::write(&config_path, GATEWAY_YAML).unwrap();
+        let list_path = dir.path().join("revocations.srl");
+        let list = tenuo::revocation::SignedRevocationList::builder()
+            .version(1)
+            .build(&root_key)
+            .unwrap();
+        std::fs::write(&list_path, list.to_bytes().unwrap()).unwrap();
+
+        for with_list in [false, true] {
+            let mut cli = Cli::try_parse_from([
+                "tenuo-authorizer",
+                "--trusted-keys",
+                &hex::encode(root_key.public_key().to_bytes()),
+                "serve",
+                "--config",
+                config_path.to_str().unwrap(),
+            ])
+            .unwrap();
+            // The test environment must not supply a control plane.
+            cli.connect_token = None;
+            cli.control_plane_url = None;
+            cli.api_key = None;
+            cli.authorizer_name = None;
+            cli.revocation_list = with_list.then(|| list_path.clone());
+            assert_eq!(cli.revocation_startup_grace, 0);
+
+            let (authorizer, version) =
+                build_authorizer(&cli.trusted_keys, &cli.revocation_list).unwrap();
+            let ready = prepare_serve(authorizer, version, &config_path, &cli)
+                .await
+                .unwrap();
+            assert!(!ready.control_plane_enabled);
+            assert!(ready.state.revocation_tracker.is_none());
+
+            let (status, body) = get(build_health_router(ready.state.clone()), "/ready").await;
+            assert_eq!(status, StatusCode::OK, "with_list={with_list}: {body}");
+            let (status, body) =
+                deploy_request(&root_key, build_router(ready.state.clone(), false)).await;
+            assert_eq!(status, StatusCode::OK, "with_list={with_list}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ready_follows_the_startup_grace() {
+        let root_key = SigningKey::generate();
+        let during = tracked_state(
+            Authorizer::new().with_trusted_root(root_key.public_key()),
+            empty_tracker(&root_key.public_key()),
+            std::time::Instant::now(),
+            Duration::from_secs(60),
+        );
+        let (status, _) = get(build_health_router(during), "/ready").await;
+        assert_eq!(status, StatusCode::OK);
+
+        let after = tracked_state(
+            Authorizer::new().with_trusted_root(root_key.public_key()),
+            empty_tracker(&root_key.public_key()),
+            std::time::Instant::now()
+                .checked_sub(Duration::from_secs(120))
+                .unwrap(),
+            Duration::from_secs(60),
+        );
+        let (status, _) = get(build_health_router(after), "/ready").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     // ----------------------------------------------------------------
@@ -3109,7 +3852,8 @@ routes:
             metrics: None,
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
-            srl_warmup: Duration::from_secs(60),
+            srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
         })
     }
 
@@ -3565,7 +4309,8 @@ routes:
             metrics: None,
             started_at: std::time::Instant::now(),
             revocation_tracker: None,
-            srl_warmup: Duration::from_secs(60),
+            srl_startup_grace: Duration::ZERO,
+            receipt_trust: ReceiptTrustCache::new(),
         });
         let app = build_router(state, false);
 

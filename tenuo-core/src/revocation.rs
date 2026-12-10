@@ -74,6 +74,7 @@ pub const MAX_REVOCATION_REQUEST_AGE_SECS: i64 = 300; // 5 minutes
 /// 3. Validates the requestor is authorized (issuer, holder, or control plane)
 /// 4. Rejects stale requests (replay protection)
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RevocationRequest {
     /// The warrant ID to revoke
     pub warrant_id: String,
@@ -272,6 +273,7 @@ impl RevocationRequest {
 
 /// The payload of a signed revocation list.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SrlPayload {
     /// List of revoked warrant IDs
     revoked_ids: Vec<String>,
@@ -310,11 +312,18 @@ struct SrlPayload {
 /// }
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SignedRevocationList {
     payload: SrlPayload,
     signature: Signature,
     #[serde(skip)]
     lookup_cache: Option<HashSet<String>>,
+    // Preserve the installed artifact, including valid alternate CBOR envelopes.
+    #[serde(skip)]
+    source_bytes: Option<std::sync::Arc<[u8]>>,
+    #[cfg(feature = "server")]
+    #[serde(skip)]
+    commitment: std::sync::OnceLock<[u8; 32]>,
 }
 
 impl SignedRevocationList {
@@ -399,6 +408,9 @@ impl SignedRevocationList {
 
     /// Serialize to bytes (CBOR).
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        if let Some(bytes) = &self.source_bytes {
+            return Ok(bytes.to_vec());
+        }
         let mut bytes = Vec::new();
         ciborium::ser::into_writer(self, &mut bytes)
             .map_err(|e| Error::SerializationError(e.to_string()))?;
@@ -409,8 +421,20 @@ impl SignedRevocationList {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let mut srl: Self = ciborium::de::from_reader(bytes)
             .map_err(|e| Error::DeserializationError(e.to_string()))?;
+        srl.source_bytes = Some(bytes.into());
         srl.build_cache();
         Ok(srl)
+    }
+
+    /// Commitment to this exact artifact, cached on the immutable signed list.
+    #[cfg(feature = "server")]
+    pub(crate) fn commitment_digest(&self) -> Result<[u8; 32]> {
+        if let Some(digest) = self.commitment.get() {
+            return Ok(*digest);
+        }
+        let digest = crate::srl_commitment_digest(&self.to_bytes()?);
+        let _ = self.commitment.set(digest);
+        Ok(digest)
     }
 
     /// Decode a standard-base64 CBOR SRL. Fetching the string is the caller's job.
@@ -520,6 +544,9 @@ impl SrlBuilder {
             payload,
             signature,
             lookup_cache,
+            source_bytes: None,
+            #[cfg(feature = "server")]
+            commitment: std::sync::OnceLock::new(),
         })
     }
 }
@@ -613,6 +640,12 @@ mod tests {
         assert!(loaded.is_revoked("tnu_wrt_test1"));
         assert!(loaded.is_revoked("tnu_wrt_test2"));
         assert_eq!(loaded.version(), 42);
+        let cloned = loaded.clone();
+        assert!(std::sync::Arc::ptr_eq(
+            loaded.source_bytes.as_ref().unwrap(),
+            cloned.source_bytes.as_ref().unwrap(),
+        ));
+        assert_eq!(cloned.to_bytes().unwrap(), bytes);
     }
 
     #[test]

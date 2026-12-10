@@ -20,6 +20,31 @@ For developers familiar with other auth systems:
 
 ## Flow
 
+For an installed Python SDK whose `tenuo` command has `warrant issue`, prefer its
+local workspace for setup: `tenuo init --dev`, `key list`, `trust list`, and `doctor`.
+Read `docs/local-cli.md` in the matching checkout. Never print private material
+or hand the deployed agent the issuer or approver private key. Separate
+files under one OS user provide a development loop, not process isolation.
+
+For local declarative issuance, use `tenuo.WarrantTemplate.load(path)` and the
+version 2 YAML syntax in `docs/local-cli.md`. Validate with `tenuo template
+validate --file PATH`. A one-off request adds `kind: warrant-request` and the
+holder's public key path or local name. Treat it as an unsigned proposal. The
+issuer never needs the holder's private key. Compile approval gates and approver
+public keys into the warrant; never use an editable policy as runtime authority.
+
+Use `tenuo warrant issue --template FILE --holder agent` or `--request FILE`
+for local issuance. `--from WARRANT --key agent --request FILE` delegates with
+the parent's holder key, never bypassing native attenuation. Warrant files carry
+the full root-first chain. Inspect with `warrant show`; verify with `warrant
+verify`. Reissue produces a new ID and leaves the old warrant valid until expiry
+or revocation. Never silently select the newest stored warrant for an agent.
+
+`template validate` and `warrant issue` print a review. Resolve its high
+findings, and show the user any `allowed_inputs` from
+`tenuo warrant review --file PATH --json` rather than describing risk yourself.
+
+
 ### Phase 1: Discover Context
 
 Before asking questions, scan the codebase:
