@@ -34,7 +34,17 @@ from tenuo.temporal._headers import (
     tenuo_headers,
 )
 from tenuo.temporal._interceptors import _build_authorizer
-from tenuo.temporal._pop import _normalize_args_for_pop
+from tenuo.temporal._pop import (
+    _active_nexus_serialization_context,
+    _is_nexus_lazy_value,
+    _is_pydantic_model,
+    _is_temporal_raw_value,
+    _jsonable,
+    _normalize_args_for_pop,
+    _prepare_nexus_lazy_value,
+    _unwrap_nexus_lazy_value,
+    _unwrap_temporal_raw_value,
+)
 from tenuo.temporal._state import (
     _current_run_key,
     _store_lock,
@@ -55,6 +65,10 @@ TENUO_NEXUS_TOOL_HEADER = "x-tenuo-tool-name"
 _TENUO_NEXUS_HEADER_ENCODING_V1 = "base64-v1"
 _TENUO_NEXUS_WORKFLOW_ENVELOPE_VERSION = "tenuo-nexus-workflow-envelope/v1"
 _UNSET = object()
+_nexus_verified_ctx: ContextVar[Any] = ContextVar(
+    "tenuo_nexus_verified_ctx",
+    default=None,
+)
 _nexus_verified_request_id: ContextVar[Optional[str]] = ContextVar(
     "tenuo_nexus_verified_request_id",
     default=None,
@@ -108,11 +122,25 @@ def nexus_tool_name(
 def nexus_input_args(input: Any) -> Dict[str, Any]:
     """Normalize a Nexus operation's single input into Tenuo argument fields.
 
-    Dataclass and dict inputs expose their top-level fields as constraintable
-    arguments. Other inputs are represented as ``{"input": value}``.
+    Dataclass, Pydantic model, and dict inputs expose their top-level fields
+    as constraintable arguments. ``temporalio.common.RawValue`` and
+    ``nexusrpc.LazyValue`` inputs (used by dynamic Nexus handlers) are
+    decoded before field extraction. Other inputs are represented as
+    ``{"input": value}``.
     """
+    while _is_temporal_raw_value(input) or _is_nexus_lazy_value(input):
+        if _is_nexus_lazy_value(input):
+            input = _unwrap_nexus_lazy_value(input)
+        else:
+            input = _unwrap_temporal_raw_value(input)
     if _dataclasses.is_dataclass(input) and not isinstance(input, type):
-        raw = _dataclasses.asdict(input)
+        raw = {
+            field.name: getattr(input, field.name)
+            for field in _dataclasses.fields(input)
+        }
+    elif _is_pydantic_model(input):
+        dumped = _jsonable(input, "input")
+        raw = dict(dumped) if isinstance(dumped, Mapping) else {"input": dumped}
     elif isinstance(input, Mapping):
         raw = dict(input)
     else:
@@ -151,7 +179,7 @@ def tenuo_nexus_headers(
     args = nexus_input_args(input)
     raw_headers[TENUO_NEXUS_TOOL_HEADER] = tool_name.encode("utf-8")
     raw_headers[TENUO_ARG_KEYS_HEADER] = ",".join(args.keys()).encode("utf-8")
-    ts = int(time.time()) if timestamp is None else int(timestamp)
+    ts = _workflow_timestamp() if timestamp is None else int(timestamp)
     pop_signature = warrant.sign(signer, tool_name, args, ts)
     raw_headers[TENUO_POP_HEADER] = base64.b64encode(bytes(pop_signature))
     if approvals:
@@ -255,42 +283,61 @@ def verify_nexus_operation(
 ) -> Any:
     """Verify Tenuo headers on a Nexus operation handler context.
 
+    ``ctx`` may be a ``nexusrpc.handler.StartOperationContext``, a
+    ``temporalio.nexus.WorkflowRunOperationContext``, a
+    ``temporalio.nexus.TemporalNexusClient`` / ``temporalio.nexus.Info``
+    (in ``temporalio>=1.38`` ``@temporal_operation`` handlers), or ``None``
+    when ``TenuoNexusOperationInboundInterceptor`` or an active Temporal Nexus
+    operation context is present.
+
     Returns the verified warrant. When ``raise_nexus_error=True``, failures are
     translated to a Nexus ``HandlerError`` with type ``UNAUTHORIZED``.
     """
-    request_id = getattr(ctx, "request_id", None)
-    cached_request_id = _nexus_verified_request_id.get()
-    cached_warrant = _nexus_verified_warrant.get()
-    if (
-        request_id is not None
-        and cached_request_id == str(request_id)
-        and cached_warrant is not None
-    ):
+    ctx = _resolve_nexus_ctx(ctx)
+    ser_triplet = (
+        endpoint or _ctx_endpoint(ctx),
+        service or getattr(ctx, "service", None),
+        _operation_name(operation)
+        if operation is not None
+        else getattr(ctx, "operation", None),
+    )
+    ser_token = _active_nexus_serialization_context.set(ser_triplet)
+    try:
+        request_id = getattr(ctx, "request_id", None)
+        cached_request_id = _nexus_verified_request_id.get()
+        cached_warrant = _nexus_verified_warrant.get()
+        if (
+            request_id is not None
+            and cached_request_id == str(request_id)
+            and cached_warrant is not None
+        ):
+            try:
+                tool_name = _ctx_tool_name(ctx, endpoint, service, operation)
+                args = nexus_input_args(input)
+            except Exception as exc:
+                if raise_nexus_error:
+                    raise _as_nexus_unauthorized(exc) from exc
+                raise
+            if (
+                _nexus_verified_tool_name.get() == tool_name
+                and _nexus_verified_args.get() == args
+            ):
+                return cached_warrant
         try:
-            tool_name = _ctx_tool_name(ctx, endpoint, service, operation)
-            args = nexus_input_args(input)
+            return _verify_nexus_operation(
+                ctx,
+                input,
+                config,
+                endpoint=endpoint,
+                service=service,
+                operation=operation,
+            )
         except Exception as exc:
             if raise_nexus_error:
                 raise _as_nexus_unauthorized(exc) from exc
             raise
-        if (
-            _nexus_verified_tool_name.get() == tool_name
-            and _nexus_verified_args.get() == args
-        ):
-            return cached_warrant
-    try:
-        return _verify_nexus_operation(
-            ctx,
-            input,
-            config,
-            endpoint=endpoint,
-            service=service,
-            operation=operation,
-        )
-    except Exception as exc:
-        if raise_nexus_error:
-            raise _as_nexus_unauthorized(exc) from exc
-        raise
+    finally:
+        _active_nexus_serialization_context.reset(ser_token)
 
 
 def tenuo_nexus_operation(
@@ -308,13 +355,20 @@ def tenuo_nexus_operation(
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 ctx, input = _handler_ctx_and_input(args)
+                if _is_nexus_lazy_value(input):
+                    await _prepare_nexus_lazy_value(input)
+                effective_op = operation or (
+                    None
+                    if _is_dynamic_nexus_operation(fn, input, args)
+                    else fn
+                )
                 verify_nexus_operation(
                     ctx,
                     input,
                     config,
                     endpoint=endpoint,
                     service=service,
-                    operation=operation or fn,
+                    operation=effective_op,
                     raise_nexus_error=True,
                 )
                 return await fn(*args, **kwargs)
@@ -323,14 +377,40 @@ def tenuo_nexus_operation(
 
         @functools.wraps(fn)
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+            if (
+                len(args) == 1
+                and not kwargs
+                and not hasattr(args[0], "headers")
+                and not _is_temporal_nexus_client(args[0])
+            ):
+                op_handler = fn(*args, **kwargs)
+                if _is_nexus_operation_handler(op_handler):
+                    return _wrap_nexus_operation_handler(
+                        op_handler,
+                        config,
+                        endpoint=endpoint,
+                        service=service,
+                        operation=operation
+                        or (
+                            None
+                            if _is_dynamic_nexus_operation(
+                                fn, None, args, wrapper=sync_wrapper
+                            )
+                            else fn
+                        ),
+                    )
+                return op_handler
             ctx, input = _handler_ctx_and_input(args)
+            effective_op = operation or (
+                None if _is_dynamic_nexus_operation(fn, input, args) else fn
+            )
             verify_nexus_operation(
                 ctx,
                 input,
                 config,
                 endpoint=endpoint,
                 service=service,
-                operation=operation or fn,
+                operation=effective_op,
                 raise_nexus_error=True,
             )
             return fn(*args, **kwargs)
@@ -340,14 +420,203 @@ def tenuo_nexus_operation(
     return decorator
 
 
+def _is_nexus_operation_handler(obj: Any) -> bool:
+    """Return ``True`` when *obj* is a ``nexusrpc.handler.OperationHandler``."""
+    if obj is None:
+        return False
+    try:
+        from nexusrpc.handler import OperationHandler  # type: ignore[import-not-found]
+
+        if isinstance(obj, OperationHandler):
+            return True
+    except Exception:
+        pass
+    return callable(getattr(obj, "start", None)) and callable(
+        getattr(obj, "cancel", None)
+    )
+
+
+def _wrap_nexus_operation_handler(
+    op_handler: Any,
+    config: Any,
+    *,
+    endpoint: Optional[str],
+    service: Optional[str],
+    operation: Optional[Any],
+) -> Any:
+    """Wrap an ``OperationHandler.start`` method with Tenuo verification."""
+    if getattr(op_handler, "_tenuo_wrapped_start", False):
+        return op_handler
+    orig_start = op_handler.start
+    wrapped_start = tenuo_nexus_operation(
+        config,
+        endpoint=endpoint,
+        service=service,
+        operation=operation,
+    )(orig_start)
+    setattr(op_handler, "start", wrapped_start)
+    setattr(op_handler, "_tenuo_wrapped_start", True)
+    return op_handler
+
+
+def _is_dynamic_nexus_operation(
+    fn: Any,
+    input: Any,
+    args: Sequence[Any] = (),
+    *,
+    wrapper: Any = None,
+) -> bool:
+    """Return ``True`` when *fn* or *input* represents a dynamic Nexus operation."""
+    if _is_temporal_raw_value(input) or _is_nexus_lazy_value(input):
+        return True
+    try:
+        from nexusrpc import _util as nexusrpc_util  # type: ignore[import-not-found]
+
+        get_factory = getattr(nexusrpc_util, "get_operation_factory", None)
+        is_dynamic = getattr(nexusrpc_util, "is_dynamic_operation_factory", None)
+        if callable(get_factory) and callable(is_dynamic):
+            for candidate in (fn, wrapper):
+                if candidate is None:
+                    continue
+                factory = get_factory(candidate)
+                if factory is not None and bool(is_dynamic(factory)):
+                    return True
+    except Exception:
+        pass
+    if getattr(fn, "__name__", None) == "start" and args and _is_nexus_operation_handler(args[0]):
+        return True
+    return False
+
+
+def _is_temporal_nexus_client(obj: Any) -> bool:
+    """Return ``True`` when *obj* is a ``TemporalNexusClient`` (or duck-typed equivalent)."""
+    if obj is None or hasattr(obj, "headers"):
+        return False
+    try:
+        from temporalio import nexus as temporal_nexus  # type: ignore[import-not-found]
+
+        client_cls = getattr(temporal_nexus, "TemporalNexusClient", None)
+        if isinstance(client_cls, type) and isinstance(obj, client_cls):
+            return True
+    except Exception:
+        pass
+    return hasattr(obj, "client") and callable(getattr(obj, "start_workflow", None))
+
+
+class _OverlayNexusContext:
+    """Combines a backing ``StartOperationContext`` (with ``.headers``) and an overlay."""
+
+    def __init__(self, base: Any, overlay: Any) -> None:
+        self._base = base
+        self._overlay = overlay
+
+    @property
+    def headers(self) -> Any:
+        overlay_headers = getattr(self._overlay, "headers", None)
+        if overlay_headers is not None:
+            return overlay_headers
+        return getattr(self._base, "headers", {})
+
+    def __getattr__(self, name: str) -> Any:
+        val = getattr(self._overlay, name, None)
+        if val is not None:
+            return val
+        return getattr(self._base, name)
+
+
+def _ambient_temporal_nexus_context() -> Any:
+    """Return the active ``StartOperationContext`` from Temporal's Nexus runtime, if any."""
+    try:
+        from temporalio.nexus._operation_context import (  # type: ignore[import-not-found]
+            _TemporalStartOperationContext,
+        )
+
+        tctx = _TemporalStartOperationContext.get()
+        nexus_ctx = getattr(tctx, "nexus_context", None)
+        if nexus_ctx is not None:
+            return nexus_ctx
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_nexus_ctx(ctx: Any) -> Any:
+    """Resolve a Nexus operation context when the handler does not receive ``ctx`` directly.
+
+    In ``temporalio>=1.38``, ``@temporal_operation`` handlers receive
+    ``(self, client: TemporalNexusClient, input: InputT)`` instead of a
+    ``StartOperationContext``. When ``ctx`` does not expose ``.headers``, this
+    helper resolves the active ``StartOperationContext`` from
+    ``TenuoNexusOperationInboundInterceptor`` or Temporal's Nexus operation
+    runtime context.
+    """
+    if ctx is not None and hasattr(ctx, "headers"):
+        return ctx
+
+    base_ctx: Any = None
+    verified_ctx = _nexus_verified_ctx.get()
+    if verified_ctx is not None:
+        ctx_req_id = getattr(ctx, "request_id", None) if ctx is not None else None
+        verified_req_id = getattr(verified_ctx, "request_id", None)
+        if ctx_req_id is None or str(ctx_req_id) == str(verified_req_id):
+            base_ctx = verified_ctx
+
+    if base_ctx is None:
+        base_ctx = _ambient_temporal_nexus_context()
+
+    if base_ctx is None:
+        return ctx
+
+    if ctx is None or _is_temporal_nexus_client(ctx):
+        return base_ctx
+
+    return _OverlayNexusContext(base_ctx, ctx)
+
+
 def _handler_ctx_and_input(args: Sequence[Any]) -> tuple[Any, Any]:
+    # Bound @temporal_operation in temporalio <= 1.37: (self, ctx, client, input)
+    if (
+        len(args) >= 4
+        and hasattr(args[1], "headers")
+        and _is_temporal_nexus_client(args[2])
+    ):
+        return args[1], args[3]
+    # Bound @sync_operation / @workflow_run_operation: (self, ctx, input)
     if len(args) >= 3 and hasattr(args[1], "headers"):
         return args[1], args[2]
+    # Function @temporal_operation in temporalio <= 1.37: (ctx, client, input)
+    if (
+        len(args) >= 3
+        and hasattr(args[0], "headers")
+        and _is_temporal_nexus_client(args[1])
+    ):
+        return args[0], args[2]
+    # Function @sync_operation / @workflow_run_operation: (ctx, input)
     if len(args) >= 2 and hasattr(args[0], "headers"):
         return args[0], args[1]
+    # Bound @temporal_operation in temporalio >= 1.38: (self, client, input)
+    if len(args) >= 3 and _is_temporal_nexus_client(args[1]):
+        resolved = _resolve_nexus_ctx(args[1])
+        if hasattr(resolved, "headers"):
+            return resolved, args[2]
+        raise TenuoContextError(
+            "tenuo_nexus_operation on a (self, client, input) @temporal_operation "
+            "handler requires an active Temporal Nexus operation context or "
+            "TenuoNexusOperationInboundInterceptor on the worker."
+        )
+    # Function @temporal_operation in temporalio >= 1.38: (client, input)
+    if len(args) >= 2 and _is_temporal_nexus_client(args[0]):
+        resolved = _resolve_nexus_ctx(args[0])
+        if hasattr(resolved, "headers"):
+            return resolved, args[1]
+        raise TenuoContextError(
+            "tenuo_nexus_operation on a (client, input) @temporal_operation "
+            "handler requires an active Temporal Nexus operation context or "
+            "TenuoNexusOperationInboundInterceptor on the worker."
+        )
     raise TenuoContextError(
-        "tenuo_nexus_operation expects a handler shaped as (ctx, input) or "
-        "(self, ctx, input)."
+        "tenuo_nexus_operation expects a handler shaped as (ctx, input), "
+        "(self, ctx, input), (self, ctx, client, input), or (self, client, input)."
     )
 
 
@@ -373,6 +642,8 @@ async def tenuo_nexus_signal_workflow(
     Nexus operation/input; include the target workflow id, signal name, and
     signal payload fields in that input when they need policy constraints.
     """
+    if _is_nexus_lazy_value(input):
+        await _prepare_nexus_lazy_value(input)
     verify_nexus_operation(
         ctx,
         input,
@@ -411,6 +682,8 @@ async def tenuo_nexus_query_workflow(
     rpc_timeout: Any = None,
 ) -> Any:
     """Verify a Nexus request, then query a Temporal workflow handle."""
+    if _is_nexus_lazy_value(input):
+        await _prepare_nexus_lazy_value(input)
     verify_nexus_operation(
         ctx,
         input,
@@ -450,6 +723,8 @@ async def tenuo_nexus_execute_update(
     rpc_timeout: Any = None,
 ) -> Any:
     """Verify a Nexus request, then execute a Temporal workflow update."""
+    if _is_nexus_lazy_value(input):
+        await _prepare_nexus_lazy_value(input)
     verify_nexus_operation(
         ctx,
         input,
@@ -490,6 +765,8 @@ async def tenuo_nexus_start_update(
     rpc_timeout: Any = None,
 ) -> Any:
     """Verify a Nexus request, then start a Temporal workflow update."""
+    if _is_nexus_lazy_value(input):
+        await _prepare_nexus_lazy_value(input)
     verify_nexus_operation(
         ctx,
         input,
@@ -535,6 +812,7 @@ def tenuo_forward_nexus_authority(
             "tenuo_forward_nexus_authority requires workflow_id= to bind the "
             "envelope to one backing workflow."
         )
+    ctx = _resolve_nexus_ctx(ctx)
     verify_nexus_operation(
         ctx,
         input,
@@ -647,6 +925,8 @@ async def tenuo_start_nexus_workflow(
             "installed on the handler namespace client."
         )
 
+    if _is_nexus_lazy_value(input):
+        await _prepare_nexus_lazy_value(input)
     verify_nexus_operation(
         ctx,
         input,
@@ -1049,6 +1329,13 @@ def _check_nexus_pop_replay(
 
 def _ctx_request_id(ctx: Any) -> str:
     request_id = getattr(ctx, "request_id", None)
+    if not request_id and ctx is None:
+        try:
+            from temporalio import nexus as temporal_nexus  # type: ignore[import-not-found]
+
+            request_id = getattr(temporal_nexus.info(), "request_id", None)
+        except Exception:
+            request_id = None
     if not request_id:
         raise TenuoContextError(
             "verify_nexus_operation requires ctx.request_id for request-scoped "
@@ -1842,6 +2129,17 @@ def _ctx_tool_name(
     _validate_ctx_endpoint(ctx, endpoint)
     service_name = service or getattr(ctx, "service", None)
     operation_name = operation or getattr(ctx, "operation", None)
+    if (not service_name or not operation_name) and ctx is None:
+        try:
+            from temporalio import nexus as temporal_nexus  # type: ignore[import-not-found]
+
+            info = temporal_nexus.info()
+            if not service_name:
+                service_name = getattr(info, "service", None)
+            if not operation_name:
+                operation_name = getattr(info, "operation", None)
+        except Exception:
+            pass
     if not operation_name:
         raise TenuoContextError(
             "verify_nexus_operation requires operation= when the Nexus handler "

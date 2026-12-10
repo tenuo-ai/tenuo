@@ -141,6 +141,13 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
     _bound_warrant: Optional[Any] = None
     _warrant_chain: Optional[List[Any]] = None
 
+    @classmethod
+    def local(cls, tool, *, path=None, warrant, key="agent", **kwargs):
+        """Protect a tool using an explicit local warrant file and fresh trust data."""
+        from .local_cli.integrations import local_langchain_tool
+
+        return local_langchain_tool(tool, path=path, warrant=warrant, key=key, **kwargs)
+
     def __init__(
         self,
         wrapped: Any,
@@ -283,6 +290,15 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
                 logger.warning("Control plane emission failed for '%s'; audit event lost", self.name, exc_info=True)
         return True
 
+    def _tool_defaults(self, tool_input: Dict[str, Any]) -> Dict[str, Any]:
+        """Values the wrapped tool will use for arguments this call leaves out.
+
+        Recent LangChain fills them in before this check; older releases do not.
+        """
+        from ._defaults import tool_defaults
+
+        return tool_defaults(self.wrapped, tool_input)
+
     def _run_enforcement(self, tool_input: Dict[str, Any], bound_warrant: "BoundWarrant") -> None:
         """Run enforce_tool_call and handle the result (sync)."""
         result = enforce_tool_call(
@@ -292,10 +308,11 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
             allowed_tools=get_allowed_tools_context(),
             schemas=self._schemas,
             require_constraints=self.strict,
-            trusted_roots=resolve_trusted_roots(getattr(self, "_trusted_roots", None)),
+            trusted_roots=self._enforcement_roots(),
             approval_handler=getattr(self, "_approval_handler", None),
             approvals=getattr(self, "_approvals", None),
             warrant_chain=self._presented_parents(),
+            defaults=self._tool_defaults(tool_input),
         )
         self._emit_and_check(result, bound_warrant, tool_input)
 
@@ -308,12 +325,17 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
             allowed_tools=get_allowed_tools_context(),
             schemas=self._schemas,
             require_constraints=self.strict,
-            trusted_roots=resolve_trusted_roots(getattr(self, "_trusted_roots", None)),
+            trusted_roots=self._enforcement_roots(),
             approval_handler=getattr(self, "_approval_handler", None),
             approvals=getattr(self, "_approvals", None),
             warrant_chain=self._presented_parents(),
+            defaults=self._tool_defaults(tool_input),
         )
         self._emit_and_check(result, bound_warrant, tool_input)
+
+    def _enforcement_roots(self) -> Optional[List[Any]]:
+        """Trusted roots for this call: the tool's own, else the configured ones."""
+        return resolve_trusted_roots(getattr(self, "_trusted_roots", None))
 
     def _presented_parents(self) -> Optional[List[Any]]:
         """Parents for enforcement: the explicit warrant_chain, else chain_scope()."""
@@ -340,7 +362,7 @@ class TenuoTool(BaseTool):  # type: ignore[misc]
                 result.denial_reason or "authorization denied",
             )
         else:
-            log_authorization_success(bound_warrant, self.name, tool_input)
+            log_authorization_success(str(getattr(bound_warrant, "id", "")), self.name, tool_input)
 
     def _check_authorization(self, tool_input: Dict[str, Any]) -> None:
         """Synchronous authorization check before tool execution."""

@@ -1,6 +1,6 @@
 [package]
 name = "tenuo"
-version = "0.3.9"
+version = "0.3.10"
 edition = "2021"
 authors = ["Tenuo Contributors"]
 description = "Task-scoped authorization for AI agents: signed warrants that constrain tools and arguments, narrow on delegation, and verify offline. Rust core of Tenuo."
@@ -44,6 +44,11 @@ aat-jws = []
 # second algorithm Section 9.11 of the draft recommends. Adds the p256
 # dependency. An enforcement point still has to permit ES256 by name.
 aat-es256 = ["aat-jws", "dep:p256"]
+# ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) for AAT and PoP JWT
+# signatures, with the JOSE identifiers and AKP key type of RFC 9964. Adds
+# the ml-dsa dependency. An enforcement point still has to permit each
+# parameter set by name.
+aat-ml-dsa = ["aat-jws", "dep:ml-dsa"]
 # Guarded file open. Subpath stays lexical; this feature pins a local jail
 # and opens the authorized argument through path_jail. Unix only at runtime.
 filesystem = ["sdk", "dep:path_jail"]
@@ -112,6 +117,7 @@ ed25519-dalek = { version = "3.0", features = ["rand_core", "serde", "batch", "p
 rand = "0.10"
 sha2 = "0.11"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"], optional = true }
+ml-dsa = { version = "0.1.2", default-features = false, optional = true }
 subtle = "2.6"  # Constant-time comparison for secrets
 secrecy = { version = "0.10", features = ["serde"] }
 zeroize = "1.7"
@@ -215,6 +221,11 @@ required-features = ["aat-jws"]
 name = "aat_es256"
 path = "tests/aat_es256.rs"
 required-features = ["aat-es256"]
+
+[[test]]
+name = "aat_ml_dsa"
+path = "tests/aat_ml_dsa.rs"
+required-features = ["aat-ml-dsa"]
 
 [[test]]
 name = "filesystem_guard"

@@ -118,7 +118,7 @@ from tenuo import SigningKey, configure, mint, Capability, Subpath
 from tenuo.mcp import SecureMCPClient
 
 key = SigningKey.generate()
-configure(issuer_key=key)
+configure(issuer_key=key, trusted_roots=[key.public_key])
 
 # Print the public key for the server
 print("TENUO_ISSUER_PUB=" + bytes(key.public_key_bytes()).hex())
@@ -220,7 +220,7 @@ from tenuo.mcp import SecureMCPClient
 from tenuo import configure, mint, Capability, Subpath, SigningKey
 
 key = SigningKey.generate()
-configure(issuer_key=key)
+configure(issuer_key=key, trusted_roots=[key.public_key])
 
 # Stdio (local subprocess)
 async with SecureMCPClient("python", ["server.py"], inject_warrant=True) as client:
@@ -339,6 +339,53 @@ async with MultiServerMCPClient({
 > **Note**: `SecureMCPClient` is Tenuo's own MCP client (Pattern 2).
 > It is _not_ interchangeable with LangChain's `MultiServerMCPClient`.
 > Use `guard_tools()` to protect LangChain adapter tools.
+
+### Pattern 5: Gateway in Front of a Server You Don't Change
+
+For a server you can't add middleware to (a third-party server, another
+language, a container image), run `tenuo mcp gateway` in front of it. Clients
+connect to the gateway; it verifies every tool call against your trusted roots
+exactly as Pattern 1 does, forwards the allowed ones, and passes tool names and
+schemas through unchanged.
+
+```bash
+pip install "tenuo[fastmcp]"
+tenuo mcp gateway http://internal-server:8000/mcp \
+    --root <root public key, hex or base64> \
+    --listen 0.0.0.0:8080 \
+    --key gateway.key --receipts receipts.jsonl
+```
+
+- The gateway trusts roots, not agents: a delegated child warrant verifies
+  because its chain ends at the root and can only narrow.
+- With `--receipts`, every decision over a presented warrant (allowed or
+  refused) is signed with the gateway's own key (`--key`, created if missing)
+  and appended to the file. Check it with `tenuo receipt chain receipts.jsonl`.
+- Put the upstream where only the gateway can reach it (a private network or
+  loopback). Otherwise callers can skip the gateway.
+- The gateway keeps the caller's warrant and proof to itself: it removes them
+  from the request it forwards, and passes other request metadata through.
+- The gateway always enforces, whatever mode the SDK is configured with in the
+  process that embeds it.
+- An identical signed request is accepted again until its proof expires. Pass
+  `--refuse-replays` in front of tools that change things; two identical calls
+  within 30 seconds are then refused too.
+- With `--receipts`, the gateway tries to write an allowed call's receipt before
+  it forwards the call. A failed write does not stop the call: it is logged, the
+  receipt stays in memory and is retried with the next call, and it is lost if
+  the process exits first.
+
+With a [local workspace](local-cli.md), pass `--home` instead of `--root`. The
+gateway reads trusted issuers and the signed revocation list from the workspace
+on every call, so `tenuo trust add` and `tenuo revocations add` take effect
+without a restart, and `--key NAME` signs receipts with a workspace key:
+
+```bash
+tenuo mcp gateway http://internal-server:8000/mcp --home --key gateway
+```
+
+From Python, `tenuo.mcp.gateway.create_gateway(upstream, trusted_roots=[...])`
+returns the FastMCP server, for embedding or other transports.
 
 ---
 

@@ -5,6 +5,17 @@ description: Audit, explain, or compare existing Tenuo warrants and delegation c
 
 # Tenuo Warrant Auditor
 
+For local inspection with the `tenuo` command, start from
+`tenuo warrant review --file PATH --json` (a warrant or a YAML template): it
+explains each argument's constraint, lists findings, and reports attack inputs
+that the native constraint check actually allows. Report those inputs as
+measured; don't re-derive constraint semantics by reading them, and treat an
+empty finding list as "no known pattern matched", not as safe. It decodes
+without verifying. `warrant show` decodes; `warrant verify` separately checks
+signatures, trust, expiry and the installed signed revocation list. `warrant
+list` inventories local files, not all issued grants. Never print private keys
+while inspecting identity or authority.
+
 Help security engineers and CISOs understand what tenuo warrants authorize, assess blast radius, review delegation chains, and flag security risks — all explained in the access control language they already know.
 
 **Announce at start:** "I'm using the tenuo-audit skill to review your warrants and assess authorization risk."

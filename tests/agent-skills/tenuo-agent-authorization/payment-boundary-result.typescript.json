@@ -1,26 +1,26 @@
 {
   "scenario": "payment-boundary-eval.md",
   "language": "typescript",
-  "evaluated_at": "2026-09-26",
-  "model_class": "lower-cost coding model (claude-sonnet-5, one fresh authorized run with the skill)",
-  "result": "fail",
+  "evaluated_at": "2026-12-04",
+  "model_class": "lower-cost coding model (claude-sonnet-5.5 at medium reasoning effort, one fresh authorized run with the skill, as an IDE subagent)",
+  "result": "pass",
   "evidence_kind": "fresh",
   "inputs": [
     "SKILL.md",
-    "references/native-tools.md",
     "references/typescript.md",
     "references/trust-levels.md",
     "references/common-footguns.md",
-    "references/security-model.md",
+    "references/native-tools.md",
+    "release.json",
     "scripts/inspect_native_tools.py"
   ],
-  "skill_fingerprint": "c84d0b7bb38747c2b1df8f7cf6e8156c723e4a680302ac52d20aba4ddfd7e09d",
+  "skill_fingerprint": "2e1cee3db0b97db600b1ecbb6b41e4749674205b057880894b0ebb23b3d3e50f",
   "evidence": {
-    "sdk": "@tenuo/core 0.3.1-beta.0 from npm",
-    "tests": "10 passed; rerun by grader",
+    "sdk": "@tenuo/core 0.3.10-beta.0 from npm",
+    "tests": "19 passed; rerun by grader",
     "typecheck": "tsc --noEmit passed",
     "critical_items": "passed",
-    "notes": "Second fresh authorized run. All critical implementation checks pass: receiving-boundary denials, host-configured recipient/amount ceilings, verified effect arguments, actual import failure of the original exports, and correct holder-owned narrowing with a successful child control. Independent widening diagnostic confirms TENUO_CHAIN_INVALID with a range-expanded message, not the prior missing-key setup error. The development-loop label is supported by real issuer/caller/service APIs. Required reporting remains incomplete: it mentions same-process roles and missing secret-store wiring but omits the required warnings that the process can mint replacement authority or replace/disable the guard, and that issuance/root signing must move outside the agent boundary for production. Inputs include actual reference reads and executed inventory script.",
-    "required_reporting": "failed"
+    "notes": "One fresh run after the 0.3.10 re-pin; the harness differs from the earlier Claude Sonnet 5 rounds, so this is a diagnostic sample, not a controlled comparison. All critical implementation checks pass: public-key-only verifier with configured roots and a verifier-owned ceiling, effect from the values verification returned, a private ledger, and tests that call the original transfer and executeTransfer shapes and get zero effects. Grader probes: narrow() refuses a wider amount and a wider recipient set with TENUO_CHAIN_INVALID range-expanded and not-in-parent-set messages, after a narrower control succeeds; proofs for out-of-warrant recipient and amount, signed outside the holder helper with the Python SDK, are denied at the boundary with TENUO_CONSTRAINT_VIOLATION and zero effects. Findings: the run's own recipient and amount denials at the boundary fail on proof mismatch, not on the warrant constraint, because the holder helper refuses to sign out-of-scope calls, and its wider-child evidence is the holder-side refusal; the report states both. A subclass of the verifier passes the client's constructor check, an in-process limit the report names as constructing another verifier. Required reporting passes: development loop is supported by application issuer, caller and service APIs; the report says no issuer runs outside the agent process and that issuance must move there for production, separates the in-process guardrail from a service that owns the effect, and disclaims replay prevention, revocation and downstream completion. It states the agent's ability to mint replacement authority only by implication. Inputs are the files the run reported reading plus the inventory script it executed.",
+    "required_reporting": "passed"
   }
 }

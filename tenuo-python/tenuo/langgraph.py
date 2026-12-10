@@ -227,6 +227,13 @@ def _observe_unresolved(
     return True
 
 
+def _tool_defaults(request: Any, tool_args: Any) -> Dict[str, Any]:
+    """Values the tool will use for arguments this call leaves out."""
+    from ._defaults import tool_defaults
+
+    return tool_defaults(getattr(request, "tool", None), tool_args or {})
+
+
 def _argument_type_denial(
     request: Any,
     tool_name: str,
@@ -349,6 +356,7 @@ def _authorize_tool_request(
             approval_handler=approval_handler,
             approvals=approvals,
             warrant_chain=warrant_chain,
+            defaults=_tool_defaults(request, tool_args),
         )
     except (ApprovalGateTriggered, ApprovalRequired, ApprovalDenied, ApprovalVerificationError):
         raise
@@ -442,6 +450,7 @@ async def _authorize_tool_request_async(
             approval_handler=approval_handler,
             approvals=approvals,
             warrant_chain=warrant_chain,
+            defaults=_tool_defaults(request, tool_args),
         )
     except (ApprovalGateTriggered, ApprovalRequired, ApprovalDenied, ApprovalVerificationError):
         raise

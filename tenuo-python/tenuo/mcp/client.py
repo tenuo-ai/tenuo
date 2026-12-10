@@ -13,6 +13,7 @@ import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, Callable, Dict, List, Literal, Optional, Union
 
+from .._defaults import extracted_defaults, schema_defaults
 from .._enforcement import EnforcementResult, enforce_tool_call_async
 from ..meta import argument_json, signed_arguments
 from ..approval import ApprovalHandler
@@ -324,6 +325,13 @@ class SecureMCPClient:
                     # No existing config, just register MCP
                     tenuo_configure(mcp_config=self.compiled_config)
 
+    @classmethod
+    def local(cls, *, path=None, warrant, key="agent", **kwargs):
+        """Connect with a warrant, key and trust reloaded from a local workspace before each call."""
+        from ..local_cli.integrations import local_mcp_client
+
+        return local_mcp_client(path=path, warrant=warrant, key=key, **kwargs)
+
     async def __aenter__(self):
         """Connect to MCP server."""
         await self.connect()
@@ -503,6 +511,19 @@ class SecureMCPClient:
                 )
                 raise
 
+    def _tool_defaults(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Values the listed tool will use for arguments this call leaves out."""
+        for tool in self._tools or ():
+            if getattr(tool, "name", None) == tool_name:
+                return self._checked_names(tool_name, schema_defaults(tool_input_schema(tool), arguments))
+        return {}
+
+    def _checked_names(self, tool_name: str, defaults: Dict[str, Any]) -> Dict[str, Any]:
+        """Name each default as the warrant does: by extracted field when a config maps arguments."""
+        if defaults and self.compiled_config:
+            return extracted_defaults(self.compiled_config, tool_name, defaults)
+        return defaults
+
     async def get_tools(self) -> List[MCPTool]:
         """
         Get available MCP tools.
@@ -619,6 +640,7 @@ class SecureMCPClient:
             bound_warrant=bound_warrant,
             # Dry run: nothing executes, so nothing is consumed.
             consumption_store=False,
+            defaults=self._tool_defaults(tool_name, pop_args),
         )
 
         if self._control_plane is not None:
@@ -801,11 +823,15 @@ class SecureMCPClient:
 
         # Authorize locally if warrant context is enabled
         if warrant_context:
-            if not is_configured():
-                raise ConfigurationError("Tenuo not configured. Call configure() first or use warrant_context=False")
+            from ..runtime import get_runtime
+
+            runtime = get_runtime()
+            if not is_configured() and runtime is None:
+                raise ConfigurationError("Tenuo not configured. Supply a Runtime or call configure() first")
 
             from ..bound_warrant import BoundWarrant
             from ..config import resolve_trusted_roots
+            from ..decorators import chain_scope
 
             w = warrant_scope()
             k = key_scope()
@@ -835,12 +861,14 @@ class SecureMCPClient:
                 pop_args=pop_args,
                 constraint_args=constraint_args,
                 bound_warrant=bw,
-                trusted_roots=resolve_trusted_roots(),
+                trusted_roots=list(runtime.trusted_roots) if runtime is not None else resolve_trusted_roots(),
+                warrant_chain=chain_scope(),
                 approval_handler=self._approval_handler,
                 approvals=approvals,
                 # With the warrant sent, the server is the enforcement point
                 # that consumes. Without it, this check is the only one.
                 consumption_store=False if injection_mode != "none" else None,
+                defaults=self._tool_defaults(tool_name, pop_args),
             )
             if self._control_plane is not None:
                 try:
@@ -923,6 +951,7 @@ class SecureMCPClient:
                     consumption_store=(
                         False if _warrant_injection_mode(self.inject_warrant) != "none" else None
                     ),
+                    defaults=self._checked_names(tool_name, schema_defaults(input_schema, pop_args)),
                 )
                 if self._control_plane is not None:
                     try:

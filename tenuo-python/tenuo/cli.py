@@ -2,21 +2,22 @@
 Tenuo CLI Tools.
 
 Commands:
-    tenuo init        - Initialize a new Tenuo project
-    tenuo mint        - Create a test warrant
-    tenuo decode      - Decode and inspect a warrant
-    tenuo validate    - Check if a tool call would be authorized (expiry, tool, constraints)
+    tenuo init        - Create the local workspace (--dev adds development keys)
+    tenuo key, trust, revocations - Manage workspace keys, trusted issuers and revocations
+    tenuo template    - Create, validate or show a YAML warrant template
+    tenuo warrant     - Issue, show, check, verify, revoke, reissue or list warrants
+    tenuo receipt     - Verify signed authorization receipts
+    tenuo mcp gateway - Verify tool calls in front of an MCP server
     tenuo discover    - Analyze logs and generate capability definitions
     tenuo doctor      - Check installation and optional remote A2A agent
     tenuo version     - Print package versions
-    tenuo helper      - Quick reference for common commands
 
 Usage:
-    tenuo init
-    tenuo mint --tool read_file --tool search --ttl 1h
-    tenuo decode <warrant_base64>
-    tenuo validate <warrant> --tool read_file --args '{"path": "/data/x.txt"}'
-    tenuo discover --input audit.log --output capabilities.yaml
+    tenuo init --dev
+    tenuo warrant issue --template orders.yaml --holder agent --out agent.warrant
+    tenuo warrant show agent.warrant
+    tenuo warrant check agent.warrant --tool read_file --args '{"path": "/data/x.txt"}'
+    tenuo discover --input audit.log --output orders.yaml
 """
 
 import argparse
@@ -26,13 +27,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
-
-def _warrant_tools_list(warrant: Any) -> List[str]:
-    """Return authorized tool names; empty if issuer warrant or missing tools."""
-    tools = getattr(warrant, "tools", None)
-    if tools is None:
-        return []
-    return list(tools)
+from .local_cli.files import meant_as_path, names_a_file, read_if_file
 
 
 def format_cli_version_line() -> str:
@@ -67,7 +62,7 @@ def print_cli_version_detail() -> None:
         import tenuo_core
 
         cv = getattr(tenuo_core, "__version__", None)
-        print(f"tenuo-core (Rust extension): {cv or '(no __version__ attribute)'}")
+        print(f"tenuo-core (Rust extension): {cv or 'loaded, same version as the SDK'}")
     except ImportError as e:
         print(f"tenuo-core (Rust extension): not available ({e})")
 
@@ -79,39 +74,10 @@ def print_cli_version_detail() -> None:
         print("temporalio: (not installed)")
 
 
-def print_cli_helper() -> None:
-    """Short cheat sheet for the CLI."""
-    print(
-        """
-Tenuo CLI — common commands
-===========================
-
-  Project setup
-    tenuo init                        # Dev root key → .env + tenuo_config.py
-
-  Warrants
-    tenuo mint --tool search --ttl 1h # Needs TENUO_ROOT_KEY (from init)
-    tenuo decode <warrant_b64>        # Inspect one warrant or stack
-    tenuo validate <warrant_b64> -t TOOL -a '{"path":"/data/x.txt"}'
-
-  Logs → capability sketch
-    tenuo discover -i audit.jsonl -o caps.yaml
-
-  Environment
-    tenuo doctor                      # Core import, constraints, env vars
-    tenuo doctor --server https://... # A2A agent card + Tenuo extension
-    tenuo version                     # SDK / core / optional temporalio
-
-  Docs: https://tenuo.ai/quickstart
-  Repo: https://github.com/tenuo-ai/tenuo
-""".strip()
-    )
-
-
 def discover_capabilities(
     log_file: Optional[str] = None,
     log_lines: Optional[List[str]] = None,
-    output_format: str = "yaml",
+    output_format: str = "template",
 ) -> str:
     """
     Analyze audit logs and generate capability definitions.
@@ -122,7 +88,9 @@ def discover_capabilities(
     Args:
         log_file: Path to audit log file (JSON lines format)
         log_lines: List of log lines (alternative to file)
-        output_format: "yaml" or "python"
+        output_format: "template" (a YAML warrant template that
+            ``tenuo warrant issue --template`` accepts), "python" (builder code)
+            or "yaml" (the older capability list, which no command reads)
 
     Returns:
         Generated capability definitions
@@ -152,6 +120,9 @@ def discover_capabilities(
 
         if tool and "authorization" in event_type.lower():
             tool_calls[tool].append(constraints)
+
+    if output_format == "template":
+        return _format_as_template(tool_calls)
 
     # Analyze and generate capabilities
     capabilities = _analyze_tool_calls(tool_calls)
@@ -286,6 +257,118 @@ def _format_as_yaml(capabilities: Dict[str, Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _template_constraint(values: List[Any]) -> Any:
+    """Warrant-template syntax for the recorded values, in a form the template reader accepts.
+
+    The reader refuses a few values in some forms (an exact string holding a
+    NUL, for one). The proposal is compiled here, and one that is refused falls
+    back to a one-item list and then to ``any``, so one unusual argument never
+    stops a draft from being written.
+    """
+    from tenuo.warrant_template import compile_constraint
+
+    proposal = _propose_constraint(values)
+    fallbacks = [proposal]
+    if isinstance(proposal, (str, dict)) and len(set(map(repr, values))) == 1 and isinstance(values[0], str):
+        fallbacks.append([values[0]])
+    for candidate in fallbacks:
+        try:
+            compile_constraint(candidate)
+            return candidate
+        except Exception:
+            continue
+    return "any"
+
+
+def _propose_constraint(values: List[Any]) -> Any:
+    """Warrant-template syntax for the values one argument was called with.
+
+    One value is matched exactly, a few strings become a list, absolute paths
+    under one directory become a subpath, and several numbers become a range.
+    Anything a template cannot pin (nulls, lists, objects, mixed types, numbers
+    it cannot hold exactly, many unrelated strings) is left as ``any`` for the
+    reviewer to tighten.
+    """
+    import math
+
+    from tenuo.warrant_template import compile_constraint, expanded_constraint
+
+    if not values or any(v is None for v in values):
+        return "any"
+    if all(isinstance(v, str) for v in values):
+        distinct = sorted(set(values))
+        if len(distinct) == 1:
+            only = distinct[0]
+            return only if expanded_constraint(only) == {"exact": only} else {"exact": only}
+        prefix = _find_common_prefix(distinct)
+        # Only a shared absolute directory is generalised, as a subpath, which
+        # resolves "..". A shared word such as "customer-" would admit every
+        # other customer, and a relative glob would admit "dir/../elsewhere".
+        if len(prefix) > 3 and prefix.startswith("/") and prefix.endswith("/"):
+            subpath = {"subpath": prefix.rstrip("/")}
+            try:
+                covers = all(compile_constraint(subpath).matches(value) for value in distinct)
+            except Exception:
+                covers = False
+            if covers:
+                return subpath
+        return distinct if len(distinct) <= 10 else "any"
+    if all(isinstance(v, bool) for v in values):
+        seen = sorted(set(values))
+        return seen[0] if len(seen) == 1 else seen
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+        limit = (1 << 53) - 1
+        if not all(abs(v) <= limit if isinstance(v, int) else math.isfinite(v) and abs(v) <= limit for v in values):
+            return "any"
+        low, high = min(values), max(values)
+        if low == high:
+            # One value was seen, so pin it, as one string is pinned.
+            return low
+        if all(isinstance(v, int) for v in values):
+            return f"{low}..{high}"
+        return {"range": {"min": low, "max": high}}
+    return "any"
+
+
+def _format_as_template(tool_calls: Dict[str, List[Dict[str, Any]]]) -> str:
+    """A YAML warrant template covering every recorded call."""
+    import yaml
+
+    from tenuo.warrant_template import WarrantTemplate
+
+    if not tool_calls:
+        raise ValueError("no authorization events with a tool name were found in the log")
+    capabilities: Dict[str, Dict[str, Any]] = {}
+    for tool, calls in sorted(tool_calls.items()):
+        seen: Dict[str, List[Any]] = defaultdict(list)
+        for call in calls:
+            for field, value in (call or {}).items():
+                seen[field].append(value)
+        capabilities[tool] = {}
+        for field, values in sorted(seen.items()):
+            constraint = _template_constraint(values)
+            # An argument some calls left out is optional: a call may omit it, and
+            # the constraint applies whenever it is supplied.
+            capabilities[tool][field] = {"optional": constraint} if len(values) < len(calls) else constraint
+    document = {"version": 2, "name": "discovered", "ttl": "30m", "capabilities": capabilities}
+    WarrantTemplate(document)  # refuse to print a template that would not load
+    from tenuo.local_cli.files import StrictLoader
+
+    body = yaml.safe_dump(document, sort_keys=False)
+    if yaml.load(body, Loader=StrictLoader) != document:
+        # What is written must read back as the same values, or the draft would pin something else.
+        raise ValueError("the draft does not read back as the values that were recorded")
+    total = sum(len(calls) for calls in tool_calls.values())
+    header = (
+        "# Generated by: tenuo discover\n"
+        f"# From {total} recorded call(s) to {len(tool_calls)} tool(s). It allows what was seen, so\n"
+        "# tighten anything left as `any` before issuing:\n"
+        "#   tenuo template validate --file THIS_FILE\n"
+        "#   tenuo warrant issue --template THIS_FILE --holder agent\n"
+    )
+    return header + body
+
+
 def _format_as_python(capabilities: Dict[str, Dict[str, Any]]) -> str:
     """Format capabilities as Python code."""
     lines = [
@@ -308,370 +391,43 @@ def _format_as_python(capabilities: Dict[str, Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def parse_kv_args(args: List[str]) -> Dict[str, Any]:
-    """
-    Parse key=value arguments.
-
-    Args:
-        args: List of "key=value" strings
-
-    Returns:
-        Dict of parsed arguments with auto-typed values
-    """
-    result: Dict[str, Any] = {}
-
-    for arg in args:
-        if "=" not in arg:
-            continue
-        key, value = arg.split("=", 1)
-
-        # Auto-type conversion
-        if value.lower() == "true":
-            result[key] = True
-        elif value.lower() == "false":
-            result[key] = False
-        elif value.isdigit():
-            result[key] = int(value)
-        else:
-            try:
-                result[key] = float(value)
-            except ValueError:
-                result[key] = value
-
-    return result
-
-
-def verify_warrant(warrant_str: str, tool: str, args: Dict[str, Any]) -> bool:
-    """
-    Verify if a warrant authorizes a tool call.
-
-    Prints verification result and details.
-
-    Args:
-        warrant_str: Base64-encoded warrant
-        tool: Tool name to verify
-        args: Tool arguments
-
-    Returns:
-        True if authorized, False otherwise
-    """
-    try:
-        from tenuo_core import Warrant
-
-        warrant = Warrant(warrant_str)
-
-        print(f"Verifying warrant for tool: {tool}")
-        print(f"  Warrant ID: {warrant.id}")
-        allowed_tools = _warrant_tools_list(warrant)
-        tools_display = ", ".join(allowed_tools) if allowed_tools else "(none — not an execution warrant)"
-        print(f"  Tools: {tools_display}")
-
-        # Check expiry
-        if warrant.is_expired():
-            print("  ❌ DENIED: Warrant has expired")
-            return False
-
-        # Check tool in warrant
-        if tool not in allowed_tools:
-            print(f"  ❌ DENIED: Tool '{tool}' not in allowed tools: {allowed_tools}")
-            return False
-
-        # Constraint check (diagnostic API; PoP / full Authorizer chain not applied here)
-        if hasattr(warrant, "check_constraints"):
-            bad = warrant.check_constraints(tool, args)
-            if bad is not None:
-                print("  ❌ DENIED: Arguments do not satisfy constraints")
-                print(f"  {bad}")
-                return False
-
-        print("  ✅ AUTHORIZED")
-        return True
-
-    except Exception as e:
-        print(f"  ❌ ERROR: {e}")
-        return False
-
-
-def print_rich_warrant(warrant) -> bool:
-    """
-    Print warrant using rich if available.
-    Returns True if rich output was used, False otherwise.
-    """
-    try:
-        from rich.console import Console  # type: ignore[import-not-found]
-        from rich.panel import Panel  # type: ignore[import-not-found]
-        from rich.table import Table  # type: ignore[import-not-found]
-        from rich.text import Text  # type: ignore[import-not-found]
-        from rich.tree import Tree  # type: ignore[import-not-found]
-    except ImportError:
-        return False
-
-    console = Console()
-
-    # Root node
-    status_icon = "❌" if warrant.is_expired() else "✅"
-    term_icon = "🛑" if warrant.is_terminal() else "➡️"  # noqa: F841
-
-    root_text = Text(
-        f"{status_icon} Warrant {warrant.id[:8]}... ", style="bold green" if not warrant.is_expired() else "bold red"
-    )
-    root_text.append(f"({warrant.warrant_type}) ", style="yellow")
-    if warrant.is_expired():
-        root_text.append("[EXPIRED] ", style="red reverse")
-    if warrant.is_terminal():
-        root_text.append("[TERMINAL]", style="blue reverse")
-
-    tree = Tree(root_text)
-
-    # Tools Table
-    table = Table(title="Authorized Tools", show_header=True, header_style="bold magenta")
-    table.add_column("Tool", style="cyan")
-    table.add_column("Constraints", style="green")
-
-    caps_dict = warrant.capabilities
-    tools_list = _warrant_tools_list(warrant)
-    if caps_dict:
-        for tool_name, constraints in caps_dict.items():
-            const_str = ", ".join([f"{k}={v}" for k, v in constraints.items()]) if constraints else "*"
-            table.add_row(tool_name, const_str)
-    elif tools_list:
-        for tool_name in tools_list:
-            table.add_row(tool_name, "All allowed (or unknown)")
-    else:
-        table.add_row("(none)", "Issuer warrant or no execution tools")
-
-    tree.add(table)
-
-    # Metadata
-    meta = tree.add("Metadata")
-    if hasattr(warrant, "ttl_seconds"):
-        meta.add(f"TTL remaining (approx): {warrant.ttl_seconds()}s")
-    elif hasattr(warrant, "ttl_remaining"):
-        meta.add(f"TTL: {warrant.ttl_remaining}")
-    meta.add(f"Expires: {warrant.expires_at()}")
-    if warrant.parent_hash:
-        meta.add(f"Parent: {warrant.parent_hash[:16]}...")
-
-    console.print(Panel(tree, title="Tenuo Authority Inspector", border_style="green"))
-    return True
-
-
-def print_warrant_stack(warrants) -> None:
-    """
-    Print a warrant chain with delegation flow (plain text).
-    """
-    print(f"=== Warrant Chain ({len(warrants)} warrants) ===\n")
-
-    for i, warrant in enumerate(warrants):
-        if i == 0:
-            prefix = "🌳 ROOT"
-        elif i == len(warrants) - 1:
-            prefix = "🍃 LEAF"
-        else:
-            prefix = f"📄 LEVEL {i}"
-
-        status = "❌ EXPIRED" if warrant.is_expired() else "✅ VALID"
-        print(f"{prefix}: {warrant.id[:16]}... {status}")
-        print(f"  Type: {warrant.warrant_type}")
-        tools_list = _warrant_tools_list(warrant)
-        print(f"  Tools: {', '.join(tools_list) if tools_list else '(none)'}")
-
-        if i < len(warrants) - 1:
-            print("  ↓ delegates to ↓")
-        print()
-
-    print(f"Active warrant: {warrants[-1].id[:16]}...")
-    print("\n(Tip: Install 'rich' for a nicer visualization: uv pip install rich)")
-
-
-def print_rich_warrant_stack(warrants) -> bool:
-    """
-    Print warrant stack using rich if available.
-    Returns True if rich output was used, False otherwise.
-    """
-    try:
-        from rich.console import Console  # type: ignore[import-not-found]
-        from rich.panel import Panel  # type: ignore[import-not-found]
-        from rich.text import Text  # type: ignore[import-not-found]
-        from rich.tree import Tree  # type: ignore[import-not-found]
-    except ImportError:
-        return False
-
-    console = Console()
-
-    # Build tree from root to leaf
-    root_warrant = warrants[0]
-    root_status = "❌" if root_warrant.is_expired() else "✅"
-    root_text = Text(
-        f"{root_status} ROOT: {root_warrant.id[:8]}...",
-        style="bold green" if not root_warrant.is_expired() else "bold red",
-    )
-    root_text.append(f" ({root_warrant.warrant_type})", style="yellow")
-
-    tree = Tree(root_text)
-    current = tree
-
-    for i, warrant in enumerate(warrants[1:], 1):
-        status = "❌ EXPIRED" if warrant.is_expired() else "✅ VALID"
-        is_leaf = i == len(warrants) - 1
-        prefix = "🍃 LEAF" if is_leaf else f"Level {i}"
-
-        node_text = Text(f"{prefix}: {warrant.id[:8]}... ", style="bold cyan" if is_leaf else "cyan")
-        node_text.append(status, style="green" if not warrant.is_expired() else "red")
-        node_text.append(f" ({warrant.warrant_type})", style="yellow")
-
-        current = current.add(node_text)
-
-    console.print(Panel(tree, title=f"Warrant Chain ({len(warrants)} warrants)", border_style="green"))
-    return True
-
-
-def inspect_warrant(warrant_str: str) -> None:
-    """
-    Inspect a warrant or warrant stack and print human-readable details.
-
-    Auto-detects whether the input is a single warrant or a stack.
-    """
-    from .warrant_ext import _escape_diagnostic_line
-
-    try:
-        from tenuo_core import Warrant, decode_warrant_stack_base64
-
-        # Try to decode as stack first
-        try:
-            warrants = decode_warrant_stack_base64(warrant_str)
-            if len(warrants) > 1:
-                # It's a multi-warrant stack
-                if print_rich_warrant_stack(warrants):
-                    return
-                print_warrant_stack(warrants)
-                return
-            elif len(warrants) == 1:
-                # Single warrant in stack format, extract it
-                warrant = warrants[0]
-            else:
-                raise ValueError("Empty warrant stack")
-        except Exception:
-            # Not a stack, try single warrant
-            warrant = Warrant(warrant_str)
-
-        # Display single warrant
-        if print_rich_warrant(warrant):
-            return
-
-        # Fallback to plain text
-        print("=== Warrant Inspection ===")
-        print(f"ID: {warrant.id}")
-        print(f"Type: {warrant.warrant_type}")
-        tools_list = _warrant_tools_list(warrant)
-        print(_escape_diagnostic_line(f"Tools: {', '.join(tools_list) if tools_list else '(none)'}"))
-        print(f"Expired: {warrant.is_expired()}")
-        print(f"Terminal: {warrant.is_terminal()}")
-
-        if hasattr(warrant, "ttl_seconds"):
-            print(f"TTL remaining (seconds, approx): {warrant.ttl_seconds()}")
-        elif hasattr(warrant, "ttl_remaining"):
-            print(f"TTL Remaining: {warrant.ttl_remaining}")
-
-        if hasattr(warrant, "explain"):
-            print("")
-            print("Explanation:")
-            print(warrant.explain(include_chain=True))
-
-        print("\n(Tip: Install 'rich' for a nicer visualization: uv pip install rich)")
-
-    except Exception as e:
-        print(f"Error inspecting warrant: {e}")
-
-
-def decode_warrant(warrant_str: str) -> str:
-    """Decode and display a warrant's contents."""
-    # This function returns string, mainly used by 'decode' command which prints it.
-    # Refactoring 'decode' command to use inspect_warrant instead for rich output.
-    inspect_warrant(warrant_str)
-    return ""  # Return empty string to satisfy signature or caller expect printing handled inside
-
-
-def mint_warrant(tools: List[str], ttl: str = "1h") -> str:
-    """
-    Create a simple test warrant.
-
-    Uses TENUO_ROOT_KEY from environment (set by `tenuo init`).
-
-    Args:
-        tools: List of tool names to authorize
-        ttl: Time-to-live (e.g., "1h", "30m", "300s")
-
-    Returns:
-        Base64-encoded warrant string
-    """
-    import base64
-    import os
-
-    # Get key from environment
-    key_b64 = os.environ.get("TENUO_ROOT_KEY")
-    if not key_b64:
-        print("❌ TENUO_ROOT_KEY not set. Run 'tenuo init' first or set manually.")
-        sys.exit(1)
-
-    try:
-        from tenuo_core import SigningKey, Warrant
-
-        # Decode key
-        key_bytes = base64.b64decode(key_b64)
-        key = SigningKey.from_bytes(key_bytes)
-
-        # Parse TTL
-        ttl_seconds = _parse_ttl(ttl)
-
-        # Build warrant
-        builder = Warrant.mint_builder()
-        for tool in tools:
-            builder = builder.tool(tool)
-        builder = builder.ttl(ttl_seconds)
-        builder = builder.holder(key.public_key)
-
-        warrant = builder.mint(key)
-        warrant_b64 = warrant.to_base64()
-
-        return warrant_b64
-
-    except Exception as e:
-        print(f"❌ Failed to mint warrant: {e}")
-        sys.exit(1)
-
-
-def _parse_ttl(ttl: str) -> int:
-    """Parse TTL string like '1h', '30m', '300s' to seconds."""
-    ttl = ttl.strip().lower()
-
-    if ttl.endswith("h"):
-        return int(ttl[:-1]) * 3600
-    elif ttl.endswith("m"):
-        return int(ttl[:-1]) * 60
-    elif ttl.endswith("s"):
-        return int(ttl[:-1])
-    else:
-        # Assume seconds if no suffix
-        return int(ttl)
-
-
 def _load_receipt_arg(value: str) -> str:
     """Accept a receipt inline or as a path. Returns the receipt text.
 
-    A receipt is longer than any filename the OS will accept, so probing it as
-    a path raises rather than returning False. Treat that as "not a path".
+    Also accepts one line of a receipts file (``{"receipt": "..."}``), inline or
+    in a file. A receipt is longer than any filename the OS will accept, so
+    probing it as a path raises rather than returning False. Treat that as
+    "not a path". A value that is itself a receipt is that receipt; only a
+    value that is not one is read as a path.
     """
-    from pathlib import Path
-
-    value = value.strip()
+    text = value.strip()
     try:
-        candidate = Path(value)
-        if candidate.exists():
-            return candidate.read_text(encoding="utf-8").strip()
-    except OSError:
+        import tenuo_core
+
+        tenuo_core.verify_receipt(text)
+        return text
+    except Exception:  # noqa: BLE001
         pass
-    return value
+    content = read_if_file(text)
+    is_file = content is not None
+    if content is not None:
+        text = content.strip()
+    if not is_file and not text.startswith("{") and meant_as_path(text):
+        raise ValueError(f"{value}: no such file, and not a hex or base64 receipt")
+    count = sum(1 for line in text.splitlines() if line.strip())
+    if count > 1:
+        raise ValueError(
+            f"{count} receipts given. Pass one of them, or check the whole file with `tenuo receipt chain`"
+        )
+    if text.startswith("{"):
+        try:
+            wire = json.loads(text)["receipt"]
+        except (ValueError, KeyError, TypeError):
+            wire = None
+        if not isinstance(wire, str):
+            raise ValueError('expected a receipt, or one line of a receipts file: {"receipt": "..."}')
+        return wire
+    return text
 
 
 def _print_receipt(payload, indent: str = "") -> None:
@@ -956,7 +712,12 @@ def verify_receipt_cli(
         return False
 
     try:
-        payload = tenuo_core.verify_receipt(_load_receipt_arg(value))
+        wire = _load_receipt_arg(value)
+    except ValueError as exc:
+        print(f"❌ {exc}")
+        return False
+    try:
+        payload = tenuo_core.verify_receipt(wire)
     except Exception as exc:  # noqa: BLE001
         print(f"❌ Receipt does not verify: {exc}")
         return False
@@ -1001,7 +762,12 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
         print("❌ tenuo_core is not available")
         return False
 
-    lines = [line for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    try:
+        lines = [line for line in Path(path).expanduser().read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, UnicodeDecodeError, RuntimeError) as exc:
+        reason = "no such home directory" if isinstance(exc, RuntimeError) else "not a receipts file"
+        print(f"❌ {path}: {getattr(exc, 'strerror', None) or reason}")
+        return False
     if not lines:
         print(f"❌ No receipts in {path}")
         return False
@@ -1052,9 +818,10 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
         print("✅ Chain intact — every link resolves to a receipt in this file.")
         if first_unlinked > 1:
             print(
-                f"⚠️  {first_unlinked} receipts have no predecessor. Expect one per "
-                "signer; more than that means separate streams were merged, or "
-                "chaining was off for some of them."
+                f"⚠️  {first_unlinked} receipts have no predecessor. A chain starts each time a "
+                "tool or gateway process starts, so restarts and several tools add more. "
+                "Separate streams merged into one file, or a chain removed whole, look the "
+                "same: only a receipt missing from inside a chain is detected."
             )
         return True
 
@@ -1064,7 +831,117 @@ def verify_receipt_chain(path: str, *, verbose: bool = False, authorizers=None) 
     return False
 
 
-def main():
+def _public_key_hex(value: str) -> str:
+    """A public key given as hex, base64 or a path to a .pub file, as lowercase hex.
+
+    A value that is itself a key is that key, whatever files the current
+    directory holds; only a value that is not a key is read as a path.
+    """
+    text = value.strip()
+    # Base64 can begin with 0x too, so the prefix comes off only when the value as given is not a key.
+    for candidate in (text, text[2:]) if text[:2].lower() == "0x" else (text,):
+        try:
+            return bytes(_parse_public_key(candidate).to_bytes()).hex()
+        except ValueError:
+            continue
+    if not names_a_file(text):
+        raise ValueError(f"not a hex or base64 public key, or a public key file: {value!r}")
+    from .local_cli.files import load_public_key
+
+    try:
+        key = load_public_key(text)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{text}: {getattr(exc, 'strerror', None) or 'not a public key file'}") from None
+    return bytes(key.to_bytes()).hex()
+
+
+def _parse_public_key(value: str):
+    """A public key given as hex or base64."""
+    import base64
+    import binascii
+
+    from tenuo import PublicKey
+
+    text = value.strip()
+    try:
+        raw = bytes.fromhex(text)
+    except ValueError:
+        try:
+            raw = base64.b64decode(text, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError(f"not a hex or base64 public key: {value!r}") from None
+    try:
+        return PublicKey.from_bytes(raw)
+    except Exception:
+        raise ValueError(f"not a public key (it must decode to 32 bytes): {value!r}") from None
+
+
+def run_mcp_gateway(args) -> int:
+    """``tenuo mcp gateway``: serve a verifying proxy in front of one MCP server."""
+    try:
+        from tenuo.mcp.gateway import create_gateway
+    except ImportError as exc:
+        print(f"❌ {exc}")
+        return 1
+    from tenuo.identity import HolderIdentity
+
+    host, sep, port = args.listen.rpartition(":")
+    if not sep or not port.isdigit():
+        print(f"❌ --listen must be HOST:PORT, got {args.listen!r}")
+        return 1
+    replays = None
+    if args.refuse_replays:
+        from tenuo.nonce import NonceStore
+
+        replays = NonceStore()
+    if args.home is not None:
+        if args.root or args.receipts:
+            print("❌ --home reads trust from the workspace and writes receipts there; drop --root and --receipts")
+            return 1
+        try:
+            gateway = create_gateway(args.upstream, home=args.home or True, key=args.key, nonce_store=replays)
+        except Exception as exc:
+            print(f"❌ {exc}")
+            return 1
+        from tenuo.local_cli.workspace import Workspace
+
+        print(f"Tenuo MCP gateway on http://{host}:{port}/mcp -> {args.upstream}", file=sys.stderr)
+        print(f"Trust and revocations: {Workspace(args.home or None).path} (reread on every call)", file=sys.stderr)
+        gateway.run(transport="http", host=host.strip("[]"), port=int(port), path="/mcp", show_banner=False)
+        return 0
+    if not args.root:
+        print("❌ pass --root KEY, or --home to read trusted issuers from the local workspace")
+        return 1
+    try:
+        roots = [_parse_public_key(value) for value in args.root]
+    except ValueError as exc:
+        print(f"❌ {exc}")
+        return 1
+    if args.receipts and not args.key:
+        print("❌ --receipts needs --key: receipts are signed with the gateway's own key")
+        return 1
+
+    identity = HolderIdentity.load_or_create(args.key) if args.key else None
+    gateway = create_gateway(
+        args.upstream, trusted_roots=roots, identity=identity, receipts=args.receipts, nonce_store=replays
+    )
+    print(f"Tenuo MCP gateway on http://{host}:{port}/mcp -> {args.upstream}", file=sys.stderr)
+    if identity is not None:
+        print(f"Receipt signer: {identity.public_key.to_bytes().hex()}", file=sys.stderr)
+    gateway.run(transport="http", host=host.strip("[]"), port=int(port), path="/mcp", show_banner=False)
+    return 0
+
+
+# Commands from before the workspace, and the command that does the same thing now.
+_RENAMED = {"decode": ["warrant", "show"], "validate": ["warrant", "check"]}
+_REMOVED = {
+    "mint": "issue from a YAML template with `tenuo warrant issue`",
+    "constrain": "write argument limits in a YAML template; `tenuo template new` creates one",
+    "helper": "`tenuo --help` lists the commands",
+}
+
+
+def main(argv=None):
     """CLI entry point."""
     parser = argparse.ArgumentParser(
         description="Tenuo CLI Tools",
@@ -1077,6 +954,10 @@ def main():
         version=format_cli_version_line(),
         help="Print tenuo version and exit",
     )
+
+    # Also accepted after the command, where each command lists them.
+    parser.add_argument("--home", default=None, help="Workspace (default: TENUO_HOME or ~/.tenuo)")
+    parser.add_argument("--json", action="store_true", default=False, help="Print one JSON object (workspace commands)")
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
@@ -1099,19 +980,11 @@ def main():
     discover_parser.add_argument(
         "--format",
         "-f",
-        choices=["yaml", "python"],
-        default="yaml",
-        help="Output format (default: yaml)",
-    )
-
-    # decode command
-    decode_parser = subparsers.add_parser(
-        "decode",
-        help="Decode and inspect a warrant",
-    )
-    decode_parser.add_argument(
-        "warrant",
-        help="Base64-encoded warrant string",
+        choices=["template", "python", "yaml"],
+        default="template",
+        help="Output format (default: template, a YAML warrant template for "
+        "`tenuo warrant issue --template`). 'python' writes builder code; 'yaml' is the "
+        "older capability list, which no command reads.",
     )
 
     # receipt command
@@ -1126,23 +999,23 @@ def main():
     )
     receipt_verify.add_argument(
         "receipt",
-        help="Receipt as hex/base64, or a path to a file containing one",
+        help="Receipt as hex/base64, one line of a receipts file, or a path to a file containing either",
     )
     receipt_verify.add_argument(
         "--root",
         action="append",
         default=None,
-        metavar="HEX",
-        help="Trusted root public key; repeatable. Verifies the embedded chain "
-        "at the decision instant — no trust in the signer required.",
+        metavar="KEY",
+        help="Trusted root public key (hex, base64 or a .pub file); repeatable. "
+        "Verifies the embedded chain at the decision instant — no trust in the signer required.",
     )
     receipt_verify.add_argument(
         "--authorizer",
         action="append",
         default=None,
-        metavar="HEX",
-        help="Enforcement-point key you recognize; repeatable. The signer must "
-        "be in this set.",
+        metavar="KEY",
+        help="Enforcement-point key you recognize (hex, base64 or a .pub file); "
+        "repeatable. The signer must be in this set.",
     )
     receipt_verify.add_argument(
         "--args",
@@ -1173,72 +1046,88 @@ def main():
         "--authorizer",
         action="append",
         default=None,
-        metavar="HEX",
-        help="Enforcement-point key you recognize; repeatable. Every receipt "
-        "in the stream must be signed by one.",
+        metavar="KEY",
+        help="Enforcement-point key you recognize (hex, base64 or a .pub file); "
+        "repeatable. Every receipt in the stream must be signed by one.",
     )
 
-    # mint command
-    mint_parser = subparsers.add_parser(
-        "mint",
-        help="Create a test warrant (uses TENUO_ROOT_KEY from env)",
+    # mcp command
+    mcp_parser = subparsers.add_parser(
+        "mcp",
+        help="Protect MCP servers",
     )
-    mint_parser.add_argument(
-        "--tool",
-        "-t",
+    mcp_sub = mcp_parser.add_subparsers(dest="mcp_command")
+    mcp_gateway = mcp_sub.add_parser(
+        "gateway",
+        help="Verify every tool call against trusted roots, then forward it to an MCP server",
+    )
+    mcp_gateway.add_argument(
+        "upstream",
+        help="MCP server URL to forward verified calls to (keep it reachable only through the gateway)",
+    )
+    mcp_gateway.add_argument(
+        "--root",
         action="append",
-        dest="tools",
-        required=True,
-        help="Tool to authorize (repeatable)",
+        metavar="KEY",
+        help="Trusted root public key (hex or base64); repeatable.",
     )
-    mint_parser.add_argument(
-        "--ttl",
-        default="1h",
-        help="Time-to-live (default: 1h). Examples: 1h, 30m, 300s",
+    mcp_gateway.add_argument(
+        "--home",
+        nargs="?",
+        const="",
+        default=argparse.SUPPRESS,
+        metavar="PATH",
+        help="Read trusted issuers and revocations from the local workspace instead of --root "
+        "(default workspace: TENUO_HOME or ~/.tenuo). Reread on every call.",
     )
-
-    # validate command
-    validate_parser = subparsers.add_parser(
-        "validate",
-        help="Check if a tool call would be authorized",
+    mcp_gateway.add_argument(
+        "--listen",
+        default="127.0.0.1:8080",
+        metavar="HOST:PORT",
+        help="Address to serve MCP on (streamable HTTP at /mcp). Default: 127.0.0.1:8080",
     )
-    validate_parser.add_argument(
-        "warrant",
-        help="Base64-encoded warrant string",
+    mcp_gateway.add_argument(
+        "--receipts",
+        default=None,
+        metavar="PATH",
+        help="Append a signed receipt for every decision to this JSONL file "
+        "(check it with `tenuo receipt chain`).",
     )
-    validate_parser.add_argument(
-        "--tool",
-        "-t",
-        required=True,
-        help="Tool name to check",
+    mcp_gateway.add_argument(
+        "--refuse-replays",
+        action="store_true",
+        help="Refuse a request whose proof was already used. Two identical calls within "
+        "30 seconds are refused too, so use it in front of tools that change things.",
     )
-    validate_parser.add_argument(
-        "--args",
-        "-a",
-        default="{}",
-        help="Tool arguments as JSON (default: {})",
+    mcp_gateway.add_argument(
+        "--key",
+        default=None,
+        metavar="PATH",
+        help="The gateway's signing key (hex file), created if missing. Required with --receipts. "
+        "With --home: the name of a workspace key that signs receipts.",
     )
 
     # init command
-    subparsers.add_parser(
-        "init",
-        help="Initialize a new Tenuo project",
-    )
+    # Workspace commands: init, key, trust, revocations, template, warrant
+    from .local_cli.commands import WORKSPACE_COMMANDS, add_commands
+    from .local_cli.commands import run as run_workspace_command
+
+    add_commands(subparsers)
 
     subparsers.add_parser(
         "version",
         help="Print package and dependency versions",
     )
 
-    subparsers.add_parser(
-        "helper",
-        help="Quick reference for common commands",
-    )
-
     # doctor command
     doctor_parser = subparsers.add_parser(
         "doctor",
         help="Check Tenuo installation and configuration",
+    )
+    doctor_parser.add_argument(
+        "--home",
+        default=argparse.SUPPRESS,
+        help="Workspace to check (default: TENUO_HOME or ~/.tenuo)",
     )
     doctor_parser.add_argument(
         "--verbose",
@@ -1252,51 +1141,50 @@ def main():
         help="Check a remote A2A agent at the given URL",
     )
 
-    # constrain command (interactive constraint builder)
-    constrain_parser = subparsers.add_parser(
-        "constrain",
-        help="Generate constraints for a tool",
-    )
-    constrain_parser.add_argument(
-        "tool",
-        help="Tool name to generate constraints for",
-    )
-
-    args = parser.parse_args()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # The command is the first word after any leading --home PATH and --json.
+    at = 0
+    while at < len(argv) and (argv[at] in ("--json", "--home") or argv[at].startswith("--home=")):
+        at += 2 if argv[at] == "--home" else 1
+    command = argv[at] if at < len(argv) else None
+    if command in _REMOVED:
+        print(f"tenuo {command} was removed: {_REMOVED[command]}", file=sys.stderr)
+        sys.exit(2)
+    if command in _RENAMED:
+        # The older spelling keeps working; it runs the command that replaced it.
+        print(f"note: `tenuo {command}` is now `tenuo {' '.join(_RENAMED[command])}`", file=sys.stderr)
+        argv[at : at + 1] = _RENAMED[command]
+    args = parser.parse_args(argv)
 
     if args.command is None:
         parser.print_help()
-        print("\nRun `tenuo helper` for a quick command cheat sheet.")
         sys.exit(1)
 
     if args.command == "discover":
-        result = discover_capabilities(
-            log_file=args.input,
-            output_format=args.format,
-        )
+        try:
+            result = discover_capabilities(
+                log_file=args.input,
+                output_format=args.format,
+            )
+        except UnicodeDecodeError:
+            print(f"❌ {args.input}: not a text file", file=sys.stderr)
+            sys.exit(1)
+        except OSError as exc:
+            print(f"❌ {args.input}: {exc.strerror or exc}", file=sys.stderr)
+            sys.exit(1)
+        except ValueError as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            sys.exit(1)
         if args.output:
-            Path(args.output).write_text(result)
-            print(f"Wrote capabilities to {args.output}")
+            try:
+                Path(args.output).write_text(result)
+            except OSError as exc:
+                print(f"❌ {args.output}: {exc.strerror or exc}", file=sys.stderr)
+                sys.exit(1)
+            what = "a warrant template" if args.format == "template" else "capabilities"
+            print(f"Wrote {what} to {args.output}")
         else:
             print(result)
-
-    elif args.command == "decode":
-        decode_warrant(args.warrant)
-
-    elif args.command == "mint":
-        warrant = mint_warrant(args.tools, args.ttl)
-        print(warrant)
-
-    elif args.command == "validate":
-        try:
-            from tenuo.arguments import parse_strict_json
-
-            tool_args = parse_strict_json(args.args)
-        except ValueError as e:
-            print(f"❌ Invalid JSON for --args: {e}")
-            sys.exit(1)
-        success = verify_warrant(args.warrant, args.tool, tool_args)
-        sys.exit(0 if success else 1)
 
     elif args.command == "receipt":
         if args.receipt_command == "verify":
@@ -1310,22 +1198,33 @@ def main():
                     print(f"❌ Invalid JSON for --args: {exc}")
                     sys.exit(1)
             srl_bytes = _load_srl_arg(args.srl) if args.srl is not None else None
+            try:
+                roots = [_public_key_hex(key) for key in args.root or []]
+                authorizers = [_public_key_hex(key) for key in args.authorizer or []]
+            except ValueError as exc:
+                print(f"❌ {exc}")
+                sys.exit(1)
             sys.exit(
                 0
                 if verify_receipt_cli(
                     args.receipt,
-                    roots=args.root,
-                    authorizers=args.authorizer,
+                    roots=roots or None,
+                    authorizers=authorizers or None,
                     args=call_args,
                     srl_bytes=srl_bytes,
                 )
                 else 1
             )
         elif args.receipt_command == "chain":
+            try:
+                authorizers = [_public_key_hex(key) for key in args.authorizer or []]
+            except ValueError as exc:
+                print(f"❌ {exc}")
+                sys.exit(1)
             sys.exit(
                 0
                 if verify_receipt_chain(
-                    args.path, verbose=args.verbose, authorizers=args.authorizer
+                    args.path, verbose=args.verbose, authorizers=authorizers or None
                 )
                 else 1
             )
@@ -1333,31 +1232,43 @@ def main():
             receipt_parser.print_help()
             sys.exit(1)
 
-    elif args.command == "init":
-        init_project()
+    elif args.command == "mcp":
+        if args.mcp_command == "gateway":
+            sys.exit(run_mcp_gateway(args))
+        mcp_parser.print_help()
+        sys.exit(1)
+
+    elif args.command in WORKSPACE_COMMANDS:
+        sys.exit(run_workspace_command(args))
 
     elif args.command == "version":
         print_cli_version_detail()
-
-    elif args.command == "helper":
-        print_cli_helper()
 
     elif args.command == "doctor":
         if args.server:
             doctor_server(args.server)
         else:
-            doctor(verbose=args.verbose)
+            from .local_cli.files import DocumentError
 
-    elif args.command == "constrain":
-        constrain_tool(args.tool)
+            try:
+                doctor(verbose=args.verbose, home=args.home)
+                healthy = doctor_workspace(args.home)
+            except DocumentError as exc:
+                print(f"❌ {exc}")
+                healthy = False
+            except OSError as exc:
+                # A workspace this user may not look into.
+                print(f"❌ {exc.filename}: {exc.strerror}" if exc.filename and exc.strerror else f"❌ {exc}")
+                healthy = False
+            if not healthy:
+                sys.exit(1)
 
     else:
         parser.print_help()
-        print("\nRun `tenuo helper` for a quick command cheat sheet.")
         sys.exit(1)
 
 
-def doctor(verbose: bool = False) -> None:
+def doctor(verbose: bool = False, home: Optional[str] = None) -> None:
     """
     Check Tenuo installation and configuration.
 
@@ -1378,8 +1289,8 @@ def doctor(verbose: bool = False) -> None:
     try:
         import tenuo_core
 
-        version = getattr(tenuo_core, "__version__", "unknown")
-        print(f"✅ tenuo_core: v{version} (Rust extension loaded)")
+        version = getattr(tenuo_core, "__version__", None)
+        print(f"✅ tenuo_core: Rust extension loaded{' (v' + version + ')' if version else ''}")
     except ImportError as e:
         print("❌ tenuo_core: NOT AVAILABLE")
         issues.append(f"Rust extension not built: {e}")
@@ -1419,9 +1330,21 @@ def doctor(verbose: bool = False) -> None:
     # 3. Check configuration
     print("\n⚙️  Configuration:")
 
-    signing_key = os.environ.get("TENUO_SIGNING_KEY") or os.environ.get("TENUO_ROOT_KEY")
-    if signing_key:
-        print(f"  ✅ Signing key: {signing_key[:16]}...")
+    from .local_cli.workspace import Workspace
+
+    workspace = Workspace(home)
+    has_workspace = (workspace.path / "config.yaml").exists()
+    workspace_keys = sorted(path.stem for path in (workspace.path / "keys").glob("*.key")) if has_workspace else []
+
+    signing_var = next((name for name in ("TENUO_SIGNING_KEY", "TENUO_ROOT_KEY") if os.environ.get(name)), None)
+    signing_key = signing_var is not None
+    if signing_var:
+        print(f"  ✅ Signing key: set in {signing_var}")
+    elif workspace_keys:
+        print(f"  ✅ Signing keys: {', '.join(workspace_keys)} (workspace {workspace.path})")
+    elif has_workspace:
+        print(f"  ⚠️  No signing key in the workspace {workspace.path} (run `{workspace.command('key new issuer')}`)")
+        warnings.append("No signing key in the workspace")
     else:
         print("  ⚠️  No signing key (set TENUO_SIGNING_KEY or TENUO_ROOT_KEY)")
         warnings.append("No signing key configured")
@@ -1474,11 +1397,11 @@ def doctor(verbose: bool = False) -> None:
 
     # 6. Suggestions
     print("\n💡 Suggestions:")
-    if not signing_key:
-        print("   • Run `tenuo init` to generate a development key")
+    if not signing_key and not has_workspace and workspace.init_blocker() is None:
+        print(f"   • Run `{workspace.command('init --dev')}` to create development keys in {workspace.path}")
     if "Shlex" in constraints_available:
         print("   • Add Shlex constraints to shell-related tools")
-    print('   • Use `tenuo validate <warrant_b64> --tool TOOL --args "{}"` to sanity-check a warrant')
+    print("   • Use `tenuo warrant check WARRANT_FILE --tool TOOL --args '{}'` to check a call against a warrant")
     print()
 
 
@@ -1604,215 +1527,27 @@ def doctor_server(url: str) -> None:
     print()
 
 
-def constrain_tool(tool: str) -> None:
-    """
-    Interactive constraint builder for a tool.
+def doctor_workspace(home: Optional[str] = None) -> bool:
+    """Check the local workspace, if one exists. Returns False when a check fails."""
+    from .local_cli.workspace import Workspace
 
-    Guides the user through building constraints for a tool's parameters.
-    """
-    print(f"\n🔧 Building constraints for: {tool}\n")
-
-    # Common parameter patterns
-    param_suggestions = {
-        "path": ("Subpath", "/data"),
-        "file": ("Subpath", "/data"),
-        "filepath": ("Subpath", "/data"),
-        "url": ("UrlSafe", None),
-        "endpoint": ("UrlSafe", None),
-        "command": ("Shlex", ["ls", "cat", "echo"]),
-        "cmd": ("Shlex", ["ls", "cat", "echo"]),
-    }
-
-    constraints = {}
-
-    print("Enter parameter names (one per line, empty line to finish):")
+    workspace = Workspace(home)
+    if not (workspace.path / "config.yaml").exists():
+        if home is not None:
+            print(f"❌ {workspace.absent()}")
+            return False
+        return True
+    print(f"📁 Workspace: {workspace.path}")
+    try:
+        checks = workspace.diagnostics()
+    except Exception as exc:
+        print(f"  ❌ {exc}")
+        return False
+    marks = {"ok": "✅", "warning": "⚠️ ", "error": "❌"}
+    for check in checks:
+        print(f"  {marks.get(check['status'], '•')} {check['message']}")
     print()
-
-    while True:
-        try:
-            param = input("  Parameter name: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            break
-
-        if not param:
-            break
-
-        # Check for suggestions
-        suggestion = None
-        for pattern, (constraint_type, default) in param_suggestions.items():
-            if pattern in param.lower():
-                suggestion = (constraint_type, default)
-                break
-
-        if suggestion:
-            constraint_type, default = suggestion
-            print(f"    Detected: {constraint_type} constraint")
-
-            if constraint_type == "Subpath":
-                try:
-                    root = input(f"    Root directory [{default}]: ").strip() or default
-                except (EOFError, KeyboardInterrupt):
-                    root = default
-                constraints[param] = f'Subpath("{root}")'
-
-            elif constraint_type == "UrlSafe":
-                try:
-                    domains = input("    Allowed domains (comma-separated, empty for any): ").strip()
-                except (EOFError, KeyboardInterrupt):
-                    domains = ""
-                if domains:
-                    domain_list = [d.strip() for d in domains.split(",")]
-                    constraints[param] = f"UrlSafe(allow_domains={domain_list!r})"
-                else:
-                    constraints[param] = "UrlSafe()"
-
-            elif constraint_type == "Shlex":
-                default_bins = default if isinstance(default, list) else ["ls", "cat", "echo"]
-                try:
-                    bins = input(f"    Allowed binaries [{', '.join(default_bins)}]: ").strip()
-                except (EOFError, KeyboardInterrupt):
-                    bins = ""
-                if bins:
-                    bin_list = [b.strip() for b in bins.split(",")]
-                else:
-                    bin_list = default_bins
-                constraints[param] = f"Shlex(allow={bin_list!r})"
-        else:
-            print("    Select constraint type:")
-            print("      [1] Subpath (file path)")
-            print("      [2] UrlSafe (URL)")
-            print("      [3] Shlex (shell command)")
-            print("      [4] Exact (exact value)")
-            print("      [5] Pattern (glob pattern)")
-            print("      [6] Skip (no constraint)")
-
-            try:
-                choice = input("    > ").strip()
-            except (EOFError, KeyboardInterrupt):
-                choice = "6"
-
-            if choice == "1":
-                try:
-                    root = input("    Root directory [/data]: ").strip() or "/data"
-                except (EOFError, KeyboardInterrupt):
-                    root = "/data"
-                constraints[param] = f'Subpath("{root}")'
-            elif choice == "2":
-                constraints[param] = "UrlSafe()"
-            elif choice == "3":
-                try:
-                    bins = input("    Allowed binaries [ls, cat]: ").strip() or "ls, cat"
-                except (EOFError, KeyboardInterrupt):
-                    bins = "ls, cat"
-                bin_list = [b.strip() for b in bins.split(",")]
-                constraints[param] = f"Shlex(allow={bin_list!r})"
-            elif choice == "4":
-                try:
-                    value = input("    Exact value: ").strip()
-                except (EOFError, KeyboardInterrupt):
-                    value = ""
-                constraints[param] = f'Exact("{value}")'
-            elif choice == "5":
-                try:
-                    pattern = input("    Pattern (e.g., /data/*): ").strip()
-                except (EOFError, KeyboardInterrupt):
-                    pattern = "*"
-                constraints[param] = f'Pattern("{pattern}")'
-
-        print()
-
-    # Generate output
-    if constraints:
-        print("\n" + "=" * 50)
-        print("Generated constraints:\n")
-        print("```python")
-        print(f'"{tool}": {{')
-        for param, constraint in constraints.items():
-            print(f'    "{param}": {constraint},')
-        print("}")
-        print("```")
-
-        print("\nFull GuardBuilder example:\n")
-        print("```python")
-        print("from tenuo.openai import GuardBuilder")
-        print("from tenuo import Subpath, UrlSafe, Shlex, Exact, Pattern")
-        print()
-        print("client = (")
-        print("    GuardBuilder(OpenAI())")
-        for param, constraint in constraints.items():
-            print(f'    .allow("{tool}", {param}={constraint})')
-        print("    .build()")
-        print(")")
-        print("```")
-    else:
-        print("\nNo constraints defined.")
-
-    print()
-
-
-def init_project() -> None:
-    """
-    Initialize a new Tenuo project.
-
-    Generates:
-    - .env with TENUO_ROOT_KEY
-    - tenuo_config.py with basics
-    """
-    import base64
-
-    from tenuo_core import SigningKey
-
-    print("🚀 Initializing Tenuo project (development mode)...")
-
-    # 1. Generate Root Key
-    key = SigningKey.generate()
-    key_b64 = base64.b64encode(key.secret_key_bytes()).decode("ascii")
-
-    # 2. Create .env
-    env_content = f"TENUO_ROOT_KEY={key_b64}\nTENUO_ENV=dev\n"
-    if Path(".env").exists():
-        print("ℹ️  .env already exists, skipping.")
-    else:
-        Path(".env").write_text(env_content, encoding="utf-8")
-        print("✅ Received root_key (ed25519) -> .env")
-
-    # 3. Create tenuo_config.py
-    config_content = """# Tenuo Configuration
-# Run this once to setup your environment
-
-import os
-import sys
-from dotenv import load_dotenv
-from tenuo import configure, PublicKey
-
-# Load keys from .env
-load_dotenv()
-
-def setup():
-    root_key = os.getenv("TENUO_ROOT_KEY")
-    if not root_key:
-        print("[ERROR] Missing TENUO_ROOT_KEY in .env")
-        sys.exit(1)
-
-    # In a real app, you would load the issuer's public key
-    # For dev, we just checking configuration
-    print(f"[OK] Tenuo configured locally.")
-    print(f"[KEY] Root Key present: {root_key[:10]}...")
-
-if __name__ == "__main__":
-    setup()
-"""
-    if Path("tenuo_config.py").exists():
-        print("ℹ️  tenuo_config.py already exists, skipping.")
-    else:
-        Path("tenuo_config.py").write_text(config_content, encoding="utf-8")
-        print("✅ Created tenuo_config.py with sensible defaults")
-
-    print("\n🎉 Ready! Next steps:")
-    print("   tenuo mint --tool read_file --ttl 1h   # Create a test warrant")
-    print("   tenuo decode <warrant>                 # Inspect it")
-    print("\n💡 Tip: Root keys grant unlimited authority—protect them with a secrets manager in production.")
+    return not any(check["status"] == "error" for check in checks)
 
 
 if __name__ == "__main__":

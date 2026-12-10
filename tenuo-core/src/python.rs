@@ -325,6 +325,13 @@ pub(crate) fn to_py_err(e: crate::error::Error) -> PyErr {
                     ["value", &format!("{:?}-{:?}", min, max), &value.to_string()],
                 ),
             ),
+            crate::error::Error::IntegerNotInRange { value, min, max } => (
+                "ValueNotInRange",
+                PyTuple::new(
+                    py,
+                    ["value", &format!("{:?}-{:?}", min, max), &value.to_string()],
+                ),
+            ),
 
             // CIDR errors
             crate::error::Error::InvalidCidr { cidr, reason } => (
@@ -2546,13 +2553,20 @@ fn py_to_constraint(obj: &Bound<'_, PyAny>) -> PyResult<Constraint> {
 /// Reserved key for allow_unknown in constraint dicts.
 const ALLOW_UNKNOWN_KEY: &str = "_allow_unknown";
 
+/// Reserved key naming the arguments a call may leave out.
+const OPTIONAL_KEY: &str = "_optional";
+
 /// Build a ConstraintSet from a Python dict.
 ///
-/// Handles the special `_allow_unknown` key to set zero-trust mode.
+/// Handles the special `_allow_unknown` key to set zero-trust mode, and the
+/// special `_optional` key, a list of argument names that a call may omit.
+/// Each named argument must have a constraint in the same dict, which still
+/// applies whenever the argument is supplied.
 fn py_dict_to_constraint_set(
     constraints: &Bound<'_, PyDict>,
 ) -> PyResult<crate::constraints::ConstraintSet> {
     let mut constraint_set = crate::constraints::ConstraintSet::new();
+    let mut optional: Vec<String> = Vec::new();
 
     for (field_key, constraint_val) in constraints.iter() {
         let field: String = field_key.extract()?;
@@ -2566,8 +2580,31 @@ fn py_dict_to_constraint_set(
             continue;
         }
 
+        // Handle special _optional key
+        if field == OPTIONAL_KEY {
+            let message = "_optional must be a list of argument names";
+            if constraint_val.is_instance_of::<PyString>() {
+                return Err(py_validation_err(message));
+            }
+            optional = constraint_val
+                .extract()
+                .map_err(|_| py_validation_err(message))?;
+            continue;
+        }
+
         let constraint = py_to_constraint(&constraint_val)?;
         constraint_set.insert(field, constraint);
+    }
+
+    for field in optional {
+        match constraint_set.get(&field).cloned() {
+            Some(constraint) => constraint_set.insert_optional(field, constraint),
+            None => {
+                return Err(py_validation_err(format!(
+                    "_optional names '{field}', which has no constraint; give it one, such as Wildcard()"
+                )))
+            }
+        }
     }
 
     Ok(constraint_set)

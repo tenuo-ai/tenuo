@@ -2,7 +2,7 @@
 # End-to-end test: Envoy HTTP ext_authz -> Tenuo authorizer -> httpbin.
 #
 # Usage (from any directory):
-#   docs/quickstart/envoy/e2e-test.sh              # published image (tenuo/authorizer:0.3.9)
+#   docs/quickstart/envoy/e2e-test.sh              # published image (tenuo/authorizer:0.3.10)
 #   E2E_BUILD=1 docs/quickstart/envoy/e2e-test.sh  # build the authorizer from this checkout
 #   TENUO_AUTHORIZER_IMAGE=tenuo-authorizer:e2e docs/quickstart/envoy/e2e-test.sh
 #
@@ -80,6 +80,12 @@ trap cleanup EXIT
 
 if ! grep -q 'path_prefix: /ext_authz' envoy.yaml || grep -q 'path_prefix' "$GEN/envoy-noprefix.yaml"; then
   echo "expected envoy.yaml to set path_prefix and the generated copy to drop it" >&2
+  exit 1
+fi
+# Without this Envoy joins a repeated header into one value for the check while
+# the backend receives each one, so the authorizer could not refuse it.
+if ! grep -Eq '^[[:space:]]*encode_raw_headers: true' envoy.yaml; then
+  echo "expected envoy.yaml to set encode_raw_headers: true" >&2
   exit 1
 fi
 

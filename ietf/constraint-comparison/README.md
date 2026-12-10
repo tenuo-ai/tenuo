@@ -9,11 +9,9 @@ three Internet-Drafts and gives a test case wherever they differ.
 | asor | [draft-asor-wimse-agent-delegation-chain-03](https://datatracker.ietf.org/doc/html/draft-asor-wimse-agent-delegation-chain-03) |
 | hulea | [draft-hulea-wimse-agent-mandate-01](https://datatracker.ietf.org/doc/html/draft-hulea-wimse-agent-mandate-01) |
 
-This is a working document, written by the author of AAT. The hulea column
-has been reviewed by that draft's author. The asor column is a reading of
-the text that its author has not reviewed yet, and an author's own reading
-replaces it. A difference is not a fault in either draft, and nothing here
-ranks them.
+This is a working document, written by the author of AAT. The asor and
+hulea columns have been reviewed by the authors of those drafts. A
+difference is not a fault in either draft, and nothing here ranks them.
 
 ## Where the three agree
 
@@ -37,7 +35,7 @@ one-element set.
 | An input no constraint names | Denied, unless the map has `"*"` or is empty | Unbounded | Rejected, unless the Type Profile admits it | CC-3a to CC-6 |
 | Replacing a constraint with one of another type | A `range` or a `one_of`, by an `exact` | No; each key and type is kept | An `in`, by an `eq` | CC-7, CC-10 |
 | A single-value type | `exact`, scalars only | None; a one-element `one_of` | `eq`, any JSON value | CC-10, CC-14 |
-| An empty set | Denied | No rule found in the text | Malformed | CC-11 |
+| An empty set | Denied | No value satisfies it; the text does not say whether it is well-formed | Malformed | CC-11 |
 | 1.0 where the parent wrote 1 | Equal | A payload has one spelling | Not identical | CC-12 |
 
 ## Read further
@@ -60,7 +58,7 @@ says what is particular to it.
 | Column | Where it comes from | Reviewed by the draft's author |
 |---|---|---|
 | AAT | Run through the -02 reference verifier ([gen_vectors.py](../vectors/gen_vectors.py)) | Yes |
-| asor | Read from the -03 text | Not yet |
+| asor | Read from the -03 text | Yes, 25 November 2026 |
 | hulea | Read from the -01 text | Yes, 19 November 2026 |
 
 The hulea column describes -01. Its author intends the next revision to

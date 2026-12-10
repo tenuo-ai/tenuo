@@ -338,6 +338,16 @@ class TenuoTemporalPlugin(SimplePlugin):
             activities=_add_activities,
             **_simple_plugin_kwargs(self.client_interceptor, worker_interceptor),
         )
+        self._version = self.version()
+
+    def version(self) -> str:
+        """Return the Tenuo SDK version for Temporal 1.36+ worker heartbeats."""
+        try:
+            from tenuo import __version__ as tenuo_version
+
+            return str(tenuo_version)
+        except Exception:
+            return ""
 
     def configure_worker(self, config: Any) -> Any:  # type: ignore[override]
         """Register this plugin's :class:`TenuoPluginConfig` under the worker's task queue.

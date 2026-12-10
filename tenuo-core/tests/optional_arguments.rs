@@ -452,6 +452,21 @@ fn issuer_optional_bounds_authorize_required_child_without_erasing_values() {
     }
 }
 
+/// The committed cross-language fixtures decode with the public wire decoder,
+/// which is the first thing the Python and TypeScript suites do with them.
+#[test]
+fn committed_optional_fixtures_decode() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/optional_arguments.json");
+    let fixtures: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert!(!fixtures.is_empty());
+    for (name, token) in &fixtures {
+        tenuo::wire::decode_base64(token.as_str().unwrap())
+            .unwrap_or_else(|e| panic!("fixture '{name}' must decode: {e}"));
+    }
+}
+
 /// Regenerate the signed cross-language fixtures with:
 /// cargo test --test optional_arguments regenerate_python_optional_fixtures -- --ignored
 #[test]

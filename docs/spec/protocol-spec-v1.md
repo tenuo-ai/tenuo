@@ -4,7 +4,7 @@
 **Status:** Normative  
 **Date:** 2026-01-01  
 
-**Documentation Revision:** 4 (2026-03-06)
+**Documentation Revision:** 5 (2026-11-29)
 
 **Authors:** Niki Aimable Niyikiza
 
@@ -16,6 +16,7 @@
 
 ## Revision History
 
+- **Rev 5** (2026-11-29): Aligned with the reference implementation at v0.3.9. Corrected the proof-of-possession signed message and warrant ID form (§7), the revocation list fields and signed messages (§11), the constraint value shapes and examples (§2, §3), and the expiry boundary (§6, §10). Added the `*` tool entry (§2.3.2), warrant type transitions and approval rules for delegation (§4.7, §4.8), the complete link checks in the chain verification algorithm (§5.2), argument matching (§6.1) and approval gates (§6.2). Stated the 90-day lifetime limit as a rule for issuers (§4.4, §9). Recorded changes made since Rev 4 without an entry: the Shlex constraint (2026-03-11), approval gate evaluation in §6 (2026-07-01) and the behaviour of an empty `trusted_roots` in §12.4 (2026-10-10). No wire bytes changed.
 - **Rev 4** (2026-03-06): Clarified `pop_failed` error description to "outside replay window".
 - **Rev 3** (2026-01-21): Verification and enforcement. Confirmed normative invariants (I1-I6) against codebase and test vectors.
 - **Rev 2** (2026-01-10): Reconciled with v1.0 wire format.
@@ -137,9 +138,9 @@ SignedWarrant {
 | `max_depth` | u8 | Yes | Maximum allowed depth (ceiling) |
 | `parent_hash` | bytes[32] | No | SHA-256 of parent's payload_bytes (null for root) |
 | `clearance` | u8 | No | Privilege level (higher = more access) |
-| `required_approvers` | array\<PublicKey\> | No | Keys that must approve execution |
+| `required_approvers` | array\<PublicKey\> | No | Keys that may approve a call selected by an approval gate (§6.2) |
 | `min_approvals` | u32 | No | Threshold (default: all required_approvers) |
-| `extensions` | map | No | Application-specific metadata |
+| `extensions` | map | No | Extension map. Keys under `tenuo.` are reserved (wire-format-v1.md §8) |
 
 > **Note:** Approvals are single-layer signatures. Unlike warrants, approvers cannot delegate their approval authority to sub-approvers. Each approval MUST be signed directly by a key in `required_approvers`.
 
@@ -150,6 +151,8 @@ SignedWarrant {
 | Field | Type | Description |
 |-------|------|-------------|
 | `tools` | map\<string, ConstraintSet\> | Tool name to argument constraints |
+
+> **Note:** A `tools` entry named `*` applies to every tool that has no entry of its own. A tool that has its own entry is governed by that entry alone. `issuable_tools` may contain `*` with the same meaning.
 
 #### 2.3.3 Issuer Warrant Fields
 
@@ -165,12 +168,12 @@ SignedWarrant {
 
 - Issuer warrants MUST have an empty `tools` map
 - `constraint_bounds` limits what constraints can be granted to issued warrants
-- `max_issue_depth` limits the `max_depth` of issued warrants (not their `depth`)
-- Issuer warrants can be attenuated to other issuer warrants (same rules apply)
+- `max_issue_depth` limits the `max_depth` of issued warrants (not their `depth`). Verifiers MUST reject an execution warrant whose `max_depth` exceeds its issuer warrant's `max_issue_depth`
+- Issuer warrants can be attenuated to other issuer warrants (same rules apply). A child issuer warrant MUST carry a `max_issue_depth` no greater than its parent's when the parent has one
 
 **Example:** An issuer warrant with:
 ```json
-"constraint_bounds": {"path": [2, {"pattern": "/data/*"}]}
+"constraint_bounds": {"constraints": {"path": [2, {"pattern": "/data/*"}]}}
 ```
 can only issue execution warrants where `path` is *narrower* than `/data/*`:
 - `Pattern("/data/reports/*")` - valid (subset of `/data/*`)
@@ -188,10 +191,10 @@ can only issue execution warrants where `path` is *narrower* than `/data/*`:
   "id": "01942b4e-7dec-7123-a765-00a0c91e6bf6",
   "warrant_type": 0,
   "tools": {
-    "read_file": {"path": [1, "/data/q3.pdf"]}
+    "read_file": {"constraints": {"path": [1, {"value": "/data/q3.pdf"}]}}
   },
-  "holder": {"algorithm": 1, "bytes": "abc..."},
-  "issuer": {"algorithm": 1, "bytes": "xyz..."},
+  "holder": [1, "abc..."],
+  "issuer": [1, "xyz..."],
   "issued_at": 1736400000,
   "expires_at": 1736500000,
   "depth": 1,
@@ -209,19 +212,19 @@ can only issue execution warrants where `path` is *narrower* than `/data/*`:
 |------|-----|------------|-------------|---------|
 | Exact | 1 | `{value: any}` | Exact value match | `Exact("/data/report.pdf")` |
 | Pattern | 2 | `{pattern: string}` | Glob pattern | `Pattern("/data/*.pdf")` |
-| Range | 3 | `{min?, max?: f64}` | Numeric bounds | `Range(min=0, max=1000)` |
+| Range | 3 | `{min, max, min_inclusive, max_inclusive}` | Numeric bounds | `Range(min=0, max=1000)` |
 | OneOf | 4 | `{values: [any]}` | Set membership | `OneOf(["dev", "staging"])` |
 | Regex | 5 | `{pattern: string}` | Regular expression | `Regex("^[a-z]+\\.pdf$")` |
 | *Reserved* | 6 | - | Future IntRange (i64) | - |
 | NotOneOf | 7 | `{excluded: [any]}` | Set exclusion | `NotOneOf(["prod"])` |
-| Cidr | 8 | `{network: string}` | IP range | `Cidr("10.0.0.0/8")` |
-| UrlPattern | 9 | `{pattern: string}` | URL matching | `UrlPattern("https://*.example.com/*")` |
+| Cidr | 8 | `string` | IP range | `Cidr("10.0.0.0/8")` |
+| UrlPattern | 9 | `string` | URL matching | `UrlPattern("https://*.example.com/*")` |
 | Contains | 10 | `{required: [any]}` | List contains values | `Contains(["admin"])` |
 | Subset | 11 | `{allowed: [any]}` | Array subset | `Subset(["read", "write"])` |
 | All | 12 | `{constraints: [C]}` | Logical AND | `All([...])` |
 | Any | 13 | `{constraints: [C]}` | Logical OR | `Any([...])` |
 | Not | 14 | `{constraint: C}` | Logical NOT | `Not(Pattern("*.exe"))` |
-| Cel | 15 | `{expr: string}` | CEL expression | `Cel("size < 1000000")` |
+| Cel | 15 | `{expression: string}` | CEL expression | `Cel("size < 1000000")` |
 | Wildcard | 16 | `null` | Any value | `Wildcard()` |
 | Subpath | 17 | `{root: string, ...}` | Path containment | `Subpath("/data")` |
 | UrlSafe | 18 | `{schemes: ["https"], ...}` | SSRF protection | `UrlSafe()` |
@@ -258,17 +261,18 @@ Constraints form a partial order. Attenuation moves toward more restrictive type
 
 Constraints are CBOR arrays: `[type_id, value]`
 
-The `value` structure varies by type. For types with a single field, the value is inlined directly. For types with multiple fields, a map is used:
+The `value` is a map of the type's members. The exceptions are `Cidr` and `UrlPattern`, whose value is a text string, and `Wildcard`, whose value is `null`. Encoders write every member of a type, with `null` for an unset bound or list. The one exception is `Cel`, which omits `parent_expression` when it is unset. wire-format-v1.md §6 lists every shape.
 
 ```
-Exact(1):     [1, "/data/q3.pdf"]           // Inlined value
-Pattern(2):   [2, {"pattern": "/data/*.pdf"}]
-Range(3):     [3, {"min": 0, "max": 1000}]
-OneOf(4):     [4, {"values": ["dev", "staging"]}]
-Wildcard(16): [16, null]                    // No value needed
-Subpath(17):  [17, {"root": "/data"}]
-UrlSafe(18):  [18, {"schemes": ["https"], "block_private": true}]
-Shlex(128):   [128, {"allow": ["npm", "docker"]}]  // Extension constraint
+Exact(1):       [1, {"value": "/data/q3.pdf"}]
+Pattern(2):     [2, {"pattern": "/data/*.pdf"}]
+Range(3):       [3, {"min": 0.0, "max": 1000.0, "min_inclusive": true, "max_inclusive": true}]
+OneOf(4):       [4, {"values": ["dev", "staging"]}]
+Cidr(8):        [8, "10.0.0.0/8"]             // Text string
+UrlPattern(9):  [9, "https://*.example.com/*"] // Text string
+Wildcard(16):   [16, null]                    // No value needed
+Subpath(17):    [17, {"root": "/data", "case_sensitive": true, "allow_equal": true}]
+Shlex(128):     [128, {"allow": ["npm", "docker"]}]  // Extension constraint
 ```
 
 ### 3.4 Unknown Handling
@@ -277,7 +281,7 @@ Shlex(128):   [128, {"allow": ["npm", "docker"]}]  // Extension constraint
 |----------|--------------|----------|
 | Payload fields | Unknown CBOR keys | **REJECT** |
 | Constraint type IDs | Unrecognized ID | Deserialize to Unknown, **FAIL** at authorization |
-| Extension keys (`tenuo.*`) | Reserved namespace | **REJECT** (fail closed) |
+| Extension keys (`tenuo.*`) | Key not defined by Tenuo | See wire-format-v1.md §8 |
 | Extension keys (user-defined) | Any other key | **PRESERVE** (passthrough) |
 
 If a constraint wire value is not of the expected CBOR type, it MUST be rejected.
@@ -323,6 +327,7 @@ Every dimension MUST satisfy: **child ⊆ parent**
 **Clearance semantics:**
 - Single global scalar per warrant (not tool-scoped)
 - Default value is 0 if absent
+- A child MUST NOT carry a clearance when its parent has none
 - Higher numbers mean more privilege
 - Tool requirements compare against it monotonically
 
@@ -332,6 +337,8 @@ Every dimension MUST satisfy: **child ⊆ parent**
 child.depth == parent.depth + 1
 child.depth <= MAX_DELEGATION_DEPTH (64)
 child.depth <= parent.max_depth
+child.depth <= child.max_depth
+child.max_depth <= parent.max_depth
 ```
 
 **Note:** `max_depth` is an absolute ceiling, not a remaining count. A warrant is terminal when `depth >= max_depth`.
@@ -340,8 +347,10 @@ child.depth <= parent.max_depth
 
 ```
 child.expires_at <= parent.expires_at
-child.ttl <= MAX_WARRANT_TTL_SECS (90 days)
+child.issued_at >= parent.issued_at
 ```
+
+An issuer MUST NOT sign a warrant whose lifetime (`expires_at - issued_at`) is above `MAX_WARRANT_TTL_SECS` (90 days). This limit binds the issuer. A verifier MAY apply a lifetime ceiling of its own to every warrant in a chain, as deployment policy.
 
 ### 4.5 Required Narrowing
 
@@ -360,6 +369,23 @@ child.parent_hash == SHA256(parent.payload_bytes)
 ```
 
 Every child warrant is cryptographically bound to its parent via hash of the parent's payload. This prevents **chain splicing attacks**, where an attacker attempts to "reparent" a valid child warrant to a different, less restrictive parent warrant (e.g., swapping a production parent for a staging parent) to bypass attenuation or context restrictions.
+
+### 4.7 Warrant Type Transitions
+
+| Parent | Child | Status | Checks |
+|--------|-------|--------|--------|
+| Execution | Execution | ALLOWED | `tools` attenuation (I4), clearance |
+| Issuer | Issuer | ALLOWED | `issuable_tools` subset, `constraint_bounds` attenuation, clearance |
+| Issuer | Execution | ALLOWED | Issuance rules (§2.4), clearance, holder separation (below) |
+| Execution | Issuer | REJECTED | An execution warrant cannot grant issuing authority |
+
+**Holder separation:** For Issuer → Execution, the child's `holder` MUST differ from the parent's `holder` and from the parent's `issuer`.
+
+For `tools`, a child entry is checked against the parent entry of the same name, or against the parent's `*` entry when the parent has no entry of that name. A child `*` entry MUST also be a valid attenuation of every parent entry for a tool the child does not name.
+
+### 4.8 Approvals
+
+A child MUST NOT remove or weaken an approval gate (§6.2) that applies to a tool the child retains. A child that carries gates MUST keep every key in the parent's `required_approvers`, and its threshold MUST be at least the parent's threshold plus the number of approvers it adds. When the parent names no approvers, a child that retains one of the parent's gates MUST NOT name any.
 
 ---
 
@@ -381,38 +407,68 @@ WarrantStack = [SignedWarrant, SignedWarrant, ...]  // Root -> Leaf
 > 3. Only after verification, parse payload fields
 
 ```python
-def verify_chain(stack: list[Warrant], trusted_roots: set[PublicKey]) -> bool:
+def verify_chain(stack, trusted_roots, now, revoked_ids=frozenset(), clock_tolerance=30):
     if not stack:
         raise ChainVerificationFailed("Empty stack")
-    
+
+    # No revoked warrant, and no warrant ID twice (§5.4)
+    ids = [w.id() for w in stack]
+    for i in ids:
+        if i in revoked_ids:
+            raise WarrantRevoked(i)
+    if len(set(ids)) != len(ids):
+        raise ChainVerificationFailed("cycle detected")
+
     # Root must be from trusted issuer
     if stack[0].issuer() not in trusted_roots:
-        raise ChainNotAnchored("Root issuer not trusted")
-    
+        raise UntrustedRoot()
+
+    # In a chain of two or more warrants the first is a true root.
+    # A warrant presented alone may have any depth (wire-format-v1.md §12).
+    if len(stack) > 1:
+        assert stack[0].depth() == 0
+        assert stack[0].parent_hash() is None
+
+    # Every warrant, the root included: signature first, then validity
+    for w in stack:
+        preimage = b"tenuo-warrant-v1" + bytes([w.envelope_version()]) + w.payload_bytes()
+        verify(w.issuer(), preimage, w.signature())
+    for w in stack:
+        if now >= w.expires_at():
+            raise WarrantExpired(w.id())
+        if w.issued_at() > now + clock_tolerance:
+            raise IssuedInFuture(w.id())
+        assert w.expires_at() > w.issued_at()
+        if w.depth() > MAX_DELEGATION_DEPTH:  # 64 (§9)
+            raise DepthExceeded(w.id())
+
     # Verify each link
     for i in range(1, len(stack)):
         parent, child = stack[i-1], stack[i]
-        
+
         # I1: Delegation authority
         assert child.issuer() == parent.holder()
-        
+
+        # I5: Cryptographic linkage
+        assert child.parent_hash() == SHA256(parent.payload_bytes())
+
         # I2: Depth monotonicity
         assert child.depth() == parent.depth() + 1
         assert child.depth() <= parent.max_depth()
-        
+        assert child.max_depth() <= parent.max_depth()
+        assert child.depth() <= child.max_depth()
+
         # I3: TTL monotonicity
+        assert child.issued_at() >= parent.issued_at()
         assert child.expires_at() <= parent.expires_at()
-        
-        # I4: Capability attenuation
-        assert child.capabilities() <= parent.capabilities()
-        
-        # I5: Cryptographic linkage
-        assert child.parent_hash() == SHA256(parent.payload_bytes())
-        
-        # Signature verification (with domain separation)
-        preimage = b"tenuo-warrant-v1" + bytes([child.envelope_version()]) + child.payload_bytes()
-        verify(child.issuer(), preimage, child.signature())
-    
+
+        # I4: Capability attenuation, by warrant type (§4.7), and clearance (§4.2)
+        check_type_transition_and_capabilities(parent, child)
+        check_clearance(parent, child)
+
+        # Approval gates and approvers are not loosened (§4.8)
+        check_approval_link(parent, child)
+
     return True
 ```
 
@@ -422,7 +478,7 @@ Root warrants are NOT required to be self-signed. Trust is established by:
 
 ```python
 if chain[0].issuer() not in verifier.trusted_roots:
-    raise ChainNotAnchored("root issuer not trusted")
+    raise UntrustedRoot()
 ```
 
 | Question | Answer |
@@ -438,7 +494,7 @@ if chain[0].issuer() not in verifier.trusted_roots:
 | Same warrant ID twice | BLOCKED (cycle detection) |
 | Holder A->B->A (different warrants) | ALLOWED (monotonicity makes it safe) |
 | Self-delegation (Execution-->Execution) | ALLOWED (holder can narrow their own capabilities) |
-| Self-issuance (Issuer-->Execution) | BLOCKED (enforces separation between planners who delegate and workers who execute) |
+| Self-issuance (Issuer-->Execution) | BLOCKED: the execution warrant's holder is neither the issuer warrant's holder nor its issuer (enforces separation between planners who delegate and workers who execute) |
 
 ---
 
@@ -455,28 +511,28 @@ def authorize(warrant, tool, args, pop_signature, approvals=[], tool_reqs={}):
                    Default requirement is 0 if not specified.
     Precondition: warrant's chain has already passed verify_chain().
     """
-    # 1. Check tool is allowed
-    if tool not in warrant.tools():
-        raise ToolNotAllowed(tool)
-    
-    # 2. Check clearance meets tool requirements
+    # 1. Check clearance meets tool requirements
     required_clearance = tool_reqs.get(tool, 0)
     if warrant.clearance() < required_clearance:
         raise InsufficientClearance(f"Have {warrant.clearance()}, need {required_clearance}")
-    
-    # 3. Check constraints are satisfied
-    for arg_name, arg_value in args.items():
-        constraint = warrant.constraint_for(tool, arg_name)
-        if not constraint.satisfied_by(arg_value):
-            raise ConstraintNotSatisfied(arg_name, arg_value, constraint)
-    
-    # 4. Check warrant not expired
-    if now() > warrant.expires_at():
+
+    # 2. Check warrant not expired, and that it is an execution warrant
+    if now() >= warrant.expires_at():
         raise WarrantExpired()
-    
-    # 5. Verify Proof-of-Possession (§7)
+    if warrant.warrant_type() != EXECUTION:
+        raise InvalidWarrantType()
+
+    # 3. Resolve the tool: its own entry, else the "*" entry (§2.3.2)
+    constraint_set = warrant.tools().get(tool) or warrant.tools().get("*")
+    if constraint_set is None:
+        raise ToolNotAllowed(tool)
+
+    # 4. Verify Proof-of-Possession (§7)
     verify_pop(warrant, pop_signature, tool, args)
-    
+
+    # 5. Check arguments against the constraint set (§6.1)
+    check_arguments(constraint_set, args)
+
     # 6. Multi-sig enforcement (if an approval gate fires for this call)
     # evaluate_approval_gates is the boolean form of
     # warrant.approval_requirement(tool, args) (NotGated | Exempt | Required | Denied).
@@ -499,6 +555,69 @@ def authorize(warrant, tool, args, pop_signature, approvals=[], tool_reqs={}):
 - **Chain verification** (§5): Validates signatures, invariants, linkage - no request context
 - **Authorization** (§6): Applies warrant to (tool, args, approvals) - requires request context
 
+### 6.1 Argument Matching
+
+```python
+def check_arguments(constraint_set, args):
+    constraints = constraint_set.constraints
+    closed = len(constraints) > 0 and not constraint_set.allow_unknown
+
+    # An argument the set does not declare is refused, unless the set is
+    # empty or sets allow_unknown.
+    if closed:
+        for name in args:
+            if name not in constraints:
+                raise ConstraintNotSatisfied(name)
+
+    # Every declared argument must be present, unless it is listed in
+    # optional_fields, and a present value must satisfy its constraint.
+    for name, constraint in constraints.items():
+        # The constraint of an optional argument must be one the verifier can
+        # evaluate, whether or not the argument is present.
+        if name in constraint_set.optional_fields:
+            require_supported(constraint)
+        if name not in args:
+            if name in constraint_set.optional_fields:
+                continue
+            raise ConstraintNotSatisfied(name)
+        if not constraint.satisfied_by(args[name]):
+            raise ConstraintNotSatisfied(name)
+```
+
+`require_supported` raises `ConstraintNotSatisfied` when the constraint, or any constraint nested in it through `All`, `Any` or `Not`, has a type the verifier does not implement. Leaving out an optional argument therefore never admits a call whose constraint could not have been evaluated.
+
+A constraint set with no constraints admits any arguments. An explicit `null` is a present value. wire-format-v1.md §7 defines the constraint set members and how they attenuate.
+
+### 6.2 Approval Gates
+
+Approval gates say which calls need approval. They are carried in the `tenuo.approval_gates` extension as a CBOR map from tool name to a gate:
+
+```
+ApprovalGates = { tool_name: Gate }
+Gate          = { "args": null / { arg_name: ArgRule }, ? "message": text }
+ArgRule       = "all"                          ; every value
+              / [type_id, value]               ; a constraint (§3.3): the values that satisfy it
+              / { "exempt": [type_id, value] } ; every value except those that satisfy the constraint
+```
+
+A verifier selects calls as follows:
+
+1. A gate is looked up by the exact tool name. A call to a tool with no gate is not selected.
+2. A gate whose `args` member is `null` selects every call to that tool.
+3. Otherwise the gate selects a call when at least one of its argument rules requires approval. A rule requires approval when:
+   - the call does not carry the rule's argument, whatever the rule says and whether or not the warrant marks the argument optional;
+   - the rule is `"all"`;
+   - the rule is a constraint and the value satisfies it;
+   - the rule is `exempt` and the value does not satisfy the constraint; or
+   - the rule contains a negation (`Not` or `NotOneOf`) and the value is of a kind the negated constraint does not judge.
+4. Rules are evaluated in order of argument name. When no rule of the gate contains a negation, evaluation stops at the first rule that requires approval, and `All` and `Any` inside a rule are evaluated as in argument matching. When any rule of the gate contains a negation, every rule is evaluated, and so is every clause of every `All` and `Any` inside a rule, at any nesting depth: neither stops at the first clause that decides it. A call is denied when a rule or clause that is evaluated fails, for example because the value does not parse or the constraint has a type the verifier does not implement.
+
+The constraint inside `exempt` MUST NOT be `Wildcard`, `Any`, `Not` or `Cel`, or have a type the verifier does not implement, and the `exempt` map has no other member. A verifier MUST reject a gate map that does not decode to these shapes. It ignores gate members other than `args` and `message`.
+
+`message` is text shown with the approval request. A verifier keeps at most 200 characters of it. It is not part of the request hash.
+
+`required_approvers` and `min_approvals` say who may approve a selected call and how many distinct approvers it needs. A call that no gate selects needs no approval, and a warrant without a gate map needs none for any call. Issuers MUST NOT set `required_approvers` on a warrant that has no gate map.
+
 ---
 
 ## 7. Proof-of-Possession
@@ -508,21 +627,25 @@ def authorize(warrant, tool, args, pop_signature, approvals=[], tool_reqs={}):
 ```
 PopChallenge = (warrant_id, tool, sorted_args, timestamp_window)
 Preimage = b"tenuo-pop-v1" || CBOR(PopChallenge)
+SignedMessage = b"tenuo-warrant-v1" || Preimage
 ```
+
+The holder's Ed25519 signature is computed over `SignedMessage`.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| warrant_id | string | Hex-encoded UUID of the warrant |
+| warrant_id | string | The 16-byte warrant ID as 32 lowercase hex characters, without the `tnu_wrt_` prefix |
 | tool | string | Tool being invoked |
 | sorted_args | array | `[(key, value), ...]` sorted lexicographically by key |
 | timestamp_window | i64 | `floor(now / 30) * 30` |
 
-**Domain separation:** The `tenuo-pop-v1` prefix prevents cross-protocol signature reuse.
+**Domain separation:** The inner `tenuo-pop-v1` context separates a proof-of-possession from every other signed object. The outer `tenuo-warrant-v1` context is the one that also precedes approval and revocation signatures (wire-format-v1.md §16 to §18).
 
 ### 7.2 Signature Verification (Invariant I6)
 
 ```python
 POP_CONTEXT = b"tenuo-pop-v1"
+WARRANT_CONTEXT = b"tenuo-warrant-v1"
 
 def verify_pop(warrant, signature, tool, args, max_windows=5):
     """
@@ -531,7 +654,7 @@ def verify_pop(warrant, signature, tool, args, max_windows=5):
     Args:
         max_windows: Configurable clock skew tolerance
                      - Default: 5 (±60s, recommended for production)
-                     - Min: 2 (±30s, controlled environments only)
+                     - Min: 2 (current and previous window, controlled environments only)
                      - Max: 10 (±150s, protocol ceiling)
     """
     now = int(time.time())
@@ -542,10 +665,10 @@ def verify_pop(warrant, signature, tool, args, max_windows=5):
         offset = 0 if i == 0 else ((i + 1) // 2) * (-1 if i % 2 == 1 else 1)
         window = ((now // 30) + offset) * 30
 
-        challenge = (warrant.id, tool, sorted_args, window)
+        challenge = (warrant.id.hex(), tool, sorted_args, window)
         preimage = POP_CONTEXT + cbor_serialize(challenge)
 
-        if warrant.holder.verify(preimage, signature):
+        if ed25519_verify(warrant.holder, WARRANT_CONTEXT + preimage, signature):
             return True
 
     return False
@@ -564,7 +687,7 @@ def verify_pop(warrant, signature, tool, args, max_windows=5):
 
 | max_windows | Tolerance | Recommended For |
 |-------------|-----------|-----------------|
-| 2 | ±30s | High-security with strict NTP (minimal) |
+| 2 | -30s | Current and previous window only; holder clock must not run ahead (minimal) |
 | 3 | ±30s | Tight control, modern data centers with NTP |
 | **5** | **±60s** | **Modern cloud/data center (RECOMMENDED DEFAULT)** |
 | 7 | ±90s | Edge/IoT with occasional NTP drift |
@@ -623,7 +746,9 @@ WarrantPayload = CBOR Map {
     16: min_approvals,      // Multi-sig threshold (optional)
     17: clearance,          // Privilege level (optional)
     18: depth,              // Current delegation depth
-    // session_id is stored in extensions["tenuo.session_id"]
+    // session_id is stored in extensions["tenuo.session_id"],
+    // agent_id in extensions["tenuo.agent_id"],
+    // approval gates in extensions["tenuo.approval_gates"] (§6.2)
 }
 ```
 
@@ -632,7 +757,7 @@ WarrantPayload = CBOR Map {
 - Map keys: Sorted by byte-wise lexicographic order
 - Integers: Minimal encoding
 - No indefinite-length arrays or maps
-- Floats: IEEE 754 binary64
+- Floats: shortest IEEE 754 form that preserves the value
 - **Duplicate map keys: Senders MUST NOT produce; verifier behavior is undefined** (see wire-format-v1.md)
 
 Verifiers MUST reject non-deterministic encodings. Signatures are computed over deterministic CBOR only.
@@ -667,12 +792,12 @@ This domain separation prevents cross-protocol signature reuse.
 | Limit | Value | Purpose |
 |-------|-------|---------|
 | MAX_DELEGATION_DEPTH | 64 | Prevents unbounded chains |
-| MAX_WARRANT_TTL_SECS | 90 days | Protocol ceiling |
+| MAX_WARRANT_TTL_SECS | 90 days | Ceiling on the lifetime an issuer may sign (§4.4) |
 | MAX_WARRANT_SIZE | 64 KB | Memory exhaustion |
 | MAX_STACK_SIZE | 256 KB | Chain size limit |
 | PoP Window | 30 seconds | Replay protection (FIXED) |
 | PoP Max Windows (Default) | 5 | Clock skew tolerance (RECOMMENDED: ±60s) |
-| PoP Max Windows (Min) | 2 | Minimum allowed (±30s) |
+| PoP Max Windows (Min) | 2 | Minimum allowed (current and previous window) |
 | PoP Max Windows (Max) | 10 | Protocol ceiling (±150s) |
 
 ---
@@ -681,9 +806,9 @@ This domain separation prevents cross-protocol signature reuse.
 
 | Code | Description |
 |------|-------------|
-| `chain_not_anchored` | Root issuer not in trusted_roots |
+| `untrusted_root` | Root issuer not in trusted_roots |
 | `signature_invalid` | Cryptographic verification failed |
-| `warrant_expired` | Current time > expires_at |
+| `warrant_expired` | Current time ≥ expires_at |
 | `depth_exceeded` | Depth > max_depth or > MAX_DELEGATION_DEPTH |
 | `ttl_exceeded` | Child expires after parent |
 | `attenuation_invalid` | Child capabilities exceed parent |
@@ -693,6 +818,8 @@ This domain separation prevents cross-protocol signature reuse.
 | `unknown_field` | Payload contains unknown CBOR keys |
 | `self_issuance` | Issuer-->Execution transition where issuer grants execution to themselves (violates planner/worker separation) |
 | `revoked` | Warrant ID appears in active Signed Revocation List |
+
+This table names the failure classes. wire-format-v1.md Appendix A defines the numeric codes and their canonical names.
 
 ---
 
@@ -713,17 +840,21 @@ A Signed Revocation List is a verifier-side structure:
 
 ```
 SignedRevocationList {
-    version: u64,               // Monotonically increasing
-    issued_at: u64,             // Unix timestamp
-    issuer: PublicKey,          // Control Plane key
-    warrant_ids: array<string>, // Revoked warrant IDs
-    signature: Signature,       // Signed by Control Plane
+    payload: {
+        revoked_ids: array<string>, // Revoked warrant IDs, in the `tnu_wrt_` text form
+        version: u64,               // Monotonically increasing
+        issued_at: timestamp,       // RFC 3339 text
+        issuer: PublicKey,          // Control Plane key
+    },
+    signature: Signature,           // Signed by Control Plane
 }
 ```
 
+The signature is computed over `b"tenuo-warrant-v1" || b"tenuo-srl-v1" || CBOR(payload)`.
+
 **Properties:**
 - **Signed** by the Control Plane (same trust anchor as warrants)
-- **Versioned** for update ordering; verifier MUST reject rollback to older version
+- **Versioned** for update ordering; verifier MUST reject rollback to older version. A list at the verifier's current version is accepted only if it revokes the same IDs (a re-signed copy)
 - **Additive** - revocations are never removed; new SRLs only add entries
 
 ### 11.3 Revocation Request
@@ -739,18 +870,20 @@ Authorized parties can request revocation:
 ```
 RevocationRequest {
     warrant_id: string,
-    requestor: PublicKey,
     reason: string,
-    timestamp: u64,
+    requestor: PublicKey,
+    requested_at: timestamp,    // RFC 3339 text
     signature: Signature,
 }
 ```
+
+The signature is computed over `b"tenuo-warrant-v1" || b"tenuo-revocation-request-v1" || CBOR((warrant_id, reason, requestor, requested_at))`, with `requested_at` as Unix seconds.
 
 ### 11.4 Verifier Behavior
 
 Verifiers receiving an SRL MUST:
 1. Verify the SRL signature against the Control Plane key
-2. Check that SRL version is ≥ current version (no rollback)
+2. Check that SRL version is ≥ current version (no rollback), and that a list at the current version revokes the same IDs
 3. Reject any warrant whose ID appears in the SRL
 
 ### 11.5 Design Trade-offs
@@ -837,7 +970,7 @@ Test vectors are provided in [test-vectors.md](test-vectors.md). They include:
 - **A.1** Minimal valid execution warrant
 - **A.3** Valid 3-level chain (root -> orchestrator -> worker)
 - **A.4** Invalid chain (I1 violation)
-- **A.5** Invalid chain (expired warrant)
+- **A.5** Expired warrant
 - **A.6** PoP verification case
 
 Each test vector includes:

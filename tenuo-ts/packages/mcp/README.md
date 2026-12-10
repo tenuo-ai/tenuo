@@ -71,6 +71,27 @@ failure returns the constant "Replay store unavailable"; pass
 `onNonceStoreError` for the original cause. Unknown option keys, including
 mixed typos like `{ allow, nonceStroe }`, throw at register time.
 
+For a handler default on a field a Python-issued warrant marks optional, declare
+that same server-owned value in `defaults`. Both wrappers pass it to the Rust
+verifier; a disallowed default prevents execution:
+
+```ts
+const defaultLimit = 50;
+tools.register("export", {
+  inputSchema: z.object({ table: z.string(), limit: z.number().optional() }),
+  defaults: { limit: defaultLimit },
+}, async ({ table, limit = defaultLimit }) => exportRows(table, limit));
+```
+
+Defaults are checked for omitted optional warrant fields only. Explicit arguments
+(including `null`) win; required fields must still be sent. A `null` default leaves
+the field absent. The signature and returned arguments remain the original call.
+The host must declare every relevant handler default and keep it in sync with the
+handler. Computed defaults must be supplied explicitly by the caller. Schema
+transforms or Zod `.default()` that change arguments before verification still
+fail signature verification; use an optional schema and a declared handler default.
+`defaults` is not advertised in `tools/list` and must never come from request metadata.
+
 A minimal runnable version of the above, with an in-memory v2 client and
 server, one allowed call, and one denied call, lives in
 [`examples/v2`](https://github.com/tenuo-ai/tenuo/tree/main/tenuo-ts/packages/mcp/examples/v2). From `tenuo-ts`: `pnpm example:mcp:v2`.

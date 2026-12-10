@@ -4,10 +4,10 @@
 
 Tracks compatibility between Tenuo artifacts and upstream integration libraries.
 
-## Tenuo artifacts (0.3.9)
+## Tenuo artifacts (0.3.10)
 
 These artifacts share the same protocol line. TypeScript stays on the
-`beta` npm dist-tag (`0.3.9-beta.0`).
+`beta` npm dist-tag (`0.3.10-beta.0`).
 
 Warrants using [optional arguments](constraints.md#optional-arguments-rust-core)
 require compatible verifiers. Upgrade receivers before issuing these warrants.
@@ -22,16 +22,22 @@ verifiable.
 
 | Artifact | Package | Version |
 |----------|---------|---------|
-| Rust core | `tenuo` | 0.3.9 |
-| WASM | `tenuo-wasm` | 0.3.9 |
-| Python | `tenuo` / `tenuo_core` | 0.3.9 |
-| TypeScript | `@tenuo/core` | 0.3.9-beta.0 |
-| TypeScript MCP | `@tenuo/mcp` | 0.3.9-beta.0 |
+| Rust core | `tenuo` | 0.3.10 |
+| WASM | `tenuo-wasm` | 0.3.10 |
+| Python | `tenuo` / `tenuo_core` | 0.3.10 |
+| TypeScript | `@tenuo/core` | 0.3.10-beta.0 |
+| TypeScript MCP | `@tenuo/mcp` | 0.3.10-beta.0 |
 
 `make version-check` (and the CI job of the same name) fails if the Rust,
 Python, and WASM crate versions or `tenuo.__version__` diverge, or if either
 TypeScript package does not start with the same `MAJOR.MINOR.PATCH`. Runnable
 TypeScript examples must pin that package version as well.
+
+## Upstream sample checks
+
+- [Microsoft Agent Framework](microsoft-agent-framework.md): pinned task-scoped
+  authority middleware sample tested against the published `tenuo==0.3.10` wheel,
+  with allowed and denied tool calls and no model credentials.
 
 ## Supported Versions
 
@@ -47,7 +53,7 @@ TypeScript examples must pin that package version as well.
 | **MCP** | 1.9.4 | 1.x or 2.x | 1.30.0 and 2.3.0 | Stable | Python `tenuo.mcp` supports MCP SDK 1.9.4+ and 2.x (streamable-HTTP transport shape settled in 1.9.4). |
 | **FastMCP** | 3.2.1 | 3.x or 4.x | 3.4.11 and 4.1.3 | Stable | FastMCP 4 requires MCP SDK 2.x. Denials are a real `ToolResult` subclass (`isError=True` on the wire) on every line. |
 | **Google ADK** | 0.1.0 | latest | 2.14.0 | Stable | Guard and resolver tests cover 0.1.0 and 2.14.0. Real plugin/Runner and code-executor refusal tests cover 2.14.0. |
-| **Temporal** | 1.33.0 | 1.x latest | 1.34.0 | Stable | The `temporal` extra and weekly minimum-version job both floor at 1.33.0. `SimplePlugin` is required by `TenuoTemporalPlugin`. |
+| **Temporal** | 1.33.0 | 1.x latest | 1.37.0 | Stable | The `temporal` extra and weekly minimum-version job both floor at 1.33.0. `SimplePlugin` is required by `TenuoTemporalPlugin`; `temporalio>=1.36.0` requires Python `>=3.11` (`1.35.0` on Python 3.10). |
 | **FastAPI** | 0.100.0 | latest | 0.159.1 | Stable | Works with Starlette 1.9.0. |
 | **A2A** | Starlette 0.27 / httpx 0.24 | latest | Starlette 1.9.0 / httpx 0.28.1 | Stable | No upstream A2A SDK dependency. The `a2a` extra installs Starlette (`A2AServer`) and httpx (`A2AClient`). Covered by the main CI suite, not the weekly matrix. |
 | **Starlette** | (via fastapi/a2a) | latest | 1.9.0 | Stable | Pulled by FastAPI / A2A. |
@@ -125,6 +131,8 @@ TypeScript examples must pin that package version as well.
 **Version Notes**:
 - **1.33.0**: Floor of the `temporal` extra (raised from 1.23.0 in #739).
 - **1.23.0**: First release with `SimplePlugin`, which `TenuoTemporalPlugin` needs. This is historical context, not the supported floor.
+- **1.36.0+**: Requires Python `>=3.11` (`temporalio 1.35.0` is the final release supporting Python 3.10) and adds `Plugin.version()` reporting in worker heartbeats.
+- **1.38.0+ (upcoming)**: Dynamic Nexus operations (`RawValue` inputs) and context-free `@temporal_operation(self, client, input)` handlers are supported by `tenuo.temporal`.
 - Replay safety and live Temporal jobs run in the weekly compatibility matrix.
 
 ### Hermes Agent
@@ -166,7 +174,7 @@ Last verified: 2026-10-21 (local adapter probes plus the hosted compatibility ma
 | MCP | Pass (1.9.4) | Pass (1.30.0 / 2.3.0) | Not tested |
 | FastMCP | Pass (3.2.1) | Pass (3.4.11 / 4.1.3) | Not tested |
 | Google ADK | Pass (0.1+) | Pass (2.12.0) | Not tested |
-| Temporal | Pass (1.33.0) | Pass (1.34.0) | Not tested |
+| Temporal | Pass (1.33.0) | Pass (1.37.0) | Pass (1.38.0-dev) |
 | FastAPI | Pass (0.100+) | Pass (0.159.1) | Not tested |
 | A2A | Pass (Starlette 0.27 / httpx 0.24) | Pass (Starlette 1.9.0 / httpx 0.28.1) | Not tested |
 

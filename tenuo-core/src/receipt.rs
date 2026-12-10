@@ -23,7 +23,7 @@ use std::fmt;
 
 use crate::crypto::{PublicKey, Signature, SigningKey};
 use crate::domain::RECEIPT_CONTEXT;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, Result};
 
 /// The receipt format version this module produces.
 pub const RECEIPT_VERSION: u8 = 1;
@@ -92,6 +92,32 @@ pub fn policy_commitment_digest(policy_bytes: &[u8]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// Whether a leaf-authorization denial follows proof-of-possession verification.
+///
+/// The caller must first establish that chain verification succeeded: chain
+/// attenuation can return the same constraint codes before PoP is checked.
+///
+/// Verification checks the chain, the warrant's validity and the tool before
+/// the proof of possession, and constraints and approvals after it. A receipt
+/// records the proof of possession only for a denial in the second group
+/// ([`ReceiptPayload::deny`]); every other denial is recorded without one
+/// ([`ReceiptPayload::deny_before_pop`]).
+pub fn denial_follows_pop(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::ConstraintViolation
+            | ErrorCode::MalformedCBOR
+            | ErrorCode::ApprovalRequired
+            | ErrorCode::InsufficientApprovals
+            | ErrorCode::ApprovalInvalid
+            | ErrorCode::ApproverNotAuthorized
+            | ErrorCode::ApprovalExpired
+            | ErrorCode::UnsupportedApprovalVersion
+            | ErrorCode::ApprovalPayloadInvalid
+            | ErrorCode::ApprovalRequestHashMismatch
+    )
+}
+
 /// The decision an enforcement point reached.
 ///
 /// Encoded as the text `"allow"` or `"deny"`. A boolean encoding is
@@ -156,7 +182,11 @@ pub struct ReceiptPayload {
     /// Key 2. CBOR-encoded warrant stack for the presented chain, as a byte string.
     pub warrant_chain: Vec<u8>,
 
-    /// Key 3. `"tool:" || tool_name`.
+    /// Key 3. The tool name, as the warrant names it.
+    ///
+    /// A verifier recomputes [`Self::request_hash`] and checks
+    /// [`Self::pop_signature`] with this value as the tool, so it carries no
+    /// prefix.
     pub action: String,
 
     /// Key 4. The decision.
@@ -782,7 +812,7 @@ mod tests {
     fn payload() -> ReceiptPayload {
         ReceiptPayload::allow(
             vec![0xA1, 0x01, 0x02],
-            "tool:read_file",
+            "read_file",
             1_700_000_000,
             "req-1",
             [9u8; 64],
@@ -794,7 +824,7 @@ mod tests {
             version: RECEIPT_VERSION,
             authorizer_id: Some("authorizer-1".to_string()),
             warrant_chain: vec![0xA1, 0x01, 0x02],
-            action: "tool:delete_file".to_string(),
+            action: "delete_file".to_string(),
             outcome: Outcome::Deny,
             timestamp: 1_700_000_000,
             root_principal: Some("root@example.com".to_string()),
@@ -1052,7 +1082,7 @@ mod tests {
             ),
             (
                 ciborium::Value::Integer(3.into()),
-                ciborium::Value::Text("tool:read".into()),
+                ciborium::Value::Text("read".into()),
             ),
             (
                 ciborium::Value::Integer(4.into()),
@@ -1088,7 +1118,7 @@ mod tests {
             ),
             (
                 ciborium::Value::Integer(3.into()),
-                ciborium::Value::Text("tool:read".into()),
+                ciborium::Value::Text("read".into()),
             ),
             (
                 ciborium::Value::Integer(4.into()),
@@ -1127,7 +1157,7 @@ mod tests {
             ),
             (
                 ciborium::Value::Integer(3.into()),
-                ciborium::Value::Text("tool:read".into()),
+                ciborium::Value::Text("read".into()),
             ),
             (
                 ciborium::Value::Integer(4.into()),
@@ -1302,7 +1332,7 @@ mod tests {
     fn a_denial_before_pop_verification_may_omit_the_pop_signature() {
         let denied = ReceiptPayload::deny_before_pop(
             vec![0xA1, 0x01, 0x02],
-            "tool:read_file",
+            "read_file",
             1_700_000_000,
             "req-3",
             "pop-signature-invalid",

@@ -57,6 +57,8 @@ pub struct Denial {
     message: String,
     approval_request: Option<Box<ApprovalRequest>>,
     constraint_field: Option<String>,
+    #[cfg(feature = "receipts")]
+    pub(super) chain_verified: bool,
 }
 
 impl Denial {
@@ -156,6 +158,8 @@ impl Denial {
                 message: ErrorCode::ApprovalRequired.description().to_string(),
                 approval_request: Some(request),
                 constraint_field: None,
+                #[cfg(feature = "receipts")]
+                chain_verified: false,
             };
         }
         let code = err.code();
@@ -166,6 +170,8 @@ impl Denial {
             message: code.description().to_string(),
             approval_request: None,
             constraint_field,
+            #[cfg(feature = "receipts")]
+            chain_verified: false,
         }
     }
 
@@ -177,6 +183,8 @@ impl Denial {
             message: message.to_string(),
             approval_request: None,
             constraint_field: None,
+            #[cfg(feature = "receipts")]
+            chain_verified: false,
         }
     }
 }

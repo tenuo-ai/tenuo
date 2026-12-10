@@ -9,11 +9,13 @@ cryptic core-side failure).
 
 from __future__ import annotations
 
+import asyncio
+from contextvars import ContextVar
 import dataclasses as _dataclasses
 import json
 import logging
 import math
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, AsyncIterator, Dict, List, Optional, Sequence
 
 from tenuo.temporal.exceptions import (
     TenuoArgNormalizationError,
@@ -223,6 +225,280 @@ _POP_NORMALIZE_MAX_DEPTH = 32
 _POP_INT_MIN = -(2**63)
 _POP_INT_MAX = 2**63 - 1
 
+_active_nexus_serialization_context: ContextVar[
+    Optional[tuple[Optional[str], Optional[str], Optional[str]]]
+] = ContextVar("tenuo_active_nexus_serialization_context", default=None)
+
+
+def _resolve_nexus_serialization_triplet() -> (
+    tuple[Optional[str], Optional[str], Optional[str]]
+):
+    """Best-effort ``(endpoint, service, operation)`` for Nexus payload decoding."""
+    endpoint: Optional[str] = None
+    service: Optional[str] = None
+    operation: Optional[str] = None
+    try:
+        from temporalio import nexus as temporal_nexus  # type: ignore[import-not-found]
+
+        info = temporal_nexus.info()
+        endpoint = getattr(info, "endpoint", None) or endpoint
+        service = getattr(info, "service", None) or service
+        operation = getattr(info, "operation", None) or operation
+    except Exception:
+        pass
+    try:
+        from temporalio.nexus._operation_context import (  # type: ignore[import-not-found]
+            _temporal_context,
+        )
+
+        tctx = _temporal_context()
+        nexus_ctx = getattr(tctx, "nexus_context", None)
+        if nexus_ctx is not None:
+            service = getattr(nexus_ctx, "service", None) or service
+            operation = getattr(nexus_ctx, "operation", None) or operation
+            endpoint = getattr(nexus_ctx, "endpoint", None) or endpoint
+    except Exception:
+        pass
+    override = _active_nexus_serialization_context.get()
+    if override is not None:
+        ov_endpoint, ov_service, ov_operation = override
+        endpoint = endpoint or ov_endpoint
+        service = service or ov_service
+        operation = operation or ov_operation
+    return endpoint, service, operation
+
+
+def _apply_nexus_serialization_context(data_converter: Any) -> Any:
+    """Apply ``NexusSerializationContext`` to *data_converter* when available."""
+    payload_converter = getattr(data_converter, "payload_converter", None)
+    try:
+        import temporalio.converter as temporal_converter  # type: ignore[import-not-found]
+
+        nexus_ser_ctx_cls = getattr(
+            temporal_converter, "NexusSerializationContext", None
+        )
+        with_ser_ctx_cls = getattr(
+            temporal_converter, "WithSerializationContext", None
+        )
+        endpoint, service, operation = _resolve_nexus_serialization_triplet()
+        if (
+            callable(nexus_ser_ctx_cls)
+            and endpoint is not None
+            and service is not None
+            and operation is not None
+        ):
+            ser_ctx = nexus_ser_ctx_cls(
+                endpoint=str(endpoint),
+                service=str(service),
+                operation=str(operation),
+            )
+            if hasattr(data_converter, "with_context"):
+                return data_converter.with_context(ser_ctx).payload_converter
+            if (
+                isinstance(with_ser_ctx_cls, type)
+                and isinstance(payload_converter, with_ser_ctx_cls)
+                and hasattr(payload_converter, "with_context")
+            ):
+                return getattr(payload_converter, "with_context")(ser_ctx)
+    except Exception:
+        pass
+    return payload_converter
+
+
+def _active_temporal_payload_converter() -> Any:
+    """Return the active Temporal ``PayloadConverter`` (workflow, activity, Nexus, or default)."""
+    try:
+        from temporalio import workflow  # type: ignore[import-not-found]
+
+        if workflow.in_workflow():
+            return workflow.payload_converter()
+    except Exception:
+        pass
+    try:
+        from temporalio import activity  # type: ignore[import-not-found]
+
+        if activity.in_activity():
+            return activity.payload_converter()
+    except Exception:
+        pass
+    try:
+        from temporalio import nexus as temporal_nexus  # type: ignore[import-not-found]
+
+        if temporal_nexus.in_operation():
+            converter = _apply_nexus_serialization_context(
+                temporal_nexus.client().data_converter
+            )
+            if converter is not None:
+                return converter
+    except Exception:
+        pass
+    from temporalio.converter import PayloadConverter  # type: ignore[import-not-found]
+
+    return PayloadConverter.default
+
+
+def _is_temporal_raw_value(value: Any) -> bool:
+    """Return ``True`` if *value* is a ``temporalio.common.RawValue`` instance."""
+    if value is None or isinstance(value, type):
+        return False
+    try:
+        from temporalio.common import RawValue  # type: ignore[import-not-found]
+
+        return isinstance(value, RawValue)
+    except Exception:
+        return False
+
+
+def _unwrap_temporal_raw_value(value: Any, field_name: str = "input") -> Any:
+    """Decode a ``temporalio.common.RawValue`` into its underlying Python value.
+
+    Temporal 1.38+ dynamic Nexus operations (``@temporal_operation(dynamic=True)``
+    and ``@nexusrpc.handler.operation_handler(dynamic=True)``) deliver inputs as
+    ``temporalio.common.RawValue(payload=Payload(...))``. Because ``RawValue`` is
+    itself a ``@dataclass``, generic ``dataclasses.asdict()`` would expose the
+    internal protobuf ``Payload`` field instead of the caller's decoded arguments.
+    """
+    if not _is_temporal_raw_value(value):
+        return value
+    payload = getattr(value, "payload", None)
+    if payload is None:
+        return None
+    metadata = getattr(payload, "metadata", None)
+    data = getattr(payload, "data", None)
+    if not metadata and not data:
+        return None
+    try:
+        converter = _active_temporal_payload_converter()
+        return converter.from_payload(payload)
+    except Exception as exc:
+        raise TenuoArgNormalizationError(
+            f"Activity argument '{field_name}' is a temporalio.common.RawValue "
+            f"whose payload could not be decoded for PoP signing: {exc}."
+        ) from exc
+
+
+class _ReplayableAsyncBytes:
+    """Replayable ``AsyncIterable[bytes]`` so ``nexusrpc.LazyValue.consume()`` stays reusable."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        return self._iter()
+
+    async def _iter(self) -> AsyncIterator[bytes]:
+        if self._data:
+            yield self._data
+
+
+def _is_nexus_lazy_value(value: Any) -> bool:
+    """Return ``True`` if *value* is a ``nexusrpc.LazyValue`` instance."""
+    if value is None or isinstance(value, type):
+        return False
+    try:
+        import nexusrpc  # type: ignore[import-not-found]
+
+        candidates = tuple(
+            cls
+            for cls in (
+                getattr(nexusrpc, "LazyValue", None),
+                getattr(nexusrpc, "LazyValueT", None),
+            )
+            if isinstance(cls, type)
+        )
+        if candidates and isinstance(value, candidates):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def _prepare_nexus_lazy_value(value: Any) -> Any:
+    """Consume a ``nexusrpc.LazyValue`` for verification while keeping it reusable."""
+    if not _is_nexus_lazy_value(value):
+        return value
+    if getattr(value, "_tenuo_decoded_set", False):
+        return getattr(value, "_tenuo_decoded_value", None)
+    stream = getattr(value, "stream", None)
+    if stream is not None and not isinstance(stream, _ReplayableAsyncBytes):
+        chunks: Optional[List[bytes]] = getattr(
+            value, "_tenuo_stream_chunks", None
+        )
+        if chunks is None:
+            chunks = []
+            object.__setattr__(value, "_tenuo_stream_chunks", chunks)
+        async for chunk in stream:
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
+        value.stream = _ReplayableAsyncBytes(raw_bytes)
+    decoded = await value.consume()
+    if _is_temporal_raw_value(decoded):
+        decoded = _unwrap_temporal_raw_value(decoded)
+    object.__setattr__(value, "_tenuo_decoded_value", decoded)
+    object.__setattr__(value, "_tenuo_decoded_set", True)
+    return decoded
+
+
+def _unwrap_nexus_lazy_value(value: Any, field_name: str = "input") -> Any:
+    """Synchronously unwrap a ``nexusrpc.LazyValue`` for PoP normalization."""
+    if not _is_nexus_lazy_value(value):
+        return value
+    if getattr(value, "_tenuo_decoded_set", False):
+        return getattr(value, "_tenuo_decoded_value", None)
+
+    serializer = getattr(value, "serializer", None)
+    payload = getattr(serializer, "payload", None)
+    if payload is not None:
+        metadata = getattr(payload, "metadata", None)
+        data = getattr(payload, "data", None)
+        if not metadata and not data:
+            decoded: Any = None
+        else:
+            try:
+                dc = getattr(serializer, "data_converter", None)
+                converter = (
+                    _apply_nexus_serialization_context(dc)
+                    if dc is not None
+                    else None
+                ) or _active_temporal_payload_converter()
+                decoded = converter.from_payload(payload)
+            except Exception as exc:
+                raise TenuoArgNormalizationError(
+                    f"Activity argument '{field_name}' is a nexusrpc.LazyValue "
+                    f"whose payload could not be decoded for PoP signing: {exc}."
+                ) from exc
+        object.__setattr__(value, "_tenuo_decoded_value", decoded)
+        object.__setattr__(value, "_tenuo_decoded_set", True)
+        return decoded
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            return asyncio.run(_prepare_nexus_lazy_value(value))
+        except Exception as exc:
+            raise TenuoArgNormalizationError(
+                f"Activity argument '{field_name}' is a nexusrpc.LazyValue "
+                f"whose payload could not be decoded for PoP signing: {exc}."
+            ) from exc
+
+    coro = _prepare_nexus_lazy_value(value)
+    try:
+        coro.send(None)
+    except StopIteration as stop:
+        return stop.value
+    except Exception as exc:
+        coro.close()
+        raise TenuoArgNormalizationError(
+            f"Activity argument '{field_name}' is a nexusrpc.LazyValue "
+            f"whose payload could not be decoded for PoP signing: {exc}."
+        ) from exc
+    coro.close()
+    raise TenuoArgNormalizationError(
+        f"Activity argument '{field_name}' is an unawaited async nexusrpc.LazyValue; "
+        "use an async @tenuo_nexus_operation handler so the stream can be awaited."
+    )
+
 
 def _is_pydantic_model(value: Any) -> bool:
     """A Pydantic (v1 or v2) model instance, detected without importing pydantic."""
@@ -405,6 +681,14 @@ def _check_signable_tree(value: Any, field_name: str, depth: int = 0) -> None:
             + _MODEL_UNSIGNABLE.format(why="a secret value")
             + " See docs/temporal-reference.md: 'Structured activity arguments'."
         )
+    if _is_temporal_raw_value(value):
+        unwrapped = _unwrap_temporal_raw_value(value, field_name)
+        _check_signable_tree(unwrapped, field_name, depth + 1)
+        return
+    if _is_nexus_lazy_value(value):
+        unwrapped = _unwrap_nexus_lazy_value(value, field_name)
+        _check_signable_tree(unwrapped, field_name, depth + 1)
+        return
     if _is_pydantic_model(value):
         _check_model_is_signable(value, field_name)
         # Field values and allowed extras (v2 keeps extras apart; v1 in __dict__).
@@ -463,6 +747,12 @@ def _jsonable(value: Any, field_name: str, depth: int = 0) -> Any:
             f"({_POP_NORMALIZE_MAX_DEPTH}) for PoP normalization. "
             f"See docs/temporal-reference.md: 'Structured activity arguments'."
         )
+    if _is_temporal_raw_value(value):
+        unwrapped = _unwrap_temporal_raw_value(value, field_name)
+        return _jsonable(unwrapped, field_name, depth + 1)
+    if _is_nexus_lazy_value(value):
+        unwrapped = _unwrap_nexus_lazy_value(value, field_name)
+        return _jsonable(unwrapped, field_name, depth + 1)
     if value is None or isinstance(value, (str, bool)):
         return value
     if isinstance(value, int):
@@ -552,6 +842,10 @@ def _normalize_pop_arg_value(value: Any, field_name: str, depth: int = 0) -> Any
             f"structure or lift individual fields to top-level primitive args. "
             f"See docs/temporal-reference.md: 'Structured activity arguments'."
         )
+
+    if _is_temporal_raw_value(value):
+        unwrapped = _unwrap_temporal_raw_value(value, field_name)
+        return _normalize_pop_arg_value(unwrapped, field_name, depth + 1)
 
     if value is None or isinstance(value, (str, bool)):
         return value
@@ -726,7 +1020,7 @@ def framework_args(*names: str) -> Dict[str, Any]:
 
     if not names or not all(isinstance(n, str) and n for n in names):
         raise ValueError("framework_args needs one or more argument names")
-    reserved = {"_allow_unknown", *WORKFLOW_SCOPE_ARGS}.intersection(names)
+    reserved = {"_allow_unknown", "_optional", *WORKFLOW_SCOPE_ARGS}.intersection(names)
     if reserved:
         raise ValueError("framework_args cannot declare reserved argument name(s): " + ", ".join(sorted(reserved)))
     return {name: AnyValue() for name in names}

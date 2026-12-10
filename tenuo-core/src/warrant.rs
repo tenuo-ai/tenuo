@@ -647,6 +647,39 @@ impl Warrant {
         self.payload.max_issue_depth
     }
 
+    /// Check that `child` stays within this issuer warrant's `max_issue_depth`.
+    ///
+    /// The limit bounds the `max_depth` of every warrant issued under it. A
+    /// child issuer warrant may keep or lower the limit, never raise or drop it.
+    /// A warrant with no limit accepts any child.
+    pub(crate) fn validate_issue_depth(&self, child: &Warrant) -> Result<()> {
+        let Some(limit) = self.payload.max_issue_depth else {
+            return Ok(());
+        };
+        match child.payload.warrant_type {
+            WarrantType::Issuer => match child.payload.max_issue_depth {
+                Some(child_limit) if child_limit <= limit => Ok(()),
+                Some(child_limit) => Err(Error::IssueDepthExceeded {
+                    depth: child_limit,
+                    max: limit,
+                }),
+                None => Err(Error::MonotonicityViolation(
+                    "child issuer warrant drops the parent's max_issue_depth".to_string(),
+                )),
+            },
+            WarrantType::Execution => {
+                let child_max = child.effective_max_depth();
+                if child_max > limit {
+                    return Err(Error::IssueDepthExceeded {
+                        depth: child_max,
+                        max: limit,
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
+
     /// Get constraint bounds (None for execution warrants).
     pub fn constraint_bounds(&self) -> Option<&ConstraintSet> {
         self.payload.constraint_bounds.as_ref()
@@ -721,6 +754,8 @@ impl Warrant {
                 "warrant expires_at must be strictly greater than issued_at".to_string(),
             ));
         }
+
+        self.validate_depth_ceiling()?;
 
         // Validate expiry (informational check in some contexts, but good to validate structure)
         if self.is_expired() {
@@ -829,6 +864,20 @@ impl Warrant {
         Ok(())
     }
 
+    /// Protocol ceiling on delegation depth (protocol-spec-v1 §9).
+    ///
+    /// The builders apply the same limit at issuance. Checking it here applies
+    /// it to every decoded and verified warrant, whoever built it.
+    fn validate_depth_ceiling(&self) -> Result<()> {
+        if self.payload.depth > MAX_DELEGATION_DEPTH {
+            return Err(Error::DepthExceeded(
+                self.payload.depth,
+                MAX_DELEGATION_DEPTH,
+            ));
+        }
+        Ok(())
+    }
+
     /// Validate structural invariants that are safe to check without a wall-clock.
     ///
     /// This is a subset of [`Warrant::validate`] covering version, type consistency,
@@ -849,6 +898,8 @@ impl Warrant {
                 "warrant expires_at must be strictly greater than issued_at".to_string(),
             ));
         }
+
+        self.validate_depth_ceiling()?;
 
         match self.payload.warrant_type {
             WarrantType::Execution => {
@@ -1621,6 +1672,16 @@ impl Warrant {
         }
         Ok(IssuanceBuilder::new(self))
     }
+}
+
+/// The depth of a warrant issued under a parent at `parent_depth`.
+///
+/// A warrant built in-process can carry any `u32` depth, so the increment is
+/// checked rather than assumed to fit.
+fn next_depth(parent_depth: u32) -> Result<u32> {
+    parent_depth
+        .checked_add(1)
+        .ok_or(Error::DepthExceeded(parent_depth, MAX_DELEGATION_DEPTH))
 }
 
 /// Count distinct approvers in `approvers`.
@@ -2536,7 +2597,7 @@ impl<'a> AttenuationBuilder<'a> {
             approvers.dedup();
         }
 
-        let new_depth = self.parent.depth() + 1;
+        let new_depth = next_depth(self.parent.depth())?;
         if new_depth > MAX_DELEGATION_DEPTH {
             return Err(Error::DepthExceeded(new_depth, MAX_DELEGATION_DEPTH));
         }
@@ -2777,7 +2838,7 @@ impl<'a> AttenuationBuilder<'a> {
             max_depth: effective_max
                 .map(|d| d as u8)
                 .unwrap_or(MAX_DELEGATION_DEPTH as u8),
-            depth: self.parent.depth() + 1, // Increment depth from parent
+            depth: new_depth, // Incremented from parent
             session_id: self.session_id,
             agent_id: self.agent_id,
             issuer: self.parent.authorized_holder().clone(),
@@ -3185,13 +3246,13 @@ impl OwnedAttenuationBuilder {
 
     /// Make this warrant terminal (cannot be delegated further).
     pub fn terminal(mut self) -> Self {
-        self.max_depth = Some(self.parent.depth() + 1);
+        self.max_depth = Some(self.parent.depth().saturating_add(1));
         self
     }
 
     /// Make this warrant terminal (mutable version for FFI).
     pub fn set_terminal(&mut self) {
-        self.max_depth = Some(self.parent.depth() + 1);
+        self.max_depth = Some(self.parent.depth().saturating_add(1));
     }
 
     /// Set or change the agent ID.
@@ -3402,7 +3463,7 @@ impl OwnedAttenuationBuilder {
         // Depth
         let depth = DepthDiff::new(
             self.parent.depth(),
-            self.parent.depth() + 1,
+            self.parent.depth().saturating_add(1),
             self.parent.max_depth(),
         );
 
@@ -3515,7 +3576,7 @@ impl OwnedAttenuationBuilder {
             });
         }
 
-        let new_depth = self.parent.depth() + 1;
+        let new_depth = next_depth(self.parent.depth())?;
 
         let parent_max = self.parent.payload.max_depth as u32;
         let effective_max = match self.max_depth {
@@ -3752,7 +3813,7 @@ impl OwnedAttenuationBuilder {
             issued_at: now_sec,
             expires_at,
             max_depth: effective_max.unwrap_or(MAX_DELEGATION_DEPTH) as u8,
-            depth: self.parent.depth() + 1, // Increment depth from parent
+            depth: new_depth, // Incremented from parent
             session_id: self.session_id,
             agent_id: self.agent_id,
             issuer: signing_key.public_key(),
@@ -4145,8 +4206,11 @@ impl<'a> IssuanceBuilder<'a> {
             }
         }
 
-        // Validate depth doesn't exceed max_issue_depth
-        let new_depth = self.issuer.depth() + 1;
+        // Validate depth doesn't exceed the protocol ceiling or max_issue_depth
+        let new_depth = next_depth(self.issuer.depth())?;
+        if new_depth > MAX_DELEGATION_DEPTH {
+            return Err(Error::DepthExceeded(new_depth, MAX_DELEGATION_DEPTH));
+        }
         if let Some(max_issue_depth) = self.issuer.payload.max_issue_depth {
             if new_depth > max_issue_depth {
                 return Err(Error::IssueDepthExceeded {
@@ -4333,12 +4397,13 @@ impl<'a> IssuanceBuilder<'a> {
             }
             configured as u8
         } else {
-            // Inherit from parent? Or default?
-            // Since this is issuance (creation of EXECUTION warrant), typically we set strict limits.
-            // If parent has a max_depth (u8), we should probably use that or less.
-            // self.issuer.payload.max_depth is the limit of the ISSUER warrant itself.
-            // That limit applies to the DELEGATION chain length.
-            self.issuer.payload.max_depth
+            // Not set: inherit the issuer's own limit, held to its max_issue_depth,
+            // which bounds the max_depth of every warrant it issues.
+            let inherited = self.issuer.payload.max_depth;
+            match self.issuer.payload.max_issue_depth {
+                Some(limit) => inherited.min(u8::try_from(limit).unwrap_or(u8::MAX)),
+                None => inherited,
+            }
         };
 
         let payload = WarrantPayload {
@@ -4354,7 +4419,7 @@ impl<'a> IssuanceBuilder<'a> {
             issued_at: now_sec,
             expires_at,
             max_depth: effective_max_u8,
-            depth: self.issuer.depth() + 1, // Increment depth from issuer
+            depth: new_depth, // Incremented from issuer
             session_id: self.session_id,
             agent_id: self.agent_id,
             issuer: signing_key.public_key(),
@@ -4564,13 +4629,13 @@ impl OwnedIssuanceBuilder {
 
     /// Make this warrant terminal (cannot be delegated further).
     pub fn terminal(mut self) -> Self {
-        self.max_depth = Some(self.issuer.depth() + 1);
+        self.max_depth = Some(self.issuer.depth().saturating_add(1));
         self
     }
 
     /// Make this warrant terminal (mutable version for FFI).
     pub fn set_terminal(&mut self) {
-        self.max_depth = Some(self.issuer.depth() + 1);
+        self.max_depth = Some(self.issuer.depth().saturating_add(1));
     }
 
     /// Set the session ID (mutable version for FFI).

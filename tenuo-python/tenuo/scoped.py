@@ -46,6 +46,9 @@ from .exceptions import (
     ScopeViolation,
 )
 
+# Reserved keys that configure a tool's constraint set; they are not constraints.
+_SET_OPTIONS = ("_allow_unknown", "_optional")
+
 
 def _is_constraint_contained(child_value: Any, parent_value: Any) -> bool:
     """Check scoped preflight through the same native rules as signed grants.
@@ -149,7 +152,7 @@ class GrantScope:
             for tool, child_constraints in child_capabilities.items():
                 parent_constraints = parent_caps.get(tool, {})
                 for key, child_value in child_constraints.items():
-                    if key != "_allow_unknown":
+                    if key not in _SET_OPTIONS:
                         ensure_constraint(child_value)  # an unconvertible value reports its own error
                     parent_value = parent_constraints.get(key)
                     if parent_value is not None:
@@ -254,10 +257,10 @@ class GrantScope:
             merged_constraints = dict(parent_tool_constraints)
 
             for key, child_value in child_constraints.items():
-                # This reserved option configures the constraint set itself.
-                # The native builder validates its boolean type and narrowing.
+                # These reserved options configure the constraint set itself.
+                # The native builder validates their types and narrowing.
                 # Converting first lets an unconvertible value report its own error.
-                child_constraint = child_value if key == "_allow_unknown" else ensure_constraint(child_value)
+                child_constraint = child_value if key in _SET_OPTIONS else ensure_constraint(child_value)
                 parent_value = parent_tool_constraints.get(key)
                 if parent_value is not None:
                     if not _is_constraint_contained(child_value, parent_value):
@@ -266,6 +269,13 @@ class GrantScope:
                             f"parent's '{parent_value}' for tool '{tool}'"
                         )
                 merged_constraints[key] = child_constraint
+
+            # The parent's mapping holds value constraints only. Unless the scope
+            # says otherwise, an argument the parent lets a call omit stays omittable.
+            if "_optional" not in merged_constraints:
+                kept = [name for name in parent.optional_fields(tool) if name in merged_constraints]
+                if kept:
+                    merged_constraints["_optional"] = kept
 
             builder.capability(tool, merged_constraints)
 

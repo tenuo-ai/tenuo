@@ -138,7 +138,7 @@ print(info())
 Tenuo Configuration
 ==================================================
 
-[OK] SDK Version: 0.3.9
+[OK] SDK Version: 0.3.10
 [OK] Rust Core: loaded (wire version 1)
 [OK] Issuer Key: configured
 ```
@@ -147,14 +147,14 @@ Tenuo Configuration
 
 ## CLI Debugging
 
-Use the CLI to decode and inspect warrants:
+Use the CLI to inspect a warrant and to check a call against it:
 
 ```bash
-# Decode a warrant
-tenuo decode "eyJ0eXAi..."
+# Show a warrant, given as base64 or as a file
+tenuo warrant show agent.warrant
 
-# Validate authorization
-tenuo validate "eyJ0eXAi..." --tool read_file --args '{"path": "/data/file.txt"}'
+# Check whether it allows a call
+tenuo warrant check agent.warrant --tool read_file --args '{"path": "/data/file.txt"}'
 
 # Check configuration
 tenuo version

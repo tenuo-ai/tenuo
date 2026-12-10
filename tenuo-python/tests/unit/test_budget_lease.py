@@ -1322,6 +1322,15 @@ class TestCloudLeases:
         assert [path for path, _, _ in cloud.requests] == ["/v1/triggers/trg_budget/acquire"] * 2
         assert cloud.requests[0][2] == cloud.requests[1][2]
 
+    def test_a_server_that_forbids_the_acquire_route_it_lacks_grants_nothing(self, cloud):
+        # A service that checks permissions per route refuses a route it does not know before it can answer 404.
+        cloud.reply = (403, {"error": {"code": "forbidden", "message": "this endpoint is not authorized"}})
+        source = CloudLeases("trg_budget", url=cloud.url, api_key="tc_test")
+        with pytest.raises(LeaseUnavailable, match="upgrade the lease service") as caught:
+            source.acquire()
+        assert "HTTP 403" in str(caught.value) and not caught.value.exhausted
+        assert [path for path, _, _ in cloud.requests] == ["/v1/triggers/trg_budget/acquire"]
+
     # -- a forked child -----------------------------------------------------------
 
     def test_a_process_that_is_not_the_one_that_asked_starts_its_own_acquisition(self, cloud, one_sending):

@@ -851,6 +851,10 @@ class TenuoNexusOperationInboundInterceptor(_NexusOperationInboundInterceptor):
                 "handles Nexus operations. Set it to the endpoint name this "
                 "worker serves so inbound Nexus calls are authorized by default."
             )
+        from tenuo.temporal._pop import _is_nexus_lazy_value, _prepare_nexus_lazy_value
+
+        if _is_nexus_lazy_value(input.input):
+            await _prepare_nexus_lazy_value(input.input)
         warrant = verify_nexus_operation(
             input.ctx,
             input.input,
@@ -861,6 +865,7 @@ class TenuoNexusOperationInboundInterceptor(_NexusOperationInboundInterceptor):
         from tenuo.temporal._nexus import (
             _ctx_tool_name,
             _nexus_verified_args,
+            _nexus_verified_ctx,
             _nexus_verified_request_id,
             _nexus_verified_tool_name,
             _nexus_verified_warrant,
@@ -868,6 +873,7 @@ class TenuoNexusOperationInboundInterceptor(_NexusOperationInboundInterceptor):
         )
 
         request_id = getattr(input.ctx, "request_id", None)
+        ctx_token = _nexus_verified_ctx.set(input.ctx)
         request_token = _nexus_verified_request_id.set(
             str(request_id) if request_id is not None else None
         )
@@ -883,6 +889,7 @@ class TenuoNexusOperationInboundInterceptor(_NexusOperationInboundInterceptor):
             _nexus_verified_tool_name.reset(tool_token)
             _nexus_verified_request_id.reset(request_token)
             _nexus_verified_warrant.reset(warrant_token)
+            _nexus_verified_ctx.reset(ctx_token)
 
 
 # ── Activity Inbound Interceptor ─────────────────────────────────────────
@@ -1459,6 +1466,15 @@ class TenuoActivityInboundInterceptor:
             presented_parents = parents_from_presented_chain(chain, warrant)
             full_chain = list(presented_parents) + [warrant]
             constraint_args = constraint_view(args, tool_name, full_chain)
+            # Values the activity will use for parameters the workflow left
+            # out. The warrant checks the ones it marks optional as if they were sent.
+            from tenuo._defaults import positional_defaults
+
+            tool_defaults = (
+                positional_defaults(activity_fn, getattr(input, "args", ()) or ())
+                if activity_fn is not None
+                else {}
+            )
             with bind_runtime(runtime):
                 apply_runtime_revocation(authorizer)
                 try:
@@ -1503,6 +1519,7 @@ class TenuoActivityInboundInterceptor:
                     authorizer=authorizer,
                     warrant_chain=presented_parents,
                     approvals=[],
+                    defaults=tool_defaults,
                     apply_observe=False,
                 )
 
@@ -1523,6 +1540,7 @@ class TenuoActivityInboundInterceptor:
                         authorizer=authorizer,
                         warrant_chain=presented_parents,
                         approvals=[],
+                        defaults=tool_defaults,
                     )
             if not preflight.allowed and not approval_needed:
                 if preflight.error_type == "invalid_pop":
@@ -1549,6 +1567,7 @@ class TenuoActivityInboundInterceptor:
                         authorizer=authorizer,
                         warrant_chain=presented_parents,
                         approvals=gate_approvals,
+                        defaults=tool_defaults,
                     )
             elif approval_needed:
                 with bind_runtime(runtime):
@@ -1560,6 +1579,7 @@ class TenuoActivityInboundInterceptor:
                         authorizer=authorizer,
                         warrant_chain=presented_parents,
                         approvals=[],
+                        defaults=tool_defaults,
                     )
             else:
                 enforcement = preflight

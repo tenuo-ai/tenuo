@@ -121,6 +121,11 @@ reach those paths on the backend without a warrant. The liveness and readiness
 probes target the named `health` container port. The health port is not added
 to the Service.
 
+With a control plane and a trusted root configured, `/ready` answers 503 until
+the authorizer has accepted its first signed revocation list, so a new pod
+receives traffic only once it can decide requests. To change that, add
+`TENUO_REVOCATION_STARTUP_GRACE` (seconds, at most 300) under `env`.
+
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `health.port` | Health listener port (`--health-port`). `0` disables it; then also disable or replace the probes | `9091` |
@@ -284,7 +289,7 @@ helm install tenuo-authorizer ./charts/tenuo-authorizer \
 helm upgrade tenuo-authorizer ./charts/tenuo-authorizer -f new-values.yaml
 
 # Upgrade to a new chart version
-helm upgrade tenuo-authorizer ./charts/tenuo-authorizer --version 0.3.9
+helm upgrade tenuo-authorizer ./charts/tenuo-authorizer --version 0.3.10
 ```
 
 ### Health endpoints moved to a separate port

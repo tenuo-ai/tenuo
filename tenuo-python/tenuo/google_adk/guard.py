@@ -458,6 +458,7 @@ class TenuoGuard:
                         approval_handler=self._approval_handler,
                         approvals=self._approvals,
                         warrant_chain=warrant_chain,
+                        defaults=self._tool_defaults(tool, skill_name, args),
                     )
                 except (
                     ApprovalDenied,
@@ -514,7 +515,9 @@ class TenuoGuard:
                             start_ns=start_ns, _cp_already_emitted=True,
                         )
                     # Get detailed reason for other denial types
-                    reason, constraint_param, constraint = self._get_denial_info(warrant, skill_name, validation_args)
+                    reason, constraint_param, constraint = self._denial_info_for(
+                        result, warrant, skill_name, validation_args
+                    )
                     return self._deny(
                         f"Authorization failed: {reason}",
                         tool.name,
@@ -708,6 +711,7 @@ class TenuoGuard:
                         approval_handler=self._approval_handler,
                         approvals=self._approvals,
                         warrant_chain=warrant_chain,
+                        defaults=self._tool_defaults(tool, skill_name, args),
                     )
                 except (
                     ApprovalDenied,
@@ -762,7 +766,9 @@ class TenuoGuard:
                             result, tool.name, args,
                             start_ns=start_ns, _cp_already_emitted=True,
                         )
-                    reason, constraint_param, constraint = self._get_denial_info(warrant, skill_name, validation_args)
+                    reason, constraint_param, constraint = self._denial_info_for(
+                        result, warrant, skill_name, validation_args
+                    )
                     return self._deny(
                         f"Authorization failed: {reason}",
                         tool.name,
@@ -908,6 +914,32 @@ class TenuoGuard:
     def _skill_granted(self, warrant: Any, skill_name: str) -> bool:
         """Check if skill is granted in warrant."""
         return skill_name in self._get_granted_skills(warrant)
+
+    def _tool_defaults(self, tool: Any, skill_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Values the tool's function will use for arguments this call leaves out."""
+        from tenuo._defaults import COMPUTED, callable_defaults
+
+        func = getattr(tool, "func", None)
+        if not callable(func):
+            return {}
+        found = callable_defaults(func, args, skip=("tool_context", "self"))
+        # Name each default as the warrant does. Two defaults that end up under
+        # one name cannot both be checked, so that name needs a sent value.
+        mapping = self._arg_map.get(skill_name, {})
+        named: Dict[str, Any] = {}
+        for name, value in found.items():
+            target = mapping.get(name, name)
+            named[target] = COMPUTED if target in named else value
+        return named
+
+    def _denial_info_for(self, result: Any, warrant: Any, skill_name: str, validation_args: Dict[str, Any]) -> tuple:
+        """Reason, argument and constraint for a denial by the shared check."""
+        violated = getattr(result, "constraint_violated", None)
+        if violated and violated not in validation_args and getattr(result, "denial_reason", None):
+            # Refused over a value the call did not send, the tool's default:
+            # only the check's own reason names it.
+            return result.denial_reason, violated, None
+        return self._get_denial_info(warrant, skill_name, validation_args)
 
     def _remap_args(self, skill_name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """
