@@ -108,6 +108,12 @@ informative:
       - name: Udaykishore Resu
     date: 2026
     target: https://github.com/udaykishore-resu/arcp
+  ADAE-EVAL:
+    title: "ADAE AAT -02 property-level interoperability evaluation"
+    author:
+      - org: ADAE
+    date: 2026-12-08
+    target: https://github.com/shshhsdans-alt/ADAE/blob/4e4bd12656908db931ae214b730f79af4b25dfae5f912670c3db61216c03a050/docs/evaluation/aat-interop-2026-12-08.md
   CEDAR:
     title: "Cedar Policy Language Reference Guide"
     target: https://docs.cedarpolicy.com/
@@ -2710,7 +2716,7 @@ be construed to be, a catalog of available implementations or their
 features. Readers are advised to note that other implementations may
 exist.
 
-The information below was last updated in October 2026.
+The information below was last updated in December 2026.
 
 ## Tenuo
 
@@ -2753,6 +2759,18 @@ OpenID Shared Signals. The implementation includes an AAT core based on
 -01, runtime-control enforcement, and MCP middleware. Its AAT core
 supports chain verification, proof of possession, and the `exact`,
 `one_of`, `not_one_of`, `range`, and `wildcard` constraint types.
+
+## ADAE
+
+ADAE {{ADAE-EVAL}} (Python, Apache-2.0), version 0.21.2a1, reports a
+property-level comparison of -02 using synthetic ADAE envelopes with
+`adae-delegation/1` and the experimental, opt-in
+`adae-argument-constraints/1` companion. Of 229 vectors, 153 agree,
+2 differ, and 74 are skipped, with no missing results. The differences
+concern rejection of unknown payload members (`J.27.1`) and optional
+JWK members (`J.27.6`). This run does not establish AAT wire-format
+interoperability or cover AAT proof-of-possession, nonce, or replay
+behavior.
 
 ## Test Vectors
 
