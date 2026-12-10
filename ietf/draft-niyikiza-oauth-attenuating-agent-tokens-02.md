@@ -108,6 +108,12 @@ informative:
       - name: Udaykishore Resu
     date: 2026
     target: https://github.com/udaykishore-resu/arcp
+  ADAE-EVAL:
+    title: "ADAE AAT -02 property-level interoperability evaluation"
+    author:
+      - org: ADAE
+    date: 2026-12-08
+    target: https://github.com/shshhsdans-alt/ADAE/blob/4e4bd12656908db931ae214b730f79af4b25dfae5f912670c3db61216c03a050/docs/evaluation/aat-interop-2026-12-08.md
   CEDAR:
     title: "Cedar Policy Language Reference Guide"
     target: https://docs.cedarpolicy.com/
@@ -2710,7 +2716,7 @@ be construed to be, a catalog of available implementations or their
 features. Readers are advised to note that other implementations may
 exist.
 
-The information below was last updated in October 2026.
+The information below was last updated in December 2026.
 
 ## Tenuo
 
@@ -2753,6 +2759,28 @@ OpenID Shared Signals. The implementation includes an AAT core based on
 -01, runtime-control enforcement, and MCP middleware. Its AAT core
 supports chain verification, proof of possession, and the `exact`,
 `one_of`, `not_one_of`, `range`, and `wildcard` constraint types.
+
+## ADAE Property-Level Comparison
+
+ADAE {{ADAE-EVAL}} (Python, Apache-2.0), development version 0.21.2a1
+at commit `4e4bd126`, reports a property-level comparison using its
+`adae-delegation/1` verifier and experimental, opt-in
+`adae-argument-constraints/1` companion profile. Mapped scenarios from
+the -02 suite are translated into synthetic signed ADAE envelopes;
+ADAE does not process the suite's compact AAT JWS tokens in this run.
+This comparison does not establish AAT wire-format interoperability or
+conformance, and does not cover AAT proof-of-possession, nonce, or
+replay behavior. Section 8 denial steps are not reported.
+
+Against the 229-vector suite at Tenuo revision
+`c15cf5f1d4bc2a3f149e2052c4401efa58d5bfac`, the reported results are
+153 agreements, 2 differences, 74 skips, and no missing results.
+The differences are profile boundaries: ADAE rejects unknown signed
+delegation payload members (`J.27.1`) and permits exactly `kty`, `crv`,
+`kid`, and `x` in its v1 signing-key JWK (`J.27.6`), where the AAT
+vectors permit an unknown non-critical claim and optional holder JWK
+members, respectively. The pinned report records the suite SHA-256,
+per-case classifications, and reproduction details.
 
 ## Test Vectors
 

@@ -50,8 +50,9 @@ Open an issue or a pull request with the comparison output, and say:
 - whether we may list it here and in the draft's Implementation Status
   section.
 
-Each disagreement is either a bug on one side or an ambiguity in the draft.
-Please report both; ambiguities are fixed in the draft.
+Report each disagreement, whether it is a bug on one side, an ambiguity in
+the draft, or an intentional profile difference in a property-level run.
+Describe profile differences explicitly; ambiguities are fixed in the draft.
 
 ## Results
 
@@ -68,3 +69,30 @@ has no Section 8 step to report.
 | [Agent Passport System](https://github.com/agent-passport-system/agent-passport-system) (`agent-passport-system`) | TypeScript | 8.0.1, Apache-2.0 | `b7a42e9dfdce7fbc…` | 24 / 229 | n/a | 205 | Property-level run in a different format: APS does not implement AAT. Each scenario APS can express becomes an APS delegation record, checked with `verifyAuthorityDelegationChain`; the rest are `SKIP`, each with a reason. In five of the 24 (J.10.c, J.12, J.14, J.21.1, J.23.4) the harness caught the fault while translating, so those five do not show APS detecting it. 0 disagreements, 0 missing. [Report](https://github.com/tenuo-ai/tenuo/issues/1084), [harness and results](https://gist.github.com/aeoess/0595689da9721a3b78de2cc010382e36/8814dc6217dba87c90f9c530e56a916bc9fc2e01). |
 | [visado](https://github.com/kanywst/visado) (`visado-chain-aat`) | Rust | commit `fe10b944`, Apache-2.0 | `b7a42e9dfdce7fbc…` | 229 / 229 | 175 / 175 | 0 | Full run in the suite's token format, with no exclusions, in the project's CI. `gen_vectors.py`'s verifier also agrees on nine chains minted by visado. [Report](https://github.com/tenuo-ai/tenuo/issues/1151), [test](https://github.com/kanywst/visado/blob/fe10b944a60d81db55f33e1c68d55bfa685488c6/crates/chain-aat/tests/vectors.rs), [results](https://github.com/kanywst/visado/tree/fe10b944a60d81db55f33e1c68d55bfa685488c6/interop/aat/results). |
 | [CleiMesh](https://github.com/cleitonaugusto/cleimesh) (`cleimesh-aat`) | Rust | 0.2.9, commit `378d5ac`, MIT / Apache-2.0 | `b7a42e9dfdce7fbc…` | 229 / 229 | 148 / 175 | 0 | Full run in the suite's token format, with no exclusions. 27 agreed denials report a different step from the suite's expected step. The project's CI checks the suite's SHA-256 and regenerates the committed results, including steps. [Report](https://github.com/tenuo-ai/tenuo/issues/1206), [test](https://github.com/cleitonaugusto/cleimesh/blob/378d5ace2f12655ce8feb0987b659c5b02d1285b/cleimesh-aat/tests/vectors_02.rs), [results](https://github.com/cleitonaugusto/cleimesh/blob/378d5ace2f12655ce8feb0987b659c5b02d1285b/cleimesh-aat/interop/aat-jws/results.json), [CI run](https://github.com/cleitonaugusto/cleimesh/actions/runs/47034735197/job/144007981129). |
+| [ADAE](https://github.com/shshhsdans-alt/ADAE) | Python | 0.21.2a1, commit `4e4bd126`, Apache-2.0 | `b7a42e9dfdce7fbc…` | 153 / 229 | n/a | 74 | Property-level run using `adae-delegation/1` and the experimental, opt-in `adae-argument-constraints/1` companion profile. 2 disagreements, 0 missing. See the scope and profile differences below. [Report](https://github.com/shshhsdans-alt/ADAE/blob/4e4bd12656908db931ae214b730f79af4b25dfae5f912670c3db61216c03a050/docs/evaluation/aat-interop-2026-12-08.md), [results](https://github.com/shshhsdans-alt/ADAE/blob/4e4bd12656908db931ae214b730f79af4b25dfae5f912670c3db61216c03a050/docs/evaluation/results/aat-interop-2026-12-08-results.json). |
+
+### ADAE property-level comparison
+
+The [maintainer's report](https://github.com/tenuo-ai/tenuo/issues/1227)
+evaluates 155 mapped scenarios as synthetic signed ADAE envelopes, using
+the -02 suite at Tenuo revision `c15cf5f1d4bc2a3f149e2052c4401efa58d5bfac`
+(SHA-256 `b7a42e9dfdce7fbc1f623670bf060f90e6d6b25f64384cbab1bd79363e82209b`).
+It does not pass the suite's compact AAT JWS tokens to ADAE or establish AAT
+wire-format interoperability or conformance. AAT proof-of-possession,
+nonce, and replay behavior are outside this run; Section 8 denial steps
+are not reported. Skips are not passes.
+
+The two disagreements are documented profile boundaries:
+
+- `J.27.1`: AAT permits the unknown non-critical claim; ADAE's v1 signed
+  delegation payload rejects unknown members.
+- `J.27.6`: AAT permits optional holder JWK members; ADAE v1 permits
+  exactly `kty`, `crv`, `kid`, and `x`.
+
+For `J.21.22`, the adapter verifies once per original issuer/key pair and
+permits if either call accepts. Both calls deny the mismatched root;
+positive controls accept roots with the correct issuer/key pairing.
+The pinned [per-case classifications](https://github.com/shshhsdans-alt/ADAE/blob/4e4bd12656908db931ae214b730f79af4b25dfae5f912670c3db61216c03a050/docs/evaluation/results/aat-interop-2026-12-08-cases.json)
+and [adapter instructions](https://github.com/shshhsdans-alt/ADAE/blob/4e4bd12656908db931ae214b730f79af4b25dfae5f912670c3db61216c03a050/tools/aat_interop/README.md)
+describe the mappings and reproduction procedure. The comparator exits
+with status 1 because of the two reported disagreements.
