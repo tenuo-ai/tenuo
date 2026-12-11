@@ -274,6 +274,10 @@ jobs:
     name: Publish TypeScript packages to npm
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    # Serialize channel mutations across all release refs; never cancel a publish.
+    concurrency:
+      group: npm-release-channels
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -391,108 +395,12 @@ jobs:
         working-directory: tenuo-ts
         run: pnpm --filter @tenuo/core build && pnpm --filter @tenuo/core pack:smoke && pnpm --filter @tenuo/mcp build && pnpm --filter @tenuo/mcp pack:smoke
 
-      - name: Publish @tenuo/core
+      - name: Publish and verify public npm installs
         if: steps.npm-policy.outputs.publish == 'true'
-        working-directory: tenuo-ts/packages/core
+        working-directory: tenuo-ts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.npm-policy.outputs.version }}
-          DIST_TAG: ${{ steps.npm-policy.outputs.dist_tag }}
-        run: |
-          set -euo pipefail
-          if npm view "@tenuo/core@${VERSION}" version >/dev/null 2>&1; then
-            echo "@tenuo/core@${VERSION} already exists; skipping publish"
-          else
-            npm publish --access public --provenance --tag "$DIST_TAG"
-          fi
-          npm dist-tag add "@tenuo/core@${VERSION}" "$DIST_TAG"
-
-      - name: Wait for @tenuo/core registry visibility
-        if: steps.npm-policy.outputs.publish == 'true'
-        env:
-          VERSION: ${{ steps.npm-policy.outputs.version }}
-        run: |
-          set -euo pipefail
-          # Accepted uploads may remain in npm's processing queue for several minutes.
-          for attempt in {1..120}; do
-            if npm view "@tenuo/core@${VERSION}" version >/dev/null 2>&1; then
-              exit 0
-            fi
-            echo "Waiting for @tenuo/core@${VERSION} to become visible (attempt ${attempt}/120)"
-            sleep 5
-          done
-          echo "@tenuo/core@${VERSION} did not become visible" >&2
-          exit 1
-
-      - name: Publish @tenuo/mcp
-        if: steps.npm-policy.outputs.publish == 'true'
-        working-directory: tenuo-ts/packages/mcp
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          VERSION: ${{ steps.npm-policy.outputs.version }}
-          DIST_TAG: ${{ steps.npm-policy.outputs.dist_tag }}
-        run: |
-          set -euo pipefail
-          if npm view "@tenuo/mcp@${VERSION}" version >/dev/null 2>&1; then
-            echo "@tenuo/mcp@${VERSION} already exists; skipping publish"
-          else
-            npm publish --access public --provenance --tag "$DIST_TAG"
-          fi
-          npm dist-tag add "@tenuo/mcp@${VERSION}" "$DIST_TAG"
-
-      - name: Verify npm dist-tags
-        if: steps.npm-policy.outputs.publish == 'true'
-        env:
-          VERSION: ${{ steps.npm-policy.outputs.version }}
-          DIST_TAG: ${{ steps.npm-policy.outputs.dist_tag }}
-        run: |
-          set -euo pipefail
-          for package in @tenuo/core @tenuo/mcp; do
-            actual=""
-            query_succeeded=false
-            for attempt in {1..120}; do
-              if actual=$(npm view "${package}@${VERSION}" "dist-tags.${DIST_TAG}" 2>/dev/null); then
-                query_succeeded=true
-                if [ "$actual" = "$VERSION" ]; then
-                  break
-                fi
-                echo "Waiting for $package dist-tag $DIST_TAG (attempt ${attempt}/120)"
-              else
-                echo "Registry query for $package dist-tag $DIST_TAG failed (attempt ${attempt}/120)" >&2
-              fi
-              sleep 5
-            done
-            if [ "$query_succeeded" != true ] || [ "$actual" != "$VERSION" ]; then
-              echo "$package dist-tag $DIST_TAG resolved to '$actual', expected '$VERSION'" >&2
-              exit 1
-            fi
-            if [[ "$VERSION" == *-* ]]; then
-              latest=""
-              latest_query_succeeded=false
-              for attempt in {1..12}; do
-                if latest=$(npm view "${package}@${VERSION}" "dist-tags.latest" 2>/dev/null); then
-                  latest_query_succeeded=true
-                  break
-                fi
-                echo "Registry query for $package dist-tag latest failed (attempt ${attempt}/12)" >&2
-                sleep 5
-              done
-              if [ "$latest_query_succeeded" != true ]; then
-                echo "Could not verify $package dist-tag latest" >&2
-                exit 1
-              fi
-              if [ "$latest" = "$VERSION" ]; then
-                echo "$package prerelease $VERSION must not be on dist-tag latest" >&2
-                exit 1
-              fi
-              # npm cannot delete latest, so a legacy prerelease stays there
-              # until the first stable release replaces it.
-              if [ -n "$latest" ] && \
-                ! node tenuo-ts/scripts/npm-release-policy.mjs assert "$latest" latest 2>/dev/null; then
-                echo "::warning::$package dist-tag latest still points at legacy prerelease $latest"
-              fi
-            fi
-          done
+        run: node scripts/npm-registry-release.mjs publish
 
   # Docker: native amd64 + arm64 per platform (no QEMU), then merge manifests.
   docker-authorizer-build:

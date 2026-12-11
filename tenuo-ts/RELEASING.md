@@ -5,22 +5,58 @@ packages release in lockstep and use the same npm channel.
 
 ## Dist-tags
 
-| Package version | npm dist-tag | Meaning |
+| Package version | Primary npm dist-tag | Meaning |
 |---|---|---|
 | `X.Y.Z-beta.N` | `beta` | Public preview; APIs may still change within the documented beta contract. |
 | `X.Y.Z-rc.N` | `next` | Stable candidate undergoing final compatibility and packaging qualification. |
 | `X.Y.Z` | `latest` | Stable release. |
 
-Other prerelease identifiers fail closed. In particular, no prerelease may be
-published on `latest`. `scripts/npm-release-policy.mjs` is the shared executable
-contract used by tests, package publish commands, and the release workflow.
-Release versions must not contain build metadata because npm strips it during
-publication, which would make post-publish verification ambiguous.
+Before the first stable npm release, `beta` and `latest` both point to the
+recommended beta. New users should use the unqualified package names; explicit
+`@beta` opts into the preview channel, including after stable ships. An
+unqualified install is still beta software while `latest` names a beta version.
 
-The registry historically pointed `latest` at a beta. npm cannot delete
-`latest`, so that legacy tag stays until the first stable release replaces it;
-release runs warn about it. Release automation will never move a prerelease to
-`latest` again, and fails if a published prerelease resolves there.
+Once a stable version has been published, `latest` tracks stable releases and
+`beta` tracks previews. Release candidates use `next` and never move `latest`.
+The stable-release checks below apply to stable **versions**, not to a beta
+being made available through the default install channel.
+
+`scripts/npm-release-policy.mjs` derives the primary publish channel and plans
+additional tag updates from registry history. Other prerelease identifiers and
+build metadata are rejected. `scripts/npm-registry-release.mjs` publishes both
+packages through version-specific staging tags, then advances the intended
+channels only after both versions are visible. It refuses backward tag moves,
+including old release reruns, and checks published stable versions before
+allowing a beta to advance `latest`. A broken stable/latest mapping fails closed.
+
+The release job serializes npm publication across release refs. All publishers
+must use this coordinated flow; npm has no compare-and-swap operation for tags,
+so manual concurrent tag changes are not supported. Existing versions are not
+republished on reruns. Staging tags from an interrupted run are removed on a
+successful retry.
+
+After promotion, each package is installed from the public registry in its own
+clean directory using its unqualified name and explicit `@beta` tag (and `@next`
+for release candidates). A first stable release without any historical beta has no beta
+channel to check. Installed versions must match the policy, including channels
+that should remain unchanged. Each install has a fresh npm cache, no workspace
+lockfile or publishing credentials, and normal peer dependency resolution. The
+same runtime consumers used by the pre-publish pack checks exercise imports,
+WASM, and allow/deny behavior. Runtime failures stop immediately; registry
+queries, install failures, and version mismatches retry at most 12 times with
+10-second delays. Each npm command has a 120-second timeout with npm's internal
+fetch retries disabled. Failures report package, channel, expected/actual
+version, and whether installation, version verification, or runtime failed.
+
+Both package-level `publish:npm` commands invoke the coordinated publisher for
+**both** packages; run them only through the release workflow after its gates.
+
+To verify the current workspace release without publishing or changing tags:
+
+```bash
+pnpm install --frozen-lockfile
+node scripts/npm-registry-release.mjs verify
+```
 
 ## Supported runtime and MCP versions
 
@@ -34,7 +70,7 @@ release runs warn about it. Release automation will never move a prerelease to
 ## Every npm release
 
 - [ ] `@tenuo/core` and `@tenuo/mcp` have the same valid semantic version.
-- [ ] `pnpm test:release-policy` passes, including the negative beta-to-latest case.
+- [ ] `pnpm test:release-policy` passes, including rollback and stable-channel protection cases.
 - [ ] The coordinated repository release tag matches the package version or its
       stable base version. A release whose tag does not match skips npm only
       when both packages are already published at their current version.
@@ -51,7 +87,7 @@ release runs warn about it. Release automation will never move a prerelease to
       [#585](https://github.com/tenuo-ai/tenuo/issues/585), and
       [#640](https://github.com/tenuo-ai/tenuo/issues/640).
 - [ ] Publishing uses npm provenance and the derived dist-tag.
-- [ ] Registry verification confirms both packages resolved on the intended tag.
+- [ ] Registry installs and runtime smoke checks pass for both packages and all expected channels.
 
 The named compatibility, packaging, and generated-WASM checks above are
 enforced by `.github/workflows/ci.yml`; the three TypeScript security checks
@@ -75,8 +111,8 @@ Before changing the package versions to stable `X.Y.Z`:
 - [ ] The published tarballs contain only the declared `files`, include licenses
       and type declarations, and load without the monorepo present.
 - [ ] The generated WASM and JavaScript adapter correspond to the release commit.
-- [ ] A release dry run reports `latest` for the stable version and refuses
-      `latest` for a representative beta version.
+- [ ] The channel plan reports `latest` for the stable version and keeps
+      subsequent beta releases off `latest`.
 - [ ] The release owner verifies the provenance attestations and final registry
       dist-tags for both packages.
 

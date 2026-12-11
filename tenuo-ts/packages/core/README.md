@@ -2,7 +2,9 @@
 
 TypeScript SDK for Tenuo. Authorization decisions run in the Rust core (WASM).
 
-> Beta: install this package from the npm `beta` dist-tag. The authorization
+> Beta: unqualified installs and `@beta` follow the recommended beta until
+> the first stable release; afterward, unqualified installs follow stable and
+> `@beta` continues to follow previews. The authorization
 > semantics match Tenuo, but the TypeScript API may still change before the
 > first stable npm tag.
 
@@ -12,7 +14,7 @@ no Vercel AI SDK adapter and no Mastra adapter. `tenuo.tool()` wraps any
 integration.
 
 ```bash
-npm i @tenuo/core@beta
+npm i @tenuo/core
 ```
 
 ```ts

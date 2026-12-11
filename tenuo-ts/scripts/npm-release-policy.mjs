@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import semver from "semver";
@@ -32,6 +31,29 @@ export function distTagForVersion(version) {
   throw new Error(
     `unsupported prerelease channel in ${version}; use -beta.N for beta or -rc.N for next`,
   );
+}
+
+// Plan against published history, not just latest: a beta must never replace
+// stable even if someone has accidentally moved latest back to a prerelease.
+export function channelPlan(version, metadata) {
+  const primary = distTagForVersion(version);
+  const tags = metadata["dist-tags"] ?? {};
+  const versions = metadata.versions ?? [];
+  const hasStable = versions.some((value) => semver.valid(value) && semver.prerelease(value) === null);
+  const updates = [primary];
+  if (primary === "beta" && !hasStable) updates.push("latest");
+  for (const tag of updates) {
+    const current = tags[tag];
+    if (current && (!semver.valid(current) || semver.lt(version, current))) {
+      throw new Error(`refusing to move ${tag} backward from ${current} to ${version}`);
+    }
+  }
+  if (hasStable && (!tags.latest || semver.prerelease(tags.latest) !== null) && primary !== "latest") {
+    throw new Error("stable versions exist but latest is missing or a prerelease; repair latest before publishing");
+  }
+  const expected = { ...tags };
+  for (const tag of updates) expected[tag] = version;
+  return { updates, expected };
 }
 
 export function assertDistTag(version, distTag) {
@@ -89,23 +111,9 @@ export function checkWorkspace({ releaseTag } = {}) {
   return { version: core.version, distTag };
 }
 
-function publishPackage(packageDirectory) {
-  const absoluteDirectory = resolve(process.cwd(), packageDirectory);
-  const pkg = readPackage(absoluteDirectory);
-  const distTag = distTagForVersion(pkg.version);
-  process.stdout.write(`Publishing ${pkg.name}@${pkg.version} on npm dist-tag ${distTag}\n`);
-  const result = spawnSync(
-    "npm",
-    ["publish", "--access", "public", "--provenance", "--tag", distTag],
-    { cwd: absoluteDirectory, stdio: "inherit", shell: process.platform === "win32" },
-  );
-  if (result.error) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
-}
-
 function usage() {
   process.stderr.write(
-    "usage: npm-release-policy.mjs tag VERSION | assert VERSION TAG | release-tag VERSION RELEASE_TAG | check-workspace [RELEASE_TAG] | publish PACKAGE_DIR\n",
+    "usage: npm-release-policy.mjs tag VERSION | assert VERSION TAG | release-tag VERSION RELEASE_TAG | check-workspace [RELEASE_TAG]\n",
   );
 }
 
@@ -121,8 +129,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     } else if (command === "check-workspace" && args.length <= 1) {
       const result = checkWorkspace({ releaseTag: args[0] });
       process.stdout.write(`${result.version} ${result.distTag}\n`);
-    } else if (command === "publish" && args.length === 1) {
-      publishPackage(args[0]);
     } else {
       usage();
       process.exitCode = 2;

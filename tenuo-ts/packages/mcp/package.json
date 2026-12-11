@@ -50,7 +50,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json && node scripts/copy-build-assets.mjs",
     "pack:smoke": "node scripts/pack-smoke.mjs",
-    "publish:npm": "node ../../scripts/npm-release-policy.mjs publish ."
+    "publish:npm": "node ../../scripts/npm-registry-release.mjs publish"
   },
   "engines": {
     "node": ">=20"
