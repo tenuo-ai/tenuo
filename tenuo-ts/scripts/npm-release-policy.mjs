@@ -40,6 +40,10 @@ export function channelPlan(version, metadata) {
   const tags = metadata["dist-tags"] ?? {};
   const versions = metadata.versions ?? [];
   const hasStable = versions.some((value) => semver.valid(value) && semver.prerelease(value) === null);
+  if (primary === "latest" && versions.some((value) =>
+    semver.valid(value) && semver.prerelease(value) === null && semver.gt(value, version))) {
+    throw new Error(`refusing to move latest backward: stable ${version} is below an already published stable version`);
+  }
   const updates = [primary];
   if (primary === "beta" && !hasStable) updates.push("latest");
   for (const tag of updates) {

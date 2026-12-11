@@ -10,6 +10,12 @@ on:
         required: true
         type: string
 
+# Keep publication and its separate consumer verification in one serialized run.
+# PyPI-only manual rebuilds use a separate group and do not change npm channels.
+concurrency:
+  group: release-${{ github.event_name }}
+  cancel-in-progress: false
+
 # Permissions for release workflow
 permissions:
   checks: read
@@ -274,10 +280,8 @@ jobs:
     name: Publish TypeScript packages to npm
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
-    # Serialize channel mutations across all release refs; never cancel a publish.
-    concurrency:
-      group: npm-release-channels
-      cancel-in-progress: false
+    outputs:
+      consumer_plan: ${{ steps.npm-publish.outputs.consumer_plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -395,12 +399,47 @@ jobs:
         working-directory: tenuo-ts
         run: pnpm --filter @tenuo/core build && pnpm --filter @tenuo/core pack:smoke && pnpm --filter @tenuo/mcp build && pnpm --filter @tenuo/mcp pack:smoke
 
-      - name: Publish and verify public npm installs
+      - name: Publish packages and export expected consumer versions
+        id: npm-publish
         if: steps.npm-policy.outputs.publish == 'true'
         working-directory: tenuo-ts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node scripts/npm-registry-release.mjs publish
+
+  verify-npm:
+    name: Verify public npm installs
+    needs: publish-npm
+    if: needs.publish-npm.outputs.consumer_plan != ''
+    runs-on: ubuntu-latest
+    # Registry lifecycle scripts and runtime consumers must never share a runner
+    # with publishing secrets or permission to request provenance OIDC tokens.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+
+      - name: Install verification dependencies
+        working-directory: tenuo-ts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Verify public npm installs
+        working-directory: tenuo-ts
+        env:
+          NPM_CONSUMER_PLAN: ${{ needs.publish-npm.outputs.consumer_plan }}
+        run: node scripts/npm-registry-release.mjs verify
 
   # Docker: native amd64 + arm64 per platform (no QEMU), then merge manifests.
   docker-authorizer-build:

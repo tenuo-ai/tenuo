@@ -26,19 +26,25 @@ additional tag updates from registry history. Other prerelease identifiers and
 build metadata are rejected. `scripts/npm-registry-release.mjs` publishes both
 packages through version-specific staging tags, then advances the intended
 channels only after both versions are visible. It refuses backward tag moves,
-including old release reruns, and checks published stable versions before
+including old release reruns and stable versions below published stable history,
+and checks published stable versions before
 allowing a beta to advance `latest`. A broken stable/latest mapping fails closed. RC releases also reject drift
 between pre-stable `latest` and `beta`, without promoting an RC to `latest`.
 Missing required channels fail preflight; only a stable release without any
 beta history may omit the beta channel.
 
-The release job serializes npm publication across release refs. All publishers
+The release workflow serializes publication and verification across release refs,
+so a later release cannot advance tags while an earlier release is verifying. All publishers
 must use this coordinated flow; npm has no compare-and-swap operation for tags,
 so manual concurrent tag changes are not supported. Existing versions are not
 republished on reruns. Staging tags from an interrupted run are removed on a
 successful retry.
 
-After promotion, each package is installed from the public registry in its own
+After promotion, the publisher exports the exact expected versions to a separate
+verification job. That job runs on a fresh runner with read-only contents
+permission, no OIDC permission or npm secrets, and no persisted checkout
+credentials. Post-publish consumer code never runs in the publishing process or runner.
+Each package is installed from the public registry in its own
 clean directory using its unqualified name and explicit `@beta` tag (and `@next`
 for release candidates). A first stable release without any historical beta has no beta
 channel to check. Installed versions must match the policy, including channels

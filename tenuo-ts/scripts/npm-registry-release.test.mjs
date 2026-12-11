@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { channelPlan, checkWorkspace } from "./npm-release-policy.mjs";
-import { installCases, registryMetadata, release, retry, verifyInstall } from "./npm-registry-release.mjs";
+import { installCases, registryMetadata, release, retry, verifyConsumers, verifyInstall } from "./npm-registry-release.mjs";
 
 const beta = "0.3.10-beta.0";
 const prior = "0.3.6-beta.0";
@@ -123,12 +123,12 @@ test("both artifacts precede promotion; retrying an existing version repairs tag
     } else if (args[1] === "rm") delete state[args[2]]["dist-tags"][args[3]];
   };
   const options = { publish: true, metadata: (name) => structuredClone(state[name]), run, verify: (item) => verified.push(item) };
-  await release(options);
+  await verifyConsumers(await release(options), { verify: options.verify });
   assert.equal(commands.filter(([cmd]) => cmd === "publish").length, 2);
   assert.ok(commands.filter(([cmd]) => cmd === "publish").every((args) => args.at(-1) === `release-${version}`));
   assert.equal(verified.length, distTag === "next" ? 6 : 4);
   commands.length = 0;
-  await release(options);
+  await verifyConsumers(await release(options), { verify: options.verify });
   assert.equal(commands.filter(([cmd]) => cmd === "publish").length, 0);
 });
 
@@ -181,7 +181,7 @@ test("a transient cleanup metadata failure still reaches every install check", a
   let promoted = false;
   let failures = 0;
   const verified = [];
-  await release({
+  const consumers = await release({
     publish: true,
     metadata: () => {
       if (promoted && failures++ === 0) throw new Error("temporary registry outage during cleanup");
@@ -191,6 +191,32 @@ test("a transient cleanup metadata failure still reaches every install check", a
     verify: (consumer) => verified.push(consumer),
     retryOptions: { tries: 2, wait: async () => {}, log: () => {} },
   });
+  await verifyConsumers(consumers, { verify: (consumer) => verified.push(consumer) });
   assert.equal(failures, 3); // failed core read, successful core retry, MCP read
   assert.equal(verified.length, distTag === "next" ? 6 : 4);
+});
+
+
+test("stable rollback is rejected even when latest was reset to a beta", () => {
+  assert.throws(() => channelPlan("0.3.11", snapshot({ latest: beta, beta }, [beta, "1.0.0"])), /below an already published stable/);
+  assert.deepEqual(channelPlan("1.0.0", snapshot({ latest: beta, beta }, [beta, "1.0.0"])).updates, ["latest"]);
+});
+
+test("publishing exports a snapshot without running untrusted consumers", async () => {
+  const { version } = checkWorkspace();
+  const consumers = await release({ publish: true,
+    metadata: () => snapshot({ latest: prior, beta: prior }, [prior, version]),
+    run: () => {}, verify: () => assert.fail("publisher must never run consumer code"),
+  });
+  const observed = [];
+  await verifyConsumers(consumers, { verify: (consumer) => observed.push(consumer) });
+  assert.deepEqual(observed, consumers);
+  assert.ok(consumers.some(({ expected }) => expected === version));
+});
+
+test("verification rejects malformed exported plans before installing", async () => {
+  const verify = () => assert.fail("must not install");
+  await assert.rejects(verifyConsumers([], { verify }), /missing consumer/);
+  await assert.rejects(verifyConsumers([{ ...consumer, spec: "malicious-package" }], { verify }), /invalid consumer install spec/);
+  await assert.rejects(verifyConsumers([{ ...consumer, name: "malicious-package" }], { verify }), /invalid consumer package/);
 });

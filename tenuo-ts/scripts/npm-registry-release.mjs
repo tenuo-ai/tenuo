@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
-import { channelPlan, checkWorkspace } from "./npm-release-policy.mjs";
+import { channelPlan, checkWorkspace, parseVersion } from "./npm-release-policy.mjs";
 
 const workspace = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const REGISTRY = "https://registry.npmjs.org";
@@ -144,9 +144,23 @@ export async function release({ publish = false, metadata = registryMetadata, ru
       if ((await retry(() => metadata(name), retryOptions))["dist-tags"][staging]) run(["dist-tag", "rm", name, staging], { stdio: "inherit" });
     }
   }
-  // Verify unchanged channels too: after stable ships, beta releases must
-  // leave unqualified installs on stable and stable releases must retain beta.
-  for (const consumer of installCases(plans)) {
+  const consumers = installCases(plans);
+  // Publication and consumer execution must run on separate CI runners. The
+  // publisher exports its exact expectations rather than asking verification
+  // to derive a new plan from possibly changed tags.
+  if (!publish) await verifyConsumers(consumers, { verify, retryOptions });
+  return consumers;
+}
+
+export async function verifyConsumers(consumers, { verify = verifyInstall, retryOptions } = {}) {
+  if (!Array.isArray(consumers) || consumers.length === 0) throw new Error("missing consumer verification plan");
+  for (const consumer of consumers) {
+    if (!packages.includes(consumer.name) || !["latest", "beta", "next"].includes(consumer.tag)) {
+      throw new Error("invalid consumer package or channel");
+    }
+    parseVersion(consumer.expected);
+    const spec = consumer.tag === "latest" ? consumer.name : `${consumer.name}@${consumer.tag}`;
+    if (consumer.spec !== spec) throw new Error("invalid consumer install spec");
     await retry(() => verify(consumer), retryOptions);
   }
 }
@@ -157,7 +171,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error("usage: npm-registry-release.mjs publish | verify");
     process.exitCode = 2;
   } else {
-    try { await release({ publish: command === "publish" }); }
+    try {
+      if (command === "verify" && process.env.NPM_CONSUMER_PLAN) {
+        await verifyConsumers(JSON.parse(process.env.NPM_CONSUMER_PLAN));
+      } else {
+        const consumers = await release({ publish: command === "publish" });
+        if (command === "publish") {
+          const output = `consumer_plan=${JSON.stringify(consumers)}\n`;
+          if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, output);
+          else console.log(output.trim());
+        }
+      }
+    }
     catch (error) { console.error(error.message); process.exitCode = 1; }
   }
 }
