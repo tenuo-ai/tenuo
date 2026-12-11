@@ -101,12 +101,15 @@ jobs:
         run: cargo test --all-features
         working-directory: tenuo-core
 
-      # --all-features builds the AAT verifier with ES256. This is the build
-      # without it.
-      - name: Test the AAT verifier without ES256
+      # --all-features builds the AAT verifier with ES256 and ML-DSA. These
+      # are the builds without them, and with each one alone.
+      - name: Test the AAT verifier without ES256 and ML-DSA
         run: |
           cargo test --features aat-jws --lib aat::
           cargo test --features aat-jws --test aat_jws_vectors
+          cargo test --features aat-es256 --lib aat::
+          cargo test --features aat-ml-dsa --lib aat::
+          cargo test --features aat-ml-dsa --test aat_ml_dsa
         working-directory: tenuo-core
 
       - name: Attenuation soundness (proptest)
@@ -249,7 +252,7 @@ jobs:
           key: ${{ matrix.os }}-py${{ matrix.python-version }}
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -434,7 +437,7 @@ jobs:
           workspaces: tenuo-python
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -485,7 +488,7 @@ jobs:
           workspaces: tenuo-python
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -540,7 +543,7 @@ jobs:
           workspaces: tenuo-python
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.10"
           cache: pip
@@ -664,7 +667,7 @@ jobs:
           workspaces: tenuo-python
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -734,7 +737,7 @@ jobs:
         run: wasm-pack build --target web --out-dir ../tenuo-explorer/src/wasm
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: npm
@@ -878,7 +881,7 @@ jobs:
 
       - name: Setup Python
         if: steps.lane.outputs.needed == 'true'
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -902,7 +905,7 @@ jobs:
 
       - name: Setup Node.js 20
         if: steps.lane.outputs.needed == 'true'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: pnpm
@@ -1007,7 +1010,7 @@ jobs:
           version: 9.15.9
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: pnpm
@@ -1046,7 +1049,7 @@ jobs:
           version: 9.15.9
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: pnpm
@@ -1091,7 +1094,7 @@ jobs:
           version: 9.15.9
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: pnpm
@@ -1147,7 +1150,7 @@ jobs:
           workspaces: tenuo-python
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           # No pip caching - this job doesn't install pip packages
@@ -1296,7 +1299,7 @@ jobs:
           cargo llvm-cov --all-features --lcov --output-path lcov-rust.info
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -1436,7 +1439,7 @@ jobs:
           workspaces: tenuo-python
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 

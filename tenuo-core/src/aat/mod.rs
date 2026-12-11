@@ -57,6 +57,30 @@
 //! # Some(())
 //! # }
 //! ```
+//!
+//! The `aat-ml-dsa` feature adds `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`
+//! (FIPS 204) with the identifiers and the `AKP` key type of RFC 9964. A
+//! key names its parameter set, and each set is permitted by name. Tokens
+//! grow by the size of the keys and signatures they carry, a few kilobytes
+//! each, so check [`Limits::max_token_size`] and [`Limits::max_chain_size`]
+//! against the transport in use.
+//!
+//! ```no_run
+//! # #[cfg(feature = "aat-ml-dsa")]
+//! # fn demo(public_key: &[u8]) -> Option<()> {
+//! use tenuo::aat::{Algorithm, MlDsaPublicKey, TrustAnchor, VerifyOptions};
+//!
+//! // An issuer that signs root tokens with ML-DSA-65.
+//! let anchors = [TrustAnchor {
+//!     issuer: "https://auth.example.com".into(),
+//!     key: MlDsaPublicKey::from_bytes(Algorithm::MlDsa65, public_key)?.into(),
+//! }];
+//! let mut opts = VerifyOptions::new("https://tools.example.com", 1_704_067_500);
+//! opts.algorithms = &[Algorithm::Ed25519, Algorithm::MlDsa65];
+//! # let _ = anchors;
+//! # Some(())
+//! # }
+//! ```
 
 mod constraint;
 mod jose;
@@ -113,6 +137,116 @@ impl P256PublicKey {
     }
 }
 
+/// An ML-DSA public key (FIPS 204), used with the JWS `alg` value of its
+/// parameter set: `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` (RFC 9964).
+#[cfg(feature = "aat-ml-dsa")]
+#[cfg_attr(docsrs, doc(cfg(feature = "aat-ml-dsa")))]
+#[derive(Clone)]
+pub struct MlDsaPublicKey {
+    inner: std::sync::Arc<MlDsaInner>,
+}
+
+#[cfg(feature = "aat-ml-dsa")]
+struct MlDsaInner {
+    bytes: Box<[u8]>,
+    key: MlDsaKey,
+}
+
+#[cfg(feature = "aat-ml-dsa")]
+enum MlDsaKey {
+    P44(Box<ml_dsa::VerifyingKey<ml_dsa::MlDsa44>>),
+    P65(Box<ml_dsa::VerifyingKey<ml_dsa::MlDsa65>>),
+    P87(Box<ml_dsa::VerifyingKey<ml_dsa::MlDsa87>>),
+}
+
+#[cfg(feature = "aat-ml-dsa")]
+impl MlDsaPublicKey {
+    /// The key of the parameter set `algorithm` names, from the public key
+    /// encoding of FIPS 204 that a JWK's `pub` carries. `None` when
+    /// `algorithm` is not an ML-DSA parameter set or `bytes` is not the
+    /// length of that set's public key.
+    pub fn from_bytes(algorithm: Algorithm, bytes: &[u8]) -> Option<Self> {
+        fn decode<P: ml_dsa::MlDsaParams>(bytes: &[u8]) -> Option<Box<ml_dsa::VerifyingKey<P>>> {
+            let encoded = ml_dsa::EncodedVerifyingKey::<P>::try_from(bytes).ok()?;
+            Some(Box::new(ml_dsa::VerifyingKey::decode(&encoded)))
+        }
+        let key = match algorithm {
+            Algorithm::MlDsa44 => MlDsaKey::P44(decode(bytes)?),
+            Algorithm::MlDsa65 => MlDsaKey::P65(decode(bytes)?),
+            Algorithm::MlDsa87 => MlDsaKey::P87(decode(bytes)?),
+            _ => return None,
+        };
+        Some(Self {
+            inner: std::sync::Arc::new(MlDsaInner {
+                bytes: bytes.into(),
+                key,
+            }),
+        })
+    }
+
+    /// The parameter set of this key, as the algorithm it is used with.
+    pub fn algorithm(&self) -> Algorithm {
+        match self.inner.key {
+            MlDsaKey::P44(_) => Algorithm::MlDsa44,
+            MlDsaKey::P65(_) => Algorithm::MlDsa65,
+            MlDsaKey::P87(_) => Algorithm::MlDsa87,
+        }
+    }
+
+    /// The public key encoding of FIPS 204, as a JWK's `pub` carries it.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.inner.bytes
+    }
+
+    /// Verify an ML-DSA signature with the empty context string, as RFC
+    /// 9964 requires of a JWS. A signature of another length does not
+    /// verify.
+    pub(crate) fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+        fn check<P: ml_dsa::MlDsaParams>(
+            key: &ml_dsa::VerifyingKey<P>,
+            message: &[u8],
+            signature: &[u8],
+        ) -> bool {
+            ml_dsa::Signature::<P>::try_from(signature)
+                .is_ok_and(|signature| key.verify_with_context(message, &[], &signature))
+        }
+        match &self.inner.key {
+            MlDsaKey::P44(key) => check(key, message, signature),
+            MlDsaKey::P65(key) => check(key, message, signature),
+            MlDsaKey::P87(key) => check(key, message, signature),
+        }
+    }
+}
+
+// The parameter set and the encoded key determine the key.
+#[cfg(feature = "aat-ml-dsa")]
+impl PartialEq for MlDsaPublicKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.algorithm() == other.algorithm() && self.inner.bytes == other.inner.bytes
+    }
+}
+
+#[cfg(feature = "aat-ml-dsa")]
+impl Eq for MlDsaPublicKey {}
+
+#[cfg(feature = "aat-ml-dsa")]
+impl std::hash::Hash for MlDsaPublicKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.algorithm().hash(state);
+        self.inner.bytes.hash(state);
+    }
+}
+
+#[cfg(feature = "aat-ml-dsa")]
+impl fmt::Debug for MlDsaPublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MlDsaPublicKey")
+            .field("algorithm", &self.algorithm())
+            .field("len", &self.inner.bytes.len())
+            .finish()
+    }
+}
+
 /// A JWS signature algorithm this verifier implements, by its
 /// fully-specified `alg` value (RFC 9864).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,6 +258,18 @@ pub enum Algorithm {
     #[cfg(feature = "aat-es256")]
     #[cfg_attr(docsrs, doc(cfg(feature = "aat-es256")))]
     Es256,
+    /// `ML-DSA-44` (FIPS 204, RFC 9964).
+    #[cfg(feature = "aat-ml-dsa")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "aat-ml-dsa")))]
+    MlDsa44,
+    /// `ML-DSA-65` (FIPS 204, RFC 9964).
+    #[cfg(feature = "aat-ml-dsa")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "aat-ml-dsa")))]
+    MlDsa65,
+    /// `ML-DSA-87` (FIPS 204, RFC 9964).
+    #[cfg(feature = "aat-ml-dsa")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "aat-ml-dsa")))]
+    MlDsa87,
 }
 
 impl Algorithm {
@@ -133,7 +279,21 @@ impl Algorithm {
             Self::Ed25519 => "Ed25519",
             #[cfg(feature = "aat-es256")]
             Self::Es256 => "ES256",
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::MlDsa44 => "ML-DSA-44",
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::MlDsa65 => "ML-DSA-65",
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::MlDsa87 => "ML-DSA-87",
         }
+    }
+
+    /// The ML-DSA parameter set a JWK's `alg` names.
+    #[cfg(feature = "aat-ml-dsa")]
+    pub(crate) fn ml_dsa_from_name(name: &str) -> Option<Self> {
+        [Self::MlDsa44, Self::MlDsa65, Self::MlDsa87]
+            .into_iter()
+            .find(|algorithm| algorithm.name() == name)
     }
 }
 
@@ -145,7 +305,8 @@ impl fmt::Display for Algorithm {
 
 /// A key that verifies the signature of an AAT or a PoP JWT. The type of the
 /// key fixes the one algorithm it is used with: [`Algorithm::Ed25519`] for an
-/// Ed25519 key and `Algorithm::Es256` for a P-256 key.
+/// Ed25519 key, `Algorithm::Es256` for a P-256 key and the parameter set of
+/// an ML-DSA key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum VerifyingKey {
@@ -155,6 +316,10 @@ pub enum VerifyingKey {
     #[cfg(feature = "aat-es256")]
     #[cfg_attr(docsrs, doc(cfg(feature = "aat-es256")))]
     P256(P256PublicKey),
+    /// An ML-DSA key.
+    #[cfg(feature = "aat-ml-dsa")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "aat-ml-dsa")))]
+    MlDsa(MlDsaPublicKey),
 }
 
 impl VerifyingKey {
@@ -164,6 +329,8 @@ impl VerifyingKey {
             Self::Ed25519(_) => Algorithm::Ed25519,
             #[cfg(feature = "aat-es256")]
             Self::P256(_) => Algorithm::Es256,
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::MlDsa(key) => key.algorithm(),
         }
     }
 
@@ -173,12 +340,14 @@ impl VerifyingKey {
             Self::Ed25519(key) => Some(key),
             #[cfg(feature = "aat-es256")]
             Self::P256(_) => None,
+            #[cfg(feature = "aat-ml-dsa")]
+            Self::MlDsa(_) => None,
         }
     }
 
     /// The RFC 7638 thumbprint of this key as an RFC 9278 URI. It is the
     /// `iss` of a token this key signs as a holder, and it identifies a key
-    /// of either type.
+    /// of any type.
     pub fn thumbprint_uri(&self) -> String {
         jose::Jwk::from_key(self).thumbprint_uri()
     }
@@ -194,6 +363,13 @@ impl From<PublicKey> for VerifyingKey {
 impl From<P256PublicKey> for VerifyingKey {
     fn from(key: P256PublicKey) -> Self {
         Self::P256(key)
+    }
+}
+
+#[cfg(feature = "aat-ml-dsa")]
+impl From<MlDsaPublicKey> for VerifyingKey {
+    fn from(key: MlDsaPublicKey) -> Self {
+        Self::MlDsa(key)
     }
 }
 

@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`tenuo::SignatureAlgorithm`** and algorithm-aware accessors: `algorithm()`, `as_bytes()`, `to_vec()` and `from_algorithm_bytes()` on `PublicKey` and `Signature`, and `algorithm()`, `generate_for()`, `from_algorithm_bytes()` and `secret_bytes()` on `SigningKey`. Ed25519 is the only algorithm. The wire format and the fixed-size Ed25519 methods are unchanged.
+- **`tenuo::aat`: verify ML-DSA signatures** (Rust, behind the new
+  `aat-ml-dsa` feature, which adds the `ml-dsa` crate). A trust anchor, a
+  holder's `cnf.jwk` and a PoP JWT may use an ML-DSA-44, ML-DSA-65 or
+  ML-DSA-87 key (FIPS 204), with the `alg` values and the `AKP` key type of
+  RFC 9964, alone or beside other keys in one chain. Each parameter set is
+  permitted by name in `VerifyOptions.algorithms`. The default is `Ed25519`
+  only, so behavior is unchanged until a parameter set is listed. The
+  `ml-dsa` crate has not had an independent audit.
+
 ## [0.3.10] - 2026-12-04
 
 ### Upgrade notes
