@@ -77,7 +77,8 @@ export function verifyInstall({ name, tag, expected, spec }, { run = npm, runtim
   // Neither the workspace lockfile/cache nor publishing credentials should
   // affect this public, external-consumer install.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    !/^npm_config_/i.test(key) && !["NODE_AUTH_TOKEN", "NPM_TOKEN", "NODE_PATH", "NODE_OPTIONS"].includes(key)));
+    !/^npm_config_/i.test(key) && !["NODE_AUTH_TOKEN", "NPM_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "NODE_PATH", "NODE_OPTIONS"].includes(key) &&
+    !/^ACTIONS_/.test(key)));
   env.NPM_CONFIG_USERCONFIG = join(dir, "user.npmrc");
   env.NPM_CONFIG_GLOBALCONFIG = join(dir, "global.npmrc");
   writeFileSync(env.NPM_CONFIG_USERCONFIG, "");

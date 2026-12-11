@@ -69,6 +69,9 @@ function fakeInstall(version, dirs) {
     assert.equal(args.includes("--force"), false);
     assert.equal(env.NODE_AUTH_TOKEN, undefined);
     assert.equal(env.NPM_TOKEN, undefined);
+    for (const key of ["ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RUNTIME_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) {
+      assert.equal(env[key], undefined, `${key} must not reach consumer subprocesses`);
+    }
     assert.equal(existsSync(join(cwd, "package-lock.json")), false);
     const path = join(cwd, "node_modules", consumer.name);
     mkdirSync(path, { recursive: true });
@@ -98,12 +101,12 @@ test("install errors and runtime errors have distinct actionable diagnostics", (
 });
 
 test("a stale release fails before any publish or tag mutation", async () => {
-  await assert.rejects(release({ publish: true, metadata: () => snapshot({ latest: "99.0.0", beta: "99.0.0-beta.0" }),
+  await assert.rejects(release({ publish: true, metadata: () => snapshot({ latest: "99.0.0", beta: "99.0.0-beta.0", next: "99.0.0-rc.0" }),
     run: () => assert.fail("must not mutate npm"), verify: () => assert.fail("must not install") }), /backward/);
 });
 
 test("both artifacts precede promotion; retrying an existing version repairs tags without republishing", async () => {
-  const { version } = checkWorkspace();
+  const { version, distTag } = checkWorkspace();
   const state = Object.fromEntries(["@tenuo/core", "@tenuo/mcp"].map((name) => [name, snapshot({ latest: prior, beta: prior }, [prior])]));
   const commands = [];
   const verified = [];
@@ -123,17 +126,51 @@ test("both artifacts precede promotion; retrying an existing version repairs tag
   await release(options);
   assert.equal(commands.filter(([cmd]) => cmd === "publish").length, 2);
   assert.ok(commands.filter(([cmd]) => cmd === "publish").every((args) => args.at(-1) === `release-${version}`));
-  assert.equal(verified.length, 4);
+  assert.equal(verified.length, distTag === "next" ? 6 : 4);
   commands.length = 0;
   await release(options);
   assert.equal(commands.filter(([cmd]) => cmd === "publish").length, 0);
 });
 
 test("a tag advanced during publishing is checked again before promotion", async () => {
-  const { version } = checkWorkspace();
+  const { version, distTag } = checkWorkspace();
   let calls = 0;
   await assert.rejects(release({ publish: true,
-    metadata: () => ++calls <= 4 ? snapshot({ latest: prior, beta: prior }, [prior, version]) : snapshot({ latest: "99.0.0", beta: "99.0.0-beta.0" }, [version, "99.0.0"]),
+    metadata: () => ++calls <= 4 ? snapshot({ latest: prior, beta: prior }, [prior, version]) : snapshot({ latest: "99.0.0", beta: "99.0.0-beta.0", next: "99.0.0-rc.0" }, [version, "99.0.0"]),
     run: () => assert.fail("no mutation expected"), verify: () => assert.fail("must not verify"),
   }), /backward/);
+});
+
+
+test("RC preflight rejects default-channel drift without promoting the RC to latest", () => {
+  assert.throws(() => channelPlan("0.3.11-rc.0", snapshot({ latest: prior, beta })), /must match beta/);
+  const planned = channelPlan("0.3.11-rc.0", snapshot({ latest: beta, beta }));
+  assert.deepEqual(planned.updates, ["next"]);
+  assert.equal(planned.expected.latest, beta);
+});
+
+test("required channels cannot disappear from verification", () => {
+  assert.throws(() => channelPlan("0.3.11-rc.0", snapshot({ beta })), /missing required latest/);
+  assert.throws(() => channelPlan("0.3.11-rc.0", snapshot({ latest: beta }, [beta])), /missing required beta/);
+  assert.throws(() => channelPlan("0.3.11", snapshot({ latest: beta }, [beta])), /missing required beta/);
+  assert.throws(() => channelPlan("0.3.11-rc.0", snapshot({ latest: "0.3.10" }, ["0.3.10", beta])), /missing required beta/);
+  assert.deepEqual(channelPlan("0.3.11", snapshot({}, [])).expected, { latest: "0.3.11" });
+  assert.deepEqual(channelPlan("0.3.11", snapshot({ latest: "0.3.10" })).expected, { latest: "0.3.11" });
+});
+
+test("npm lifecycle scripts and runtime consumers receive no workflow credentials", () => {
+  const keys = ["NODE_AUTH_TOKEN", "NPM_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RUNTIME_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const dirs = [];
+  try {
+    for (const key of keys) process.env[key] = "test-credential";
+    verifyInstall(consumer, { run: fakeInstall(beta, dirs), runtime: (_command, _args, { env }) => {
+      for (const key of keys) assert.equal(env[key], undefined);
+    } });
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
 });

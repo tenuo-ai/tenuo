@@ -27,7 +27,10 @@ build metadata are rejected. `scripts/npm-registry-release.mjs` publishes both
 packages through version-specific staging tags, then advances the intended
 channels only after both versions are visible. It refuses backward tag moves,
 including old release reruns, and checks published stable versions before
-allowing a beta to advance `latest`. A broken stable/latest mapping fails closed.
+allowing a beta to advance `latest`. A broken stable/latest mapping fails closed. RC releases also reject drift
+between pre-stable `latest` and `beta`, without promoting an RC to `latest`.
+Missing required channels fail preflight; only a stable release without any
+beta history may omit the beta channel.
 
 The release job serializes npm publication across release refs. All publishers
 must use this coordinated flow; npm has no compare-and-swap operation for tags,
@@ -40,7 +43,7 @@ clean directory using its unqualified name and explicit `@beta` tag (and `@next`
 for release candidates). A first stable release without any historical beta has no beta
 channel to check. Installed versions must match the policy, including channels
 that should remain unchanged. Each install has a fresh npm cache, no workspace
-lockfile or publishing credentials, and normal peer dependency resolution. The
+lockfile or npm/GitHub/OIDC credentials, and normal peer dependency resolution. The
 same runtime consumers used by the pre-publish pack checks exercise imports,
 WASM, and allow/deny behavior. Runtime failures stop immediately; registry
 queries, install failures, and version mismatches retry at most 12 times with

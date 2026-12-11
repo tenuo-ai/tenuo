@@ -53,6 +53,14 @@ export function channelPlan(version, metadata) {
   }
   const expected = { ...tags };
   for (const tag of updates) expected[tag] = version;
+  const hasBetaHistory = versions.some((value) => semver.valid(value) && /^beta\./.test(semver.prerelease(value)?.join(".") ?? ""));
+  if (!expected.latest) throw new Error("missing required latest channel; repair latest before publishing");
+  if (!expected.beta && (primary !== "latest" || hasBetaHistory)) {
+    throw new Error("missing required beta channel; repair beta before publishing");
+  }
+  if (primary === "next" && !hasStable && expected.latest !== expected.beta) {
+    throw new Error(`pre-stable latest=${expected.latest} must match beta=${expected.beta}; repair latest before publishing an RC`);
+  }
   return { updates, expected };
 }
 
