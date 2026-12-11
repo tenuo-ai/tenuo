@@ -174,3 +174,23 @@ test("npm lifecycle scripts and runtime consumers receive no workflow credential
     }
   }
 });
+
+
+test("a transient cleanup metadata failure still reaches every install check", async () => {
+  const { version, distTag } = checkWorkspace();
+  let promoted = false;
+  let failures = 0;
+  const verified = [];
+  await release({
+    publish: true,
+    metadata: () => {
+      if (promoted && failures++ === 0) throw new Error("temporary registry outage during cleanup");
+      return snapshot({ latest: prior, beta: prior }, [prior, version]);
+    },
+    run: (args) => { assert.equal(args[0], "dist-tag"); promoted = true; },
+    verify: (consumer) => verified.push(consumer),
+    retryOptions: { tries: 2, wait: async () => {}, log: () => {} },
+  });
+  assert.equal(failures, 3); // failed core read, successful core retry, MCP read
+  assert.equal(verified.length, distTag === "next" ? 6 : 4);
+});

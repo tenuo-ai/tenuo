@@ -141,7 +141,7 @@ export async function release({ publish = false, metadata = registryMetadata, ru
       }
     }
     for (const name of packages) {
-      if (metadata(name)["dist-tags"][staging]) run(["dist-tag", "rm", name, staging], { stdio: "inherit" });
+      if ((await retry(() => metadata(name), retryOptions))["dist-tags"][staging]) run(["dist-tag", "rm", name, staging], { stdio: "inherit" });
     }
   }
   // Verify unchanged channels too: after stable ships, beta releases must
