@@ -79,7 +79,7 @@ Do not finish until:
 
 - a test attempts the original direct route at its original module/import and method, not just a top-level re-export, and proves it is inaccessible or produces zero effects; removing an export or adding an underscore is not sufficient if the callable still works;
 - whatever creates the token, seal, or verified wrapper that the effect accepts is reachable only inside the enforcement component, and a test attempts it as a route to the effect; a guard is no more closed than the helper that satisfies it;
-- a legitimate caller can obtain authority through an application issuance entrypoint, not only a test fixture, or the report says the integration is incomplete and names what is missing;
+- for warrant-based integrations, a legitimate caller can obtain authority through an application issuance entrypoint, not only a test fixture, or the report says the integration is incomplete and names what is missing;
 - the verifier does not receive or use a holder or issuer private key to manufacture caller proof;
 - verification covers the final material arguments and the effect uses the verified values;
 - missing and invalid authority fail before the effect;
