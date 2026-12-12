@@ -612,9 +612,10 @@ def _map_result_to_guard_error(
             ConstraintResult(
                 name=why.field,
                 passed=False,
-                constraint_repr="<see warrant>",
+                constraint_repr=None,
                 value=auth_args.get(why.field, "<not provided>"),
-                explanation=getattr(why, "suggestion", None) or "Constraint not satisfied",
+                # The reason is already in the hint; don't repeat it here.
+                explanation="",
             )
         )
     else:
@@ -623,7 +624,7 @@ def _map_result_to_guard_error(
                 ConstraintResult(
                     name=arg_name,
                     passed=False,
-                    constraint_repr="<see warrant>",
+                    constraint_repr=None,
                     value=arg_value,
                     explanation="Value does not satisfy constraint",
                 )

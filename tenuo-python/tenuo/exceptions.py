@@ -1431,7 +1431,7 @@ class ConstraintResult:
         self,
         name: str,
         passed: bool,
-        constraint_repr: str,
+        constraint_repr: Optional[str],
         value: Any,
         explanation: str = "",
     ):
@@ -1445,7 +1445,7 @@ class ConstraintResult:
         icon = "✅" if self.passed else "❌"
         if self.passed:
             return f"{icon} {self.name}: OK"
-        return f"{icon} {self.name}: {self.explanation}"
+        return f"{icon} {self.name}: {self.explanation or 'not satisfied'}"
 
 
 @wire_code(ErrorCode.TOOL_NOT_AUTHORIZED)
@@ -1511,7 +1511,10 @@ class AuthorizationDenied(ScopeViolation):
 
             for result in failed:
                 lines.append(f"  ❌ {result.name}:")
-                lines.append(f"     Expected: {result.constraint_repr}")
+                # Callers pass None when the constraint is not known here, or
+                # must not be shown (denial text never carries warrant values).
+                if result.constraint_repr is not None:
+                    lines.append(f"     Expected: {result.constraint_repr}")
                 lines.append(f"     Received: {repr(result.value)}")
                 if result.explanation:
                     lines.append(f"     Reason: {result.explanation}")
