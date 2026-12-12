@@ -34,7 +34,7 @@ Think of it as an OAuth scope cut down to one task: it names the tools *and the 
 - **Across organizations and trust domains.** Grant limited authority to others and independently verify the authority you receive.
 - **Online or air-gapped.** Verify locally without contacting a central authorization service, using provisioned trust keys and local revocation state.
 
-**Works with** [OpenAI](./docs/openai.md) · [LangChain](./docs/langchain.md) · [LangGraph](./docs/langgraph.md) · [CrewAI](./docs/crewai.md) · [Google ADK](./docs/google-adk.md) · [AutoGen](./docs/autogen.md) · [Hermes Agent](./docs/hermes.md) · [MCP](./docs/mcp.md) · [A2A](./docs/a2a.md) · [FastAPI](./docs/fastapi.md) · [Temporal](./docs/temporal.md)
+**Works with** [OpenAI](./docs/openai.md) · [LangChain](./docs/langchain.md) · [LangGraph](./docs/langgraph.md) · [CrewAI](./docs/crewai.md) · [Google ADK](./docs/google-adk.md) · [AutoGen](./docs/autogen.md) · [MCP](./docs/mcp.md) · [A2A](./docs/a2a.md) · [FastAPI](./docs/fastapi.md) · [Temporal](./docs/temporal.md) · [Hermes Agent](https://github.com/tenuo-ai/hermes-tenuo) · [Claude Code](https://github.com/tenuo-ai/tenuo-claude-code)
 
 Open source (Apache-2.0), with SDKs for Python, TypeScript and Rust. Works alongside your existing identity and policy systems.
 
