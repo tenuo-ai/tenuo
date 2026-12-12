@@ -24,7 +24,7 @@
 
 That authority travels as a **warrant**: a signed grant listing the tools an agent may call, the argument values it may pass, and when it expires. The warrant moves with the work across agents and services and can only narrow at each handoff.
 
-If you know OAuth, think of a warrant as a scope issued for one task, bound to the key that uses it, that can only shrink as the work is handed on.
+Think of it as an OAuth scope cut down to one task: it names the tools *and the argument values* allowed, and only the agent holding the matching key can use it.
 
 <p align="center">
   <img src="docs/images/readme-how-it-works.svg" alt="A task warrant allows scale with up to 10 replicas for 60 seconds. scale(replicas=3) is allowed; scale(replicas=20) is blocked before the function runs. Handing the task to a worker with a limit of 5 is accepted; a limit of 50 is rejected." width="820">
