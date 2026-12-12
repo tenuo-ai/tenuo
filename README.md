@@ -23,6 +23,12 @@
 
 That authority travels as a **warrant**: a signed grant listing the tools an agent may call, the argument values it may pass, and when it expires. The warrant moves with the work across agents and services and can only narrow at each handoff.
 
+If you know OAuth, think of a warrant as a scope issued for one task, bound to the key that uses it, that can only shrink as the work is handed on.
+
+<p align="center">
+  <img src="docs/images/readme-how-it-works.svg" alt="A task warrant allows scale with up to 10 replicas for 60 seconds. scale(replicas=3) is allowed; scale(replicas=20) is blocked before the function runs. Handing the task to a worker with a limit of 5 is accepted; a limit of 50 is rejected." width="820">
+</p>
+
 - **Across frameworks and runtimes.** Delegate between agents and services using different languages and frameworks.
 - **Across organizations and trust domains.** Grant limited authority to others and independently verify the authority you receive.
 - **Online or air-gapped.** Verify locally without contacting a central authorization service, using provisioned trust keys and local revocation state.
@@ -236,29 +242,7 @@ See the [Production Guide](./docs/production-guide.md) for enforcement modes, gr
 
 ## Docker & Kubernetes
 
-**Try the Demo**:
-
-```bash
-docker compose up
-```
-
-This runs the [orchestrator -> worker -> authorizer](https://tenuo.ai/demo.html) stack: issuance, delegation, and verification.
-
-**Official Images** on [Docker Hub](https://hub.docker.com/u/tenuo):
-
-```bash
-docker pull tenuo/authorizer:0.3.10  # Sidecar for warrant verification
-docker pull tenuo/control:0.3.10     # Control plane (demo/reference)
-```
-
-**Helm Chart**:
-
-```bash
-helm install tenuo-authorizer ./charts/tenuo-authorizer \
-  --set config.trustedRoots[0]="YOUR_CONTROL_PLANE_PUBLIC_KEY"
-```
-
-See [Helm chart README](./charts/tenuo-authorizer) and [Kubernetes guide](https://tenuo.ai/kubernetes).
+Run `docker compose up` for the [orchestrator → worker → authorizer demo](https://tenuo.ai/demo.html). Images are on [Docker Hub](https://hub.docker.com/u/tenuo) (`tenuo/authorizer` for the verification sidecar, `tenuo/control` as a reference control plane). For Helm, see the [chart README](./charts/tenuo-authorizer) and the [Kubernetes guide](./docs/kubernetes.md).
 
 ---
 
@@ -266,22 +250,13 @@ See [Helm chart README](./charts/tenuo-authorizer) and [Kubernetes guide](https:
 
 | Resource | Description |
 |----------|-------------|
-| **[AI Agent Delegation Security Lab](./labs/agent-delegation/README.md)** | A hands-on lab: six agents, one rogue, five core levels plus two optional bosses |
 | **[Quickstart](https://tenuo.ai/quickstart)** | Get running in 5 minutes |
 | **[Concepts](https://tenuo.ai/concepts)** | How warrants and attenuation work |
 | **[Constraints](https://tenuo.ai/constraints)** | All 11 constraint types explained |
 | **[Security](https://tenuo.ai/security)** | Threat model and guarantees |
-| **[OpenAI](https://tenuo.ai/openai)** | Direct API protection with streaming |
-| **[Google ADK](https://tenuo.ai/google-adk)** | ADK agent tool protection |
-| **[AutoGen](https://tenuo.ai/autogen)** | AgentChat tool protection |
-| **[Hermes Agent](https://tenuo.ai/hermes)** | Official Hermes plugin for signed, expiring tool authorization |
-| **[A2A](https://tenuo.ai/a2a)** | Inter-agent delegation |
-| **[FastAPI](https://tenuo.ai/fastapi)** | Protect FastAPI routes |
-| **[LangChain](https://tenuo.ai/langchain)** | Tool protection |
-| **[LangGraph](https://tenuo.ai/langgraph)** | Multi-agent graph security |
-| **[CrewAI](https://tenuo.ai/crewai)** | Multi-agent crew protection |
-| **[Temporal](https://tenuo.ai/temporal)** | Durable workflow authorization |
-| **[MCP](https://tenuo.ai/mcp)** | Model Context Protocol client + server verification |
+| **[AI Agent Delegation Security Lab](./labs/agent-delegation/README.md)** | A hands-on lab: six agents, one rogue |
+
+**Framework guides:** [OpenAI](https://tenuo.ai/openai) · [LangChain](https://tenuo.ai/langchain) · [LangGraph](https://tenuo.ai/langgraph) · [CrewAI](https://tenuo.ai/crewai) · [Google ADK](https://tenuo.ai/google-adk) · [AutoGen](https://tenuo.ai/autogen) · [Hermes Agent](https://tenuo.ai/hermes) · [MCP](https://tenuo.ai/mcp) · [A2A](https://tenuo.ai/a2a) · [FastAPI](https://tenuo.ai/fastapi) · [Temporal](https://tenuo.ai/temporal)
 
 ### AI Coding Agents
 
@@ -314,82 +289,23 @@ Five main levels plus two optional bosses, no agent-framework experience needed.
 
 ## Requirements
 
-| Component | Supported |
-|-----------|-----------|
-| **Python** | 3.9 - 3.14 |
-| **Node.js** | **Beta**. Node 20+ (`npm i @tenuo/core@beta`) |
-| **OS** | Linux, macOS, Windows |
-| **Python installation** | Prebuilt wheels for Linux (x86_64 and aarch64), macOS (arm64), and Windows (x64). Other platforms build from source and need Rust |
+Python 3.9–3.14 on Linux, macOS and Windows, with prebuilt wheels for Linux (x86_64, aarch64), macOS (arm64) and Windows (x64); other platforms build from source and need Rust. The TypeScript SDK is in beta and needs Node 20+.
 
-### Optional Dependencies
+<a id="optional-dependencies"></a>
 
-With uv, use `uv pip install` in place of `pip install`.
-
-```bash
-pip install tenuo                     # Core only
-pip install "tenuo[openai]"           # + OpenAI Agents SDK
-pip install "tenuo[google_adk]"       # + Google ADK
-pip install "tenuo[a2a]"              # + A2A (inter-agent delegation)
-pip install "tenuo[fastapi]"          # + FastAPI integration
-pip install "tenuo[langchain]"        # + LangChain (langchain-core ≥0.2)
-pip install "tenuo[langgraph]"        # + LangGraph (includes LangChain)
-pip install "tenuo[crewai]"           # + CrewAI
-pip install "tenuo[temporal]"         # + Temporal workflows
-pip install "tenuo[autogen]"          # + AutoGen AgentChat (Python ≥3.10)
-pip install "tenuo[mcp]"              # + official MCP SDK, client & server verification (Python ≥3.10)
-pip install "tenuo[fastmcp]"          # + FastMCP (TenuoMiddleware / FastMCP servers)
-pip install "tenuo[cloud]"            # + Tenuo Cloud SDK (proprietary control-plane client)
-```
+Framework integrations are optional extras, for example `pip install "tenuo[langchain]"`. The [Python quickstart](./docs/quickstart.md#install) lists them all.
 
 ---
 
 ## Rust
 
-The core crate is the protocol. The `sdk` feature is the enforcement surface: a guard that checks a call before it runs, an authority that binds a warrant chain to a signing key, cryptographic delegation, an observe mode, and MCP and HTTP transports.
+The `tenuo` crate is the protocol core; its `sdk` feature adds the enforcement surface: a guard that checks a call before it runs, delegation, an observe mode, and MCP and HTTP transports. Use it for authorizer sidecars, gateways, MCP servers built on `rmcp`, and any service that needs enforcement without a Python runtime.
 
-```toml
-[dependencies]
-tenuo = { version = "0.3.10", features = ["sdk"] }
+```bash
+cargo add tenuo --features sdk
 ```
 
-```rust
-use std::time::Duration;
-use tenuo::sdk::prelude::*;
-use tenuo::{args, constraints};
-
-let root = SigningKey::generate(); // in production this lives in your control plane
-let holder = SigningKey::generate();
-
-let warrant = Warrant::builder()
-    .capability("read_file", constraints! { "path" => Pattern::new("/data/*")? })
-    .holder(holder.public_key())
-    .ttl(Duration::from_secs(300))
-    .build(&root)?;
-
-let runtime = Runtime::builder()
-    .holder(holder)
-    .trusted_root(root.public_key())
-    .revocation(RevocationMode::TtlOnly { max_lifetime: Duration::from_secs(600) })
-    .build()?;
-let session = runtime.session_from_warrant(warrant)?;
-
-let allowed = Call::owned("read_file", args! { "path" => "/data/report.csv" })?;
-let out = session.guard(&allowed, |_| Ok::<_, std::io::Error>("read"))?;
-assert_eq!(out.into_inner(), "read");
-
-let refused = Call::owned("read_file", args! { "path" => "/etc/shadow" })?;
-assert!(session.check(&refused).is_err());
-```
-
-The closure runs only after an allow. A call outside the constraint is denied before it runs, same as Python `@guard`. A guard with no trust root or no revocation policy does not compile.
-
-Features, all off by default: `sdk`, `mcp-transport`, `http-transport`, `async`, `receipts`, `otel`, `test-utils`. The default build adds no extra crates.
-
-Use Rust for authorizer sidecars, gateways, MCP servers built on `rmcp`, and any service that needs enforcement without a Python runtime.
-
-- API docs: [docs.rs/tenuo](https://docs.rs/tenuo)
-- Security model: [tenuo.ai/security](https://tenuo.ai/security)
-- Constraints reference: [tenuo.ai/constraints](https://tenuo.ai/constraints)
+The [Rust guide](./tenuo-core/README.md#rust-sdk-sdk-feature) has a runnable example, and the API docs are on [docs.rs/tenuo](https://docs.rs/tenuo).
 
 ---
 
@@ -401,23 +317,9 @@ Tenuo is capability-based authorization. A warrant is a capability: a signed gra
 
 **Verified offline.** The warrant carries its own authority and signature. Checking it needs no lookup and no network. Checks run in under 50 μs, and enforcement keeps working when the control plane is down.
 
-**Attenuates monotonically.** Delegation mints a child warrant signed by the parent's holder. The verifier walks the whole chain from a trusted root to the leaf. Each link may drop tools, tighten constraints, or shorten expiry. No delegated warrant can exceed its parent. Tenuo calls this **Subtractive Delegation**.
+**Only narrows.** Delegation mints a child warrant signed by the parent's holder. The verifier walks the whole chain from a trusted root to the leaf. Each link may drop tools, tighten constraints, or shorten expiry. No delegated warrant can exceed its parent.
 
-**Holds under prompt injection.** The check never asks the model. It runs at the tool boundary, on the real arguments, after the model has chosen what to call. A hijacked agent can only make the calls its warrant already allowed.
-
-```
-┌──────────────────┐     ┌──────────────────┐     ┌──────────────────┐
-│  Control Plane   │     │  Orchestrator    │     │  Worker          │
-│                  │     │                  │     │                  │
-│  Issues root     │────▶│  Attenuates      │────▶│  Executes with   │
-│  warrant         │     │  for task        │     │  proof           │
-└──────────────────┘     └──────────────────┘     └──────────────────┘
-     Full scope     -->     Narrower      -->      Narrowest
-```
-
-1. **Control plane** issues a root warrant with broad capabilities
-2. **Orchestrator** attenuates it for a specific task; scope can only shrink
-3. **Worker** proves possession of the bound key and executes
+**Limits a hijacked agent.** The check never asks the model. It runs at the tool boundary, on the real arguments, after the model has chosen what to call. A hijacked agent can only make the calls its warrant already allowed.
 
 See [Concepts](https://tenuo.ai/concepts) for the model and [Related Work](./docs/related-work.md) for how this compares to Biscuit, Macaroons, UCAN, and [CaMeL](https://arxiv.org/abs/2503.18813).
 
@@ -475,7 +377,7 @@ Tenuo is Apache-2.0 and built in the open. The core is Rust, with Python and Typ
 
 - **Framework integrations.** Adapters live in `tenuo-python/tenuo/`. The [integration guide](tenuo-python/docs/integration-guide.md) covers the required API patterns and invariant tests. [OpenAI](tenuo-python/tenuo/openai.py) and [Google ADK](tenuo-python/tenuo/google_adk/guard.py) are good templates.
 - **Constraint types.** There are 11 today. A new one has to parse input the same way the target system does.
-- **The Rust SDK.** New in 0.2.4. Adapters for Rust agent frameworks are open ground.
+- **The Rust SDK.** Adapters for Rust agent frameworks are open ground.
 - **The TypeScript SDK.** It is in beta and needs real-world use.
 - **Docs and examples.** If a guide confused you, that is a bug worth filing.
 

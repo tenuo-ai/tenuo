@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="400" viewBox="0 0 880 400" role="img" xml:space="preserve" aria-labelledby="t d">
+  <title id="t">How a Tenuo warrant limits an agent</title>
+  <desc id="d">A task warrant allows the tool scale with replicas up to 10 for 60 seconds. A call with 3 replicas is allowed and runs. A call with 20 replicas is blocked before the function runs. When the task is handed to a worker, a limit of 5 is accepted and a limit of 50 is rejected, because a handoff can only narrow authority.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#001848"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #081116; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .label { font-size: 12px; font-weight: 600; letter-spacing: .08em; fill: #508FFF; }
+    .h { font-size: 17px; font-weight: 600; fill: #001848; }
+    .b { font-size: 14px; }
+    .small { font-size: 13px; fill: #4a5568; }
+    .ok { fill: #137a3c; font-weight: 600; }
+    .no { fill: #b42318; font-weight: 600; }
+  </style>
+
+  <rect x="0" y="0" width="880" height="400" rx="14" fill="#FFFFFF" stroke="#C3D9FF"/>
+
+  <!-- Warrant -->
+  <text x="32" y="40" class="label">TASK WARRANT</text>
+  <rect x="32" y="54" width="230" height="132" rx="10" fill="#F4F5F8" stroke="#C3D9FF"/>
+  <text x="50" y="86" class="h">Signed grant</text>
+  <text x="50" y="116" class="b mono">tool:     scale</text>
+  <text x="50" y="140" class="b mono">replicas: ≤ 10</text>
+  <text x="50" y="164" class="b mono">expires:  60 s</text>
+
+  <!-- Arrow to boundary -->
+  <line x1="262" y1="120" x2="318" y2="120" stroke="#001848" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Boundary -->
+  <text x="322" y="40" class="label">TOOL BOUNDARY</text>
+  <rect x="322" y="54" width="526" height="132" rx="10" fill="#FFFFFF" stroke="#001848" stroke-width="1.5"/>
+  <text x="342" y="86" class="h">Each call is checked before it runs</text>
+  <text x="342" y="122" class="b mono">scale(replicas=3)</text>
+  <text x="540" y="122" class="b ok">✓ Allowed</text>
+  <text x="640" y="122" class="small">“Requested 3 replicas”</text>
+  <text x="342" y="158" class="b mono">scale(replicas=20)</text>
+  <text x="540" y="158" class="b no">✕ Blocked</text>
+  <text x="640" y="158" class="small">the function never ran</text>
+
+  <!-- Handoff -->
+  <text x="32" y="236" class="label">HANDOFF TO A WORKER</text>
+  <rect x="32" y="250" width="816" height="118" rx="10" fill="#F4F5F8" stroke="#C3D9FF"/>
+  <text x="50" y="282" class="h">A handoff can only narrow what it was given</text>
+  <text x="50" y="318" class="b mono">orchestrator: ≤ 10, 300 s</text>
+  <line x1="280" y1="313" x2="332" y2="313" stroke="#001848" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="344" y="318" class="b mono">worker: ≤ 5, 60 s</text>
+  <text x="560" y="318" class="b ok">✓ Accepted</text>
+  <line x1="280" y1="349" x2="332" y2="349" stroke="#001848" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="344" y="354" class="b mono">worker: ≤ 50, 60 s</text>
+  <text x="560" y="354" class="b no">✕ Rejected</text>
+  <text x="680" y="354" class="small">MonotonicityError</text>
+</svg>
