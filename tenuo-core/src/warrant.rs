@@ -3748,6 +3748,33 @@ impl OwnedAttenuationBuilder {
             .map_err(|e| Error::Validation(format!("approval gate monotonicity violation: {e}")))?;
         }
 
+        // Validate extensions
+        if self.extensions.len() > MAX_EXTENSION_KEYS {
+            return Err(Error::Validation(format!(
+                "extensions count {} exceeds limit {}",
+                self.extensions.len(),
+                MAX_EXTENSION_KEYS
+            )));
+        }
+        for (key, val) in &self.extensions {
+            if key.len() > MAX_EXTENSION_KEY_SIZE {
+                return Err(Error::Validation(format!(
+                    "extension key '{}...' length {} exceeds limit {}",
+                    key.chars().take(KEY_DISPLAY_TRUNCATION).collect::<String>(),
+                    key.len(),
+                    MAX_EXTENSION_KEY_SIZE
+                )));
+            }
+            if val.len() > MAX_EXTENSION_VALUE_SIZE {
+                return Err(Error::Validation(format!(
+                    "extension '{}' value size {} exceeds limit {}",
+                    key,
+                    val.len(),
+                    MAX_EXTENSION_VALUE_SIZE
+                )));
+            }
+        }
+
         let holder = self
             .holder
             .ok_or_else(|| Error::Validation("holder is required".to_string()))?;
@@ -4756,6 +4783,49 @@ mod tests {
 
     fn create_test_keypair() -> SigningKey {
         SigningKey::generate()
+    }
+
+    #[test]
+    fn owned_attenuation_extension_limits() {
+        let key = create_test_keypair();
+        let parent = Warrant::builder()
+            .capability("read", ConstraintSet::new())
+            .holder(key.public_key())
+            .ttl(Duration::from_secs(600))
+            .build(&key)
+            .unwrap();
+        let builder = || {
+            OwnedAttenuationBuilder::new(parent.clone())
+                .capability("read", ConstraintSet::new())
+                .ttl(Duration::from_secs(60))
+        };
+
+        // UTF-8 byte length, not character count, determines the key limit.
+        let key_at_limit = format!("{}x", "é".repeat(127));
+        assert_eq!(key_at_limit.len(), MAX_EXTENSION_KEY_SIZE);
+        assert!(builder()
+            .extension(key_at_limit, vec![0; MAX_EXTENSION_VALUE_SIZE])
+            .build(&key)
+            .is_ok());
+        for (name, value) in [
+            ("é".repeat(128), vec![]),
+            (
+                "example.large".to_string(),
+                vec![0; MAX_EXTENSION_VALUE_SIZE + 1],
+            ),
+        ] {
+            assert!(matches!(
+                builder().extension(name, value).build(&key),
+                Err(Error::Validation(_))
+            ));
+        }
+        let mut full = builder();
+        for n in 0..MAX_EXTENSION_KEYS {
+            full.add_extension(format!("example.{n}"), vec![]);
+        }
+        assert!(full.clone().build(&key).is_ok());
+        full.add_extension("example.extra".to_string(), vec![]);
+        assert!(matches!(full.build(&key), Err(Error::Validation(_))));
     }
 
     #[test]
