@@ -22,7 +22,7 @@ test("release candidates publish on next", () => {
   assert.equal(distTagForVersion("1.2.3-rc.2"), "next");
 });
 
-test("a prerelease cannot target latest", () => {
+test("a beta has beta as its primary channel; latest aliasing requires registry history", () => {
   assert.throws(
     () => assertDistTag("1.2.3-beta.4", "latest"),
     /must publish on beta, not latest/,
