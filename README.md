@@ -22,12 +22,12 @@
 
 **Let agents act on real systems with only the authority each task needs.** Every tool call is checked before it runs.
 
-That authority travels as a signed **warrant**. Think of it as an OAuth scope cut down to one task: it names the tools *and the argument values* allowed, expires on its own, and only the agent holding the matching key can use it. It moves with the work across agents and services and can only narrow at each handoff.
+That authority travels as a signed **warrant**. Think of it as an OAuth scope cut down to one task: it names the tools *and the argument values* allowed, expires on its own, and only the agent holding the matching key can use it. It moves with the work across agents and services and can only narrow at each handoff. The service that runs the tool verifies it locally, with no call to a central server.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-task-scope-dark.svg">
-    <img src="docs/images/readme-task-scope-light.svg" alt="Authority narrows at each step. The agent's credentials allow any customer and any amount, with no expiry. The task for ticket 4821 allows refunds to customer cus_4821 up to $50 and emailing them, for 30 minutes. The billing subagent gets only the refund, for 5 minutes. refund(cus_4821, 30) is allowed; refund(cus_4821, 500) and refund(cus_7730, 30) are blocked before they run." width="560">
+    <img src="docs/images/readme-task-scope-light.svg" alt="Authority narrows at each step. The agent's credentials allow any customer and any amount, with no expiry. The task for ticket 4821 allows refunds to customer cus_4821 of $1 to $50 each and emailing them, for 30 minutes. The billing subagent gets only the refund, for 5 minutes. refund(cus_4821, 30) is allowed; refund(cus_4821, 500) and refund(cus_7730, 30) are blocked before they run." width="560">
   </picture>
 </p>
 
@@ -56,7 +56,7 @@ More ways in: [decode a warrant in the Explorer](https://tenuo.ai/explorer/) · 
 
 ## Quick Start
 
-A support agent may refund one customer, up to $50. Calls outside that are blocked before the function executes. These examples simulate the refund by returning a message.
+A support agent may refund one customer, $1 to $50 per refund. Calls outside that are blocked before the function executes. The limit applies to each call, not to a running total. These examples simulate the refund by returning a message.
 
 ### Python
 
@@ -73,7 +73,7 @@ configure(issuer_key=SigningKey.generate(), dev_mode=True, audit_log=False)
 def refund(customer: str, amount: int) -> str:
     return f"Refunded ${amount} to {customer}"
 
-task = Capability("refund", customer=Exact("cus_4821"), amount=Range.max_value(50))
+task = Capability("refund", customer=Exact("cus_4821"), amount=Range(min=1, max=50))
 
 with mint_sync(task, ttl=1800):
     print(refund("cus_4821", 30))
@@ -115,7 +115,7 @@ const refund = tenuo.tool(
   },
   {
     capability: "refund",
-    allow: { customer: exact("cus_4821"), amount: range({ max: 50 }) },
+    allow: { customer: exact("cus_4821"), amount: range({ min: 1, max: 50 }) },
   },
 );
 
@@ -183,7 +183,7 @@ billing_agent = SigningKey.generate()
 
 # The support agent gets one ticket's worth of authority for 30 minutes.
 task = (Warrant.mint_builder()
-    .capability("refund", customer=Exact("cus_4821"), amount=Range.max_value(50))
+    .capability("refund", customer=Exact("cus_4821"), amount=Range(min=1, max=50))
     .capability("send_email", to=Exact("cus_4821"))
     .holder(support_agent.public_key)
     .ttl(1800)
@@ -191,7 +191,7 @@ task = (Warrant.mint_builder()
 
 # It hands the billing subagent only the refund, for 5 minutes.
 billing = (task.grant_builder()
-    .capability("refund", customer=Exact("cus_4821"), amount=Range.max_value(50))
+    .capability("refund", customer=Exact("cus_4821"), amount=Range(min=1, max=50))
     .holder(billing_agent.public_key)
     .ttl(300)
     .grant(support_agent))
@@ -199,7 +199,7 @@ print("Billing subagent can call:", billing.tools)
 
 try:
     (task.grant_builder()
-        .capability("refund", customer=Exact("cus_4821"), amount=Range.max_value(500))
+        .capability("refund", customer=Exact("cus_4821"), amount=Range(min=1, max=500))
         .holder(billing_agent.public_key)
         .ttl(300)
         .grant(support_agent))

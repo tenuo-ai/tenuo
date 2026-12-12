@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="540" viewBox="0 0 640 540" role="img" aria-labelledby="t d">
   <title id="t">Authority narrows from credentials to task to subagent</title>
-  <desc id="d">Nested boxes show authority narrowing. The agent's credentials allow any customer, any amount, with no expiry. The task for ticket 4821 allows refunds to customer cus_4821 up to 50 dollars and emailing them, for 30 minutes. The billing subagent gets only the refund, for 5 minutes. Below, refund of 30 dollars to cus_4821 is allowed; 500 dollars to cus_4821 is blocked; 30 dollars to cus_7730 is blocked.</desc>
+  <desc id="d">Nested boxes show authority narrowing. The agent's credentials allow any customer, any amount, with no expiry. The task for ticket 4821 allows refunds to customer cus_4821 of 1 to 50 dollars each and emailing them, for 30 minutes. The billing subagent gets only the refund, for 5 minutes. Below, refund of 30 dollars to cus_4821 is allowed; 500 dollars to cus_4821 is blocked; 30 dollars to cus_7730 is blocked.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .h { font-size: 20px; font-weight: 600; }
@@ -15,11 +15,11 @@
 
   <rect x="36" y="96" width="568" height="232" rx="12" fill="#DCE8FF" stroke="#508FFF" stroke-width="1.5"/>
   <text x="60" y="132" class="h" fill="#001848">Task: ticket #4821</text>
-  <text x="60" y="158" class="s" fill="#4A5568">Refund cus_4821 up to $50 · email them · 30 min</text>
+  <text x="60" y="158" class="s" fill="#4A5568">Refund cus_4821, $1–$50 each · email them · 30 min</text>
 
   <rect x="60" y="182" width="520" height="122" rx="10" fill="#001848" stroke="#001848" stroke-width="1.5"/>
   <text x="84" y="226" class="h" fill="#FFFFFF">Billing subagent</text>
-  <text x="84" y="254" class="s" fill="#C3D9FF">Refund cus_4821 up to $50 · 5 min</text>
+  <text x="84" y="254" class="s" fill="#C3D9FF">Refund cus_4821, $1–$50 each · 5 min</text>
   <text x="84" y="280" class="s" fill="#C3D9FF">No email</text>
 
   <text x="40" y="398" class="s" fill="#4A5568">Each call is checked before it runs</text>
