@@ -1,6 +1,7 @@
 """Per-run assignments only narrow existing template ceilings."""
 
 import json
+import os
 
 import pytest
 import yaml
@@ -97,6 +98,7 @@ def test_narrowing_preserves_loaded_approver_snapshot(tmp_path, monkeypatch):
     assert warrant.approval_requirement("read", {"path": "a"}).requires_approval()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="local workspace updates require macOS or Linux")
 @pytest.mark.parametrize("is_request", [False, True])
 def test_cli_issues_narrowed_values_and_failed_overrides_write_nothing(tmp_path, capsys, is_request):
     workspace = Workspace(tmp_path / ".tenuo")
@@ -124,6 +126,7 @@ def test_cli_issues_narrowed_values_and_failed_overrides_write_nothing(tmp_path,
     assert path.read_bytes() == original_bytes
 
 
+@pytest.mark.skipif(os.name != "posix", reason="local workspace updates require macOS or Linux")
 def test_cli_delegation_checks_template_and_parent_ceilings(tmp_path, capsys):
     from tenuo.local_cli.warrants import encode_chain, issue
 
