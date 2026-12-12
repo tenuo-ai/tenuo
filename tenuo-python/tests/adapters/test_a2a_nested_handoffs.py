@@ -224,8 +224,15 @@ async def test_nested_handoff_enforces_each_hop(fault, expected_hop, expected_co
         assert relay_calls == [parent.id]
         assert len(outbound) == 1
         assert len(downstream_results) == 1
+        assert "error" not in data, data
+        assert data["result"]["status"] == "complete"
+        assert data["result"]["task_id"] == "inbound-task"
         if expected_hop == "responder":
-            assert downstream_results[0]["error"]["code"] == expected_code
+            denial = downstream_results[0]["error"]
+            assert denial["code"] == expected_code
+            assert data["result"]["output"] == {
+                "downstream_denial": denial.get("data", {}),
+            }
         else:
             assert data["result"]["output"] == {"blocked": IP}
     assert effects == ([IP] if fault is None else [])
