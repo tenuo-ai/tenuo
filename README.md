@@ -27,7 +27,10 @@ That authority travels as a **warrant**: a signed grant listing the tools an age
 Think of it as an OAuth scope cut down to one task: it names the tools *and the argument values* allowed, and only the agent holding the matching key can use it.
 
 <p align="center">
-  <img src="docs/images/readme-how-it-works.svg" alt="A task warrant allows scale with up to 10 replicas for 60 seconds. scale(replicas=3) is allowed; scale(replicas=20) is blocked before the function runs. Handing the task to a worker with a limit of 5 is accepted; a limit of 50 is rejected." width="820">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-task-scope-dark.svg">
+    <img src="docs/images/readme-task-scope-light.svg" alt="Authority narrows at each step. The agent's credentials allow any customer and any amount, with no expiry. The task for ticket 4821 allows refunds to customer cus_4821 up to $50 and emailing them, for 30 minutes. The billing subagent gets only the refund, for 5 minutes. refund(cus_4821, 30) is allowed; refund(cus_4821, 500) and refund(cus_7730, 30) are blocked before they run." width="560">
+  </picture>
 </p>
 
 - **Across frameworks and runtimes.** Delegate between agents and services using different languages and frameworks.
@@ -61,37 +64,41 @@ More ways in: [decode a warrant in the Explorer](https://tenuo.ai/explorer/) · 
 
 ## Quick Start
 
-Give an agent permission to request up to ten replicas. Calls outside that limit are blocked before the function executes. These examples simulate the action by returning a message.
+A support agent may refund one customer, up to $50. Calls outside that are blocked before the function executes. These examples simulate the refund by returning a message.
 
 ### Python
 
 Save as `quickstart.py` and run `python quickstart.py`.
 
 ```python
-from tenuo import Capability, Range, SigningKey, configure, guard, mint_sync
+from tenuo import Capability, Exact, Range, SigningKey, configure, guard, mint_sync
 from tenuo.exceptions import AuthorizationDenied
 
 # Local development setup.
 configure(issuer_key=SigningKey.generate(), dev_mode=True, audit_log=False)
 
-@guard(tool="scale")
-def scale(replicas: int) -> str:
-    return f"Requested {replicas} replicas"
+@guard(tool="refund")
+def refund(customer: str, amount: int) -> str:
+    return f"Refunded ${amount} to {customer}"
 
-with mint_sync(Capability("scale", replicas=Range.max_value(10)), ttl=60):
-    print(scale(3))
+task = Capability("refund", customer=Exact("cus_4821"), amount=Range.max_value(50))
 
-    try:
-        scale(20)
-    except AuthorizationDenied:
-        print("Blocked before the function ran")
+with mint_sync(task, ttl=1800):
+    print(refund("cus_4821", 30))
+
+    for customer, amount in [("cus_4821", 500), ("cus_7730", 30)]:
+        try:
+            refund(customer, amount)
+        except AuthorizationDenied:
+            print(f"Blocked: ${amount} to {customer}")
 ```
 
 Output:
 
 ```text
-Requested 3 replicas
-Blocked before the function ran
+Refunded $30 to cus_4821
+Blocked: $500 to cus_4821
+Blocked: $30 to cus_7730
 ```
 
 <details>
@@ -100,32 +107,37 @@ Blocked before the function ran
 Save as `quickstart.mts` and run `npx tsx quickstart.mts`.
 
 ```typescript
-import { AuthorizationDeniedError, createTenuo, range } from "@tenuo/core";
+import { AuthorizationDeniedError, createTenuo, exact, range } from "@tenuo/core";
 
 // Local development setup: this process holds the issuance key.
 const tenuo = createTenuo({
   root: createTenuo.issuerKeyFromBytes(createTenuo.generateIssuerKey()),
 });
 
-const scale = tenuo.tool(
+const refund = tenuo.tool(
   {
-    execute: async ({ replicas }: { replicas: number }) =>
-      `Requested ${replicas} replicas`,
+    execute: async ({ customer, amount }: { customer: string; amount: number }) =>
+      `Refunded $${amount} to ${customer}`,
   },
-  { capability: "scale", allow: { replicas: range({ max: 10 }) } },
+  {
+    capability: "refund",
+    allow: { customer: exact("cus_4821"), amount: range({ max: 50 }) },
+  },
 );
 
-const session = tenuo.session({ tools: [scale], ttlSeconds: 60 });
+const session = tenuo.session({ tools: [refund], ttlSeconds: 1800 });
 
 await tenuo.withSession(session, async () => {
-  console.log(await scale.execute({ replicas: 3 }));
+  console.log(await refund.execute({ customer: "cus_4821", amount: 30 }));
 
-  try {
-    await scale.execute({ replicas: 20 });
-  } catch (error) {
-    if (!(error instanceof AuthorizationDeniedError) ||
-        error.code !== "TENUO_CONSTRAINT_VIOLATION") throw error;
-    console.log("Blocked before the function ran");
+  for (const [customer, amount] of [["cus_4821", 500], ["cus_7730", 30]] as const) {
+    try {
+      await refund.execute({ customer, amount });
+    } catch (error) {
+      if (!(error instanceof AuthorizationDeniedError) ||
+          error.code !== "TENUO_CONSTRAINT_VIOLATION") throw error;
+      console.log(`Blocked: $${amount} to ${customer}`);
+    }
   }
 });
 ```
@@ -164,34 +176,37 @@ A delegated warrant can only narrow its parent.
 <summary>Python delegation example</summary>
 
 ```python
-from tenuo import Range, SigningKey, Warrant
+from tenuo import Exact, Range, SigningKey, Warrant
 from tenuo.exceptions import MonotonicityError
 
 issuer = SigningKey.generate()
-orchestrator = SigningKey.generate()
-worker = SigningKey.generate()
+support_agent = SigningKey.generate()
+billing_agent = SigningKey.generate()
 
-root = (Warrant.mint_builder()
-    .capability("scale", replicas=Range.max_value(10))
-    .holder(orchestrator.public_key)
-    .ttl(300)
+# The support agent gets one ticket's worth of authority for 30 minutes.
+task = (Warrant.mint_builder()
+    .capability("refund", customer=Exact("cus_4821"), amount=Range.max_value(50))
+    .capability("send_email", to=Exact("cus_4821"))
+    .holder(support_agent.public_key)
+    .ttl(1800)
     .mint(issuer))
 
-# The orchestrator hands the worker a lower limit and a shorter lifetime.
-worker_warrant = (root.grant_builder()
-    .capability("scale", replicas=Range.max_value(5))
-    .holder(worker.public_key)
-    .ttl(60)
-    .grant(orchestrator))
+# It hands the billing subagent only the refund, for 5 minutes.
+billing = (task.grant_builder()
+    .capability("refund", customer=Exact("cus_4821"), amount=Range.max_value(50))
+    .holder(billing_agent.public_key)
+    .ttl(300)
+    .grant(support_agent))
+print("Billing subagent can call:", billing.tools)
 
 try:
-    (root.grant_builder()
-        .capability("scale", replicas=Range.max_value(50))
-        .holder(worker.public_key)
-        .ttl(60)
-        .grant(orchestrator))
+    (task.grant_builder()
+        .capability("refund", customer=Exact("cus_4821"), amount=Range.max_value(500))
+        .holder(billing_agent.public_key)
+        .ttl(300)
+        .grant(support_agent))
 except MonotonicityError:
-    print("Rejected: a child cannot raise the limit")
+    print("Rejected: a handoff cannot raise the refund limit")
 ```
 
 </details>
