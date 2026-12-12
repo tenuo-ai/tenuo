@@ -17,6 +17,7 @@
   <a href="https://tenuo.ai"><img src="https://img.shields.io/badge/docs-tenuo.ai-blue" alt="Docs"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
   <a href="https://deepwiki.com/tenuo-ai/tenuo"><img src="https://img.shields.io/badge/Ask-DeepWiki-blue.svg" alt="Ask DeepWiki"></a>
+  <a href="https://discord.gg/RnBdfNeH9p"><img src="https://img.shields.io/badge/Discord-join_the_community-5865F2?logo=discord&logoColor=white" alt="Join the Tenuo Discord"></a>
 </p>
 
 **Let agents act on real systems with only the authority each task needs.** Every tool call is checked against what the task was granted, on the real arguments, before it runs.
@@ -52,7 +53,7 @@ cargo add tenuo --features sdk
 
 **Try it in your browser first:** <a href="https://colab.research.google.com/github/tenuo-ai/tenuo/blob/main/notebooks/tenuo_demo.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab" align="center"></a>
 
-More ways in: [decode a warrant in the Explorer](https://tenuo.ai/explorer/) · [play the agent delegation lab](#try-it-the-ai-agent-delegation-security-lab) · [run the Docker demo](https://tenuo.ai/demo.html) · [read why Tenuo exists](https://niyikiza.com/posts/tenuo-launch/)
+More ways in: [decode a warrant in the Explorer](https://tenuo.ai/explorer/) · [play the agent delegation lab](#try-it-the-ai-agent-delegation-security-lab) · [run the Docker demo](https://tenuo.ai/demo.html) · [read why Tenuo exists](https://niyikiza.com/posts/tenuo-launch/) · [ask questions on Discord](https://discord.gg/RnBdfNeH9p)
 
 <a id="quick-start-from-one-tool-to-delegated-work"></a>
 
@@ -381,7 +382,7 @@ Tenuo is Apache-2.0 and built in the open. The core is Rust, with Python and Typ
 - **The TypeScript SDK.** It is in beta and needs real-world use.
 - **Docs and examples.** If a guide confused you, that is a bug worth filing.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and the PR process.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and the PR process. Questions and ideas are welcome on [Discord](https://discord.gg/RnBdfNeH9p).
 
 **Security issues**: Email security@tenuo.ai with PGP ([key](./SECURITY_PUBKEY.asc)). Please do not open public issues for these.
 
