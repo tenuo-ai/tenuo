@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **YAML template constraints and per-run narrowing.** Templates accept native
+  `subset`, `all`, and bounded `not` forms. Repeatable `tenuo warrant issue
+  --set tool.argument=value` and `WarrantTemplate.narrow(...)` pin declared,
+  bounded arguments to exact strings only when core attenuation proves the
+  narrowing. Optional presence rules and approval gates remain unchanged.
+
 - **`tenuo::SignatureAlgorithm`** and algorithm-aware accessors: `algorithm()`, `as_bytes()`, `to_vec()` and `from_algorithm_bytes()` on `PublicKey` and `Signature`, and `algorithm()`, `generate_for()`, `from_algorithm_bytes()` and `secret_bytes()` on `SigningKey`. Ed25519 is the only algorithm. The wire format and the fixed-size Ed25519 methods are unchanged.
 - **`tenuo::aat`: verify ML-DSA signatures** (Rust, behind the new
   `aat-ml-dsa` feature, which adds the `ml-dsa` crate). A trust anchor, a

@@ -313,6 +313,52 @@ class WarrantTemplate:
             arguments["_optional"] = list(self._optional[tool])
         return arguments
 
+    def narrow(self, assignments):
+        """Return a snapshot narrowed by ``tool.argument=value`` string assignments.
+
+        Values are literal strings, not YAML or comma-separated lists. Existing
+        optional presence rules and approval policy stay unchanged. The native
+        core must prove each Exact constraint narrows its template constraint.
+        """
+        if not isinstance(assignments, (list, tuple)):
+            raise DocumentError("assignments must be a list of tool.argument=value strings")
+        from tenuo.exceptions import TenuoError
+
+        names = {}
+        for tool, arguments in self._capabilities.items():
+            for argument in arguments:
+                names.setdefault(f"{tool}.{argument}", []).append((tool, argument))
+        narrowed = copy.copy(self)
+        narrowed._data = self.document
+        narrowed._capabilities = {tool: dict(arguments) for tool, arguments in self._capabilities.items()}
+        seen = set()
+        for assignment in assignments:
+            if not isinstance(assignment, str) or "=" not in assignment:
+                raise DocumentError("--set needs tool.argument=value")
+            name, value = assignment.split("=", 1)
+            if name in seen:
+                raise DocumentError(f"--set repeats {name}")
+            seen.add(name)
+            matches = names.get(name, [])
+            if len(matches) != 1:
+                reason = "ambiguous" if matches else "not declared in the template"
+                raise DocumentError(f"--set {name}: {reason}")
+            tool, argument = matches[0]
+            parent = self._capabilities[tool][argument]
+            if type(parent).__name__ in ("Wildcard", "AnyValue"):
+                raise DocumentError(f"--set {name}: needs a bounded template constraint, not any")
+            child = compile_constraint({"exact": value})
+            try:
+                parent.validate_attenuation(child)
+            except TenuoError:
+                raise DocumentError(f"--set {name}: value is not a provable narrowing of the template constraint") from None
+            narrowed._capabilities[tool][argument] = child
+            document = {"exact": value}
+            if argument in self._optional.get(tool, []):
+                document = {"optional": document}
+            narrowed._data["capabilities"][tool][argument] = document
+        return narrowed
+
     def mint(self, issuer_key, holder):
         """Issue to a public key. The issuer never needs the holder's private key."""
         from tenuo import Warrant
