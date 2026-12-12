@@ -19,15 +19,17 @@
   <a href="https://deepwiki.com/tenuo-ai/tenuo"><img src="https://img.shields.io/badge/Ask-DeepWiki-blue.svg" alt="Ask DeepWiki"></a>
 </p>
 
-Tenuo lets you define what an agent may do for a task, carry that authority across services and agent handoffs, and enforce it where actions execute. Each handoff can only narrow the authority granted.
+**Let agents act on real systems with only the authority each task needs.** Every tool call is checked against what the task was granted, on the real arguments, before it runs.
 
-That authority travels as a **warrant**: a signed grant specifying allowed tools, argument constraints, and an expiry.
+That authority travels as a **warrant**: a signed grant listing the tools an agent may call, the argument values it may pass, and when it expires. The warrant moves with the work across agents and services and can only narrow at each handoff.
 
 - **Across frameworks and runtimes.** Delegate between agents and services using different languages and frameworks.
 - **Across organizations and trust domains.** Grant limited authority to others and independently verify the authority you receive.
 - **Online or air-gapped.** Verify locally without contacting a central authorization service, using provisioned trust keys and local revocation state.
 
-Open source. Works alongside your existing identity and policy systems.
+**Works with** [OpenAI](./docs/openai.md) · [LangChain](./docs/langchain.md) · [LangGraph](./docs/langgraph.md) · [CrewAI](./docs/crewai.md) · [Google ADK](./docs/google-adk.md) · [AutoGen](./docs/autogen.md) · [Hermes Agent](./docs/hermes.md) · [MCP](./docs/mcp.md) · [A2A](./docs/a2a.md) · [FastAPI](./docs/fastapi.md) · [Temporal](./docs/temporal.md)
+
+Open source (Apache-2.0), with SDKs for Python, TypeScript and Rust. Works alongside your existing identity and policy systems. The token format is specified in an [IETF Internet-Draft](https://datatracker.ietf.org/doc/draft-niyikiza-oauth-attenuating-agent-tokens/), its attenuation rules are [formally verified](#prior-art), and Tenuo has been [featured in TLDR InfoSec](#featured-in).
 
 ## Install
 
@@ -42,12 +44,9 @@ npm install @tenuo/core@beta
 cargo add tenuo --features sdk
 ```
 
-To try Tenuo without installing an SDK:
+**Try it in your browser first:** <a href="https://colab.research.google.com/github/tenuo-ai/tenuo/blob/main/notebooks/tenuo_demo.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab" align="center"></a>
 
-<a href="https://colab.research.google.com/github/tenuo-ai/tenuo/blob/main/notebooks/tenuo_demo.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"></a>
-<a href="https://tenuo.ai/explorer/"><img src="https://img.shields.io/badge/Explorer-decode_warrants-1a1a1a" alt="Explorer"></a>
-<a href="https://tenuo.ai/demo.html"><img src="https://img.shields.io/badge/Docker_Demo-delegation_chain-333333" alt="Docker Demo"></a>
-<a href="https://niyikiza.com/posts/tenuo-launch/"><img src="https://img.shields.io/badge/Blog-Why_Tenuo%3F-ff6b6b" alt="Blog"></a>
+More ways in: [decode a warrant in the Explorer](https://tenuo.ai/explorer/) · [play the agent delegation lab](#try-it-the-ai-agent-delegation-security-lab) · [run the Docker demo](https://tenuo.ai/demo.html) · [read why Tenuo exists](https://niyikiza.com/posts/tenuo-launch/)
 
 <a id="quick-start-from-one-tool-to-delegated-work"></a>
 
@@ -79,7 +78,15 @@ with mint_sync(Capability("scale", replicas=Range.max_value(10)), ttl=60):
         print("Blocked before the function ran")
 ```
 
-### TypeScript · Beta
+Output:
+
+```text
+Requested 3 replicas
+Blocked before the function ran
+```
+
+<details>
+<summary><strong>TypeScript (beta)</strong>: the same example, same output</summary>
 
 Save as `quickstart.mts` and run `npx tsx quickstart.mts`.
 
@@ -114,12 +121,7 @@ await tenuo.withSession(session, async () => {
 });
 ```
 
-Both examples produce:
-
-```text
-Requested 3 replicas
-Blocked before the function ran
-```
+</details>
 
 These examples keep issuance and enforcement in one process for development. Python's `dev_mode=True` also relaxes trust-root and audit-log checks. To enforce limits against an untrusted agent, keep issuance keys outside its reach and verify at a tool service or gateway it cannot bypass. The [MCP walkthrough](./docs/mcp.md) shows that setup with a server that holds only the issuer's public key. The [Production Guide](./docs/production-guide.md) covers enforcement modes, rollout, and key management.
 
