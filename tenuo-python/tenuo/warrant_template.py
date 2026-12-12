@@ -102,6 +102,8 @@ def _template_syntax(constraint):
     if name == "OneOf":
         values = list(constraint.values)
         return values if all(isinstance(v, str) or _pinned(v) for v in values) else {"one_of": values}
+    if name == "Subset":
+        return {"subset": list(constraint.allowed)}
     if name == "Range":
         bounds = [constraint.min, constraint.max]
         if all(b is None or float(b).is_integer() for b in bounds):
@@ -135,7 +137,7 @@ def constraint_document(constraint):
 
 def compile_constraint(value):
     """Compile readable syntax through existing native constraint constructors."""
-    from tenuo import Exact, OneOf, Pattern, Range, Regex, Subpath, UrlPattern, Wildcard
+    from tenuo import Exact, OneOf, Pattern, Range, Regex, Subpath, Subset, UrlPattern, Wildcard
 
     document = expanded_constraint(value)
     kind, argument = next(iter(document.items()))
@@ -150,6 +152,10 @@ def compile_constraint(value):
         if low is not None and high is not None and low > high:
             raise DocumentError("range min must not exceed max")
         return Range(low, high)
+    if kind == "subset":
+        if not isinstance(argument, list) or not all(isinstance(v, str) or _pinned(v) for v in argument):
+            raise DocumentError("subset needs a list of strings, numbers or true/false")
+        return Subset(argument)
     if kind == "one_of":
         if not isinstance(argument, list) or not argument or not all(isinstance(v, str) or _pinned(v) for v in argument):
             raise DocumentError("one_of needs a nonempty list of strings, numbers or true/false")
