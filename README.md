@@ -36,7 +36,9 @@ Think of it as an OAuth scope cut down to one task: it names the tools *and the 
 
 **Works with** [OpenAI](./docs/openai.md) · [LangChain](./docs/langchain.md) · [LangGraph](./docs/langgraph.md) · [CrewAI](./docs/crewai.md) · [Google ADK](./docs/google-adk.md) · [AutoGen](./docs/autogen.md) · [Hermes Agent](./docs/hermes.md) · [MCP](./docs/mcp.md) · [A2A](./docs/a2a.md) · [FastAPI](./docs/fastapi.md) · [Temporal](./docs/temporal.md)
 
-Open source (Apache-2.0), with SDKs for Python, TypeScript and Rust. Works alongside your existing identity and policy systems. The token format is specified in an [IETF Internet-Draft](https://datatracker.ietf.org/doc/draft-niyikiza-oauth-attenuating-agent-tokens/), its attenuation rules are [formally verified](#prior-art), and Tenuo has been [featured in TLDR InfoSec](#featured-in).
+Open source (Apache-2.0), with SDKs for Python, TypeScript and Rust. Works alongside your existing identity and policy systems.
+
+The token format is specified in an [IETF Internet-Draft](https://datatracker.ietf.org/doc/draft-niyikiza-oauth-attenuating-agent-tokens/), and its attenuation rules are [formally verified](#prior-art) with Alloy and Z3.
 
 ## Install
 
