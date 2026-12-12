@@ -20,11 +20,9 @@
   <a href="https://discord.gg/RnBdfNeH9p"><img src="https://img.shields.io/badge/Discord-join_the_community-5865F2?logo=discord&logoColor=white" alt="Join the Tenuo Discord"></a>
 </p>
 
-**Let agents act on real systems with only the authority each task needs.** Every tool call is checked against what the task was granted, on the real arguments, before it runs.
+**Let agents act on real systems with only the authority each task needs.** Every tool call is checked before it runs.
 
-That authority travels as a **warrant**: a signed grant listing the tools an agent may call, the argument values it may pass, and when it expires. The warrant moves with the work across agents and services and can only narrow at each handoff.
-
-Think of it as an OAuth scope cut down to one task: it names the tools *and the argument values* allowed, and only the agent holding the matching key can use it.
+That authority travels as a signed **warrant**. Think of it as an OAuth scope cut down to one task: it names the tools *and the argument values* allowed, expires on its own, and only the agent holding the matching key can use it. It moves with the work across agents and services and can only narrow at each handoff.
 
 <p align="center">
   <picture>
@@ -33,15 +31,9 @@ Think of it as an OAuth scope cut down to one task: it names the tools *and the 
   </picture>
 </p>
 
-- **Across frameworks and runtimes.** Delegate between agents and services using different languages and frameworks.
-- **Across organizations and trust domains.** Grant limited authority to others and independently verify the authority you receive.
-- **Online or air-gapped.** Verify locally without contacting a central authorization service, using provisioned trust keys and local revocation state.
-
 **Works with** [OpenAI](./docs/openai.md) · [LangChain](./docs/langchain.md) · [LangGraph](./docs/langgraph.md) · [CrewAI](./docs/crewai.md) · [Google ADK](./docs/google-adk.md) · [AutoGen](./docs/autogen.md) · [MCP](./docs/mcp.md) · [A2A](./docs/a2a.md) · [FastAPI](./docs/fastapi.md) · [Temporal](./docs/temporal.md) · [Hermes Agent](https://github.com/tenuo-ai/hermes-tenuo) · [Claude Code](https://github.com/tenuo-ai/tenuo-claude-code)
 
-Open source (Apache-2.0), with SDKs for Python, TypeScript and Rust. Works alongside your existing identity and policy systems.
-
-The token format is specified in an [IETF Internet-Draft](https://datatracker.ietf.org/doc/draft-niyikiza-oauth-attenuating-agent-tokens/), and its attenuation rules are [formally verified](#prior-art) with Alloy and Z3.
+Open source (Apache-2.0), with SDKs for Python, TypeScript and Rust. The token format is specified in an [IETF Internet-Draft](https://datatracker.ietf.org/doc/draft-niyikiza-oauth-attenuating-agent-tokens/), and its attenuation rules are [formally verified](#prior-art) with Alloy and Z3.
 
 ## Install
 
@@ -101,6 +93,8 @@ Blocked: $500 to cus_4821
 Blocked: $30 to cus_7730
 ```
 
+<a id="typescript--beta"></a>
+
 <details>
 <summary><strong>TypeScript (beta)</strong>: the same example, same output</summary>
 
@@ -142,6 +136,8 @@ await tenuo.withSession(session, async () => {
 });
 ```
 
+For the [TypeScript guide](./tenuo-ts/README.md)'s development examples, set `NODE_ENV=development`.
+
 </details>
 
 These examples keep issuance and enforcement in one process for development. Python's `dev_mode=True` also relaxes trust-root and audit-log checks. To enforce limits against an untrusted agent, keep issuance keys outside its reach and verify at a tool service or gateway it cannot bypass. The [MCP walkthrough](./docs/mcp.md) shows that setup with a server that holds only the issuer's public key. The [Production Guide](./docs/production-guide.md) covers enforcement modes, rollout, and key management.
@@ -150,11 +146,13 @@ Leaving the scoped block ends its local authorization context; it does not revok
 
 **Continue with:** [Python guide](./docs/quickstart.md) · [TypeScript guide](./tenuo-ts/README.md) · [Rust guide](#rust) · [MCP walkthrough](./docs/mcp.md)
 
-For the TypeScript guide's development examples, set `NODE_ENV=development`.
-
 ## Delegate Across Boundaries
 
-A task can move between agents, frameworks, and services while retaining its authorization limits.
+A task can move between agents, frameworks, and services while retaining its authorization limits. Tenuo works alongside your existing identity and policy systems.
+
+- **Across frameworks and runtimes.** Delegate between agents and services using different languages and frameworks.
+- **Across organizations and trust domains.** Grant limited authority to others and independently verify the authority you receive.
+- **Online or air-gapped.** Verify locally without contacting a central authorization service, using provisioned trust keys and local revocation state.
 
 ```text
 Issuer                  Orchestrator               Worker

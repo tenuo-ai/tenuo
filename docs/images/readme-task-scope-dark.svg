@@ -17,10 +17,10 @@
   <text x="60" y="132" class="h" fill="#E6EDF3">Task: ticket #4821</text>
   <text x="60" y="158" class="s" fill="#9DA7B3">Refund cus_4821 up to $50 · email them · 30 min</text>
 
-  <rect x="60" y="182" width="520" height="122" rx="10" fill="#508FFF" stroke="#508FFF" stroke-width="1.5"/>
+  <rect x="60" y="182" width="520" height="122" rx="10" fill="#1D4ED8" stroke="#508FFF" stroke-width="1.5"/>
   <text x="84" y="226" class="h" fill="#FFFFFF">Billing subagent</text>
-  <text x="84" y="254" class="s" fill="#F4F5F8">Refund cus_4821 up to $50 · 5 min</text>
-  <text x="84" y="280" class="s" fill="#F4F5F8">No email</text>
+  <text x="84" y="254" class="s" fill="#DCE8FF">Refund cus_4821 up to $50 · 5 min</text>
+  <text x="84" y="280" class="s" fill="#DCE8FF">No email</text>
 
   <text x="40" y="398" class="s" fill="#9DA7B3">Each call is checked before it runs</text>
   <text x="40" y="440" class="code">refund("cus_4821", 30)</text>
