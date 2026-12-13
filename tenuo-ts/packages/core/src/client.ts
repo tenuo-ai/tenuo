@@ -410,7 +410,7 @@ class TenuoClient implements Tenuo {
     }
     throw new AuthorizationDeniedError(
       (decision.code as TenuoErrorCode | undefined) ?? "TENUO_TOOL_NOT_AUTHORIZED",
-      explainDeny(decision.message ?? "Authorization denied", decision.field),
+      explainDeny(decision.message ?? "Authorization denied", decision.field, decision.code),
       decision.field,
     );
   }
@@ -1120,12 +1120,12 @@ function approvalRequestFromWasm(raw: WasmApprovalRequest): ApprovalRequest {
   };
 }
 
-function explainDeny(message: string, field?: string): string {
+function explainDeny(message: string, field?: string, code?: string): string {
   if (message.includes("unknown field not allowed")) {
     const named = field !== undefined && field.length > 0 ? `'${field}'` : "this argument";
     return `${message}. Zero-trust: name ${named} in allow with the tightest constraint that admits the real values (wildcard() only when the value does not change what the tool does), or remove ${named} from the call if the tool does not act on it; constrained policies reject omitted fields.`;
   }
-  if (message.includes("value does not match constraint")) {
+  if (code === "TENUO_CONSTRAINT_VIOLATION") {
     return `${message}. Use tenuo.explain(session, tool, args) locally for field-level diagnostics.`;
   }
   return message;

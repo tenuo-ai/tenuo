@@ -5,7 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.11] - 2026-12-12
+
+### Upgrade notes
+
+- Constraint denials use new reason text (see Changed). Code that matched
+  "value does not match constraint" should match the `constraint_mismatch`
+  violation kind instead.
+- The Helm chart sets `serviceAccount.automount: false` by default; the
+  authorizer does not call the Kubernetes API. Set it to `true` if your
+  deployment relied on the mounted token.
+- The `tenuo` crate declares `rust-version = "1.88"`.
 
 ### Added
 
@@ -32,6 +42,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   --set tool.argument=value` and `WarrantTemplate.narrow(...)` pin declared,
   bounded arguments to exact strings only when core attenuation proves the
   narrowing. Optional presence rules and approval gates remain unchanged.
+
+### Changed
+
+- **Specific denial reasons.** A constraint denial now says which rule the value broke, for example
+  "value is above the allowed maximum", "value is not one of the allowed
+  values" or "value is the wrong type", instead of "value does not match
+  constraint". The reason still names neither the value nor the warrant's
+  limits. Code that matched the old text should match on the violation kind
+  (`constraint_mismatch`) instead. The authorizer's `x-tenuo-deny-reason`
+  header puts the reason in parentheses rather than after "exceeds".
+- **Readable `@guard` denials in Python.** The message no longer prints an
+  `Expected: <see warrant>` placeholder or repeats the reason, and the
+  Explorer link follows a full sentence. Structured details from `to_dict()`
+  still carry the reason.
+- **Temporal 1.36–1.38.** `tenuo.temporal` unwraps Nexus `RawValue` inputs,
+  accepts both `temporal_operation` handler shapes, and reports the Tenuo
+  version in worker heartbeats.
+- **Release artifacts.** The `tenuo` CLI ships beside the authorizer binaries
+  on five platforms, container images carry an SBOM and provenance and are
+  mirrored to GHCR, PyPI uploads use Trusted Publishing with attestations, and
+  unqualified npm installs follow the `beta` channel until a stable release.
+
+### Fixed
+
+- **Dependencies:** serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659); TypeScript test overrides to cross-spawn 7.1.1
+  (GHSA-w3gc-668g-rf8f) and minimatch 11.0.10 (GHSA-3924-r96c-gp9w).
 
 ## [0.3.10] - 2026-12-04
 

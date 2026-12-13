@@ -34,7 +34,7 @@ def test_constraint_denial_message(refund):
     assert "Received: 500" in text
     # The reason appears once, in the hint, as a sentence before the link.
     assert text.count("not satisfied") == 1
-    assert "constraint. Debug at: https://tenuo.ai/explorer/" in text
+    assert "Constraint 'amount' not satisfied: value is above the allowed maximum. Debug at: https://tenuo.ai/explorer/" in text
     # The structured details still carry the reason for logs and APIs.
     details = exc.value.to_dict()["details"]["constraints"]
     assert details[0]["name"] == "amount"
