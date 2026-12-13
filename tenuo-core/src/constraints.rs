@@ -4723,6 +4723,7 @@ fn mismatch_reason(constraint: &Constraint, value: &ConstraintValue) -> &'static
     let typed_leaf = !matches!(
         constraint,
         Constraint::Wildcard(_)
+            | Constraint::Range(_)
             | Constraint::NotOneOf(_)
             | Constraint::All(_)
             | Constraint::Any(_)
@@ -4743,6 +4744,14 @@ fn mismatch_reason(constraint: &Constraint, value: &ConstraintValue) -> &'static
 
     match constraint {
         Constraint::Range(r) => {
+            // Positive ranges compare infinities against their bounds. The
+            // finite-only negation domain must not classify them as off-kind.
+            if !matches!(
+                value,
+                ConstraintValue::Integer(_) | ConstraintValue::Float(_)
+            ) {
+                return "value is the wrong type";
+            }
             let order = |bound: f64| match value {
                 ConstraintValue::Integer(i) => compare_integer_to_float(*i, bound),
                 ConstraintValue::Float(f) => f.partial_cmp(&bound),
@@ -6889,6 +6898,25 @@ mod tests {
                 ConstraintValue::Float(value),
                 "value is not a finite number",
             );
+        }
+    }
+
+    #[test]
+    fn test_denial_reason_range_infinities_preserve_positive_matching() {
+        for (value, expected) in [
+            (f64::INFINITY, "value is above the allowed maximum"),
+            (f64::NEG_INFINITY, "value is below the allowed minimum"),
+        ] {
+            assert_mismatch_reason(
+                Range::new(Some(1.0), Some(2.0)).unwrap().into(),
+                ConstraintValue::Float(value),
+                expected,
+            );
+            let mut cs = ConstraintSet::new();
+            cs.insert("field", Range::new(None, None).unwrap());
+            let args = HashMap::from([("field".to_string(), ConstraintValue::Float(value))]);
+            assert!(cs.matches(&args).is_ok());
+            assert!(cs.diagnose(&args).unwrap().violations.is_empty());
         }
     }
 
