@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 2. Get Enrollment Token from Env
     let enrollment_token = env::var("TENUO_ENROLLMENT_TOKEN")
-        .expect("TENUO_ENROLLMENT_TOKEN must be set (copy from control plane stdout)");
+        .expect("TENUO_ENROLLMENT_TOKEN must be set (the same value the control plane was given)");
 
     let control_url =
         env::var("TENUO_CONTROL_URL").unwrap_or_else(|_| "http://127.0.0.1:8080".to_string());

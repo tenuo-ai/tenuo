@@ -91,7 +91,7 @@ configure(
 | `issuer_key` | `SigningKey` | None | SigningKey for signing warrants (required for `mint`) |
 | `trusted_roots` | `List[PublicKey]` | None | Public keys to trust as warrant issuers (**required in production**) |
 | `default_ttl` | `int` | 300 | Default warrant TTL in seconds |
-| `clock_tolerance` | `int` | 30 | Clock tolerance for expiration checks |
+| `clock_tolerance` | `int` | 30 | Tolerance for future-issued timestamps; expiry is strict |
 | `pop_window_secs` | `int` | 30 | PoP window size in seconds |
 | `pop_max_windows` | `int` | 4 | Number of PoP windows to accept (~2 min total) |
 | `dev_mode` | `bool` | False | Enable development mode (relaxed security) |
@@ -152,7 +152,7 @@ auto_configure()
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `TENUO_ISSUER_KEY` | Base64-encoded signing key | `SGVsbG8...` |
-| `TENUO_MODE` | Enforcement mode | `enforce`, `audit`, `permissive` |
+| `TENUO_MODE` | Enforcement mode (`audit`, `permissive` are aliases of `observe`) | `enforce`, `observe` |
 | `TENUO_TRUSTED_ROOTS` | Comma-separated public keys | `key1,key2` |
 | `TENUO_DEV_MODE` | Enable development mode | `1` or `true` |
 | `TENUO_DEFAULT_TTL` | Default warrant TTL (seconds) | `300` |
@@ -179,10 +179,11 @@ print(f"Mode: {config.mode}")  # EnforcementMode enum
 Enum controlling how authorization violations are handled:
 
 ```python
-from tenuo import EnforcementMode, is_audit_mode, is_enforce_mode, should_block_violation
+from tenuo import is_observe_mode, is_enforce_mode, should_block_violation
+from tenuo.config import EnforcementMode
 
 # Check current mode
-if is_audit_mode():
+if is_observe_mode():
     print("Violations are logged but not blocked")
 
 if should_block_violation():
@@ -192,15 +193,17 @@ if should_block_violation():
 | Mode | Behavior | Use Case |
 |------|----------|----------|
 | `EnforcementMode.ENFORCE` | Block unauthorized requests | Production (default) |
-| `EnforcementMode.AUDIT` | Log violations but allow execution | Gradual adoption |
-| `EnforcementMode.PERMISSIVE` | Log + warn header, allow execution | Development |
+| `EnforcementMode.OBSERVE` | Log what would be denied, allow execution | Gradual adoption |
+
+`EnforcementMode.AUDIT` and `EnforcementMode.PERMISSIVE` are aliases of `OBSERVE`, and `mode="audit"` / `mode="permissive"` resolve to it. In observe mode a denial comes back as an `EnforcementResult` with `allowed=True`, `observed=True`, and the denial fields (`error_type`, `denial_reason`, `constraint_violated`) still set.
 
 **Helper Functions:**
 
 | Function | Returns |
 |----------|---------|
 | `is_enforce_mode()` | `True` if mode is ENFORCE |
-| `is_audit_mode()` | `True` if mode is AUDIT |
+| `is_observe_mode()` | `True` if mode is OBSERVE |
+| `is_audit_mode()` | Alias of `is_observe_mode()` |
 | `should_block_violation()` | `True` if violations should be blocked |
 
 ---
@@ -421,10 +424,11 @@ warrant.capabilities        # {'tools': ['read_file'], 'path': '/data/*', 'max_s
 | `grant(allow, to=None, ttl=None, **constraints)` | `Warrant` | Convenience method to delegate (requires context) |
 
 | `verify(public_key)` | `bool` | Verify signature against issuer |
-| `sign(keypair, tool, args)` | `bytes` | Sign action (Proof-of-Possession) |
+| `sign(keypair, tool, args, timestamp)` | `bytes` | Sign one call (Proof-of-Possession). `timestamp` is Unix seconds, usually `int(time.time())` |
 | `to_base64()` | `str` | Serialize to base64 |
 | `allows(tool, args=None)` | `bool` | Check if action would be allowed (Logic check) |
 | `check_constraints(tool, args)` | `str \| None` | Validate constraints (Logic check) |
+| `diagnose_constraints(tool, args)` | `dict` | List all constraint failures without exposing argument values |
 | `dedup_key(tool, args)` | `str` | Get deterministic cache key |
 | `why_denied(tool, **args)` | `WhyDenied` | Get structured denial reason |
 | `headers(keypair, tool, args)` | `dict` | Generate HTTP authorization headers |
@@ -459,6 +463,20 @@ reason = warrant.why_denied("write_file", path="/etc/passwd")
 
 if reason.deny_code == DenyCode.TOOL_NOT_ALLOWED:
     print("Tool not in warrant")
+
+# All field-shape/value failures in stable order. This is diagnostic only;
+# it does not verify signatures, expiry, revocation, approvals, or PoP.
+diagnostics = warrant.diagnose_constraints(
+    "transfer", {"amount": 300, "unexpected": True}
+)
+# {
+#   "closed_world": True,
+#   "violations": [
+#     {"field": "unexpected", "kind": "unknown_field", ...},
+#     {"field": "amount", "kind": "constraint_mismatch", ...},
+#     {"field": "currency", "kind": "missing_required", ...},
+#   ],
+# }
 
 # Generate HTTP headers
 headers = warrant.headers(keypair, "read_file", {"path": "/data/x.txt"})
@@ -818,6 +836,56 @@ print(authorizer.get_required_clearance("delete_file"))  # Clearance.PRIVILEGED
 | `require_clearance(pattern, level)` | Set minimum clearance for tool pattern |
 | `get_required_clearance(tool)` | Get required clearance level (or None) |
 
+#### Host Policy Ceilings (Optional)
+
+An enforcement point can set its own per-argument limit for a tool. A call must
+satisfy both the presented warrant chain and the host policy, so a service can
+refuse what its warrants would otherwise allow. This is the Python form of the
+TypeScript SDK's `verify(..., { allow })`.
+
+```python
+from tenuo import Authorizer, OneOf, Wildcard
+
+authorizer = Authorizer(trusted_roots=[root_key])
+authorizer.set_host_policy("route_ticket", {
+    "ticket_id": Wildcard(),
+    "queue": OneOf(["general", "billing"]),
+})
+```
+
+- Every authorization method checks the policy after the chain authorizes the
+  call. A failure raises the same constraint error a warrant constraint does.
+- A non-empty policy is closed-world, like a warrant: name every argument the
+  tool accepts. `{}` is an open policy that receipts still commit to.
+- Host ceilings check the unstripped extracted/renamed arguments. Legacy null
+  normalization applies only to warrant matching. Low-level split-view callers
+  that normalize `constraint_args` must pass the unstripped map separately as
+  `host_policy_args`; otherwise it defaults to `constraint_args`.
+- Tools without a policy are unaffected.
+- A policy cannot be replaced once set. Receipts signed by a `ReceiptIssuer` or
+  `ControlPlaneClient` bound to this authorizer carry its digest as
+  `policy_definition_hash`, so each receipt names the policy its decision was
+  made under. The digest is captured at authorization time, including host-policy
+  denials, and survives deferred signing or rebinding. Raw denial receipts without
+  an evaluated decision omit it. Construct a new `Authorizer` to change a ceiling.
+- The digest is computed over the same constraint-expression form the
+  TypeScript SDK uses, so the same policy has the same digest in both SDKs.
+  Constraints that form cannot fully describe are rejected: `UrlSafe` with
+  options beyond `schemes`, `allow_domains` and `deny_domains`, non-string
+  `OneOf` / `NotOneOf` values, and CEL constraints derived from a parent.
+  Numeric `Range` bounds and `min`/`max` spellings are written as `range`.
+  Both SDKs normalize path roots and omit explicit default options before hashing;
+  aliases such as `email` are encoded as their compiled constraint (`pattern`).
+  This changes newly issued TypeScript policy commitments for noncanonical
+  spellings. Existing signed receipts remain verifiable; reproducing an older
+  commitment requires the original expression and encoding used by that SDK.
+
+| Method | Description |
+|--------|-------------|
+| `set_host_policy(tool, allow)` | Set the tool's ceiling (dict of argument name to constraint) |
+| `host_policy_hash(tool)` | 32-byte `policy_definition_hash` for the tool, or None |
+| `host_policy_tools()` | Tools that have a ceiling |
+
 ### ChainVerificationResult
 
 Returned by `Authorizer.authorize_one()`, `verify_chain()`, and `check_chain()`. Provides full visibility into the delegation chain that was verified.
@@ -903,7 +971,7 @@ Exact("production")       # Only matches "production"
 Constrains numeric values to a range.
 
 > [!WARNING]
-> **Precision Limit**: Range uses 64-bit floats. Integers larger than 2^53 (9,007,199,254,740,992) will lose precision. Use strings for Snowflake IDs.
+> **Precision Limit**: Range stores its bounds as 64-bit floats, so a bound larger than 2^53 (9,007,199,254,740,992) may not be exactly the number you wrote. An integer argument is compared with the stored bound exactly. Use strings for Snowflake IDs.
 
 ```python
 Range(min=0, max=100)     # 0 <= value <= 100
@@ -1822,104 +1890,114 @@ tenuo --help
 
 ### `tenuo init`
 
-Initialize a new Tenuo project for local development. Generates a root key and config file.
+Create the local workspace in `~/.tenuo` (or `TENUO_HOME`, or `--home PATH`). With `--dev` it also creates issuer, agent and approver keys, trusts the issuer and writes an empty signed revocation list. It refuses an existing directory and never writes keys into your project.
 
 > **For local development.** Root keys (issuer keys) grant unlimited authority. In production, protect them with a secrets manager (Vault, K8s Secrets, cloud KMS).
 
 ```bash
-$ tenuo init
-Initializing Tenuo project (development mode)...
-Received root_key (ed25519) -> .env
-Created tenuo_config.py with sensible defaults
-
-Ready! Next steps:
-   tenuo mint --tool read_file --ttl 1h   # Create a test warrant
-   tenuo decode <warrant>                 # Inspect it
+$ tenuo init --dev
+$ tenuo template new --out orders.yaml
+$ tenuo warrant issue --template orders.yaml --holder agent
 ```
 
-### `tenuo mint`
+See [Local workspace](local-cli.md) for `key`, `trust`, `revocations`, `template` and `warrant`.
 
-Create a test warrant. Uses `TENUO_ROOT_KEY` from environment (set by `tenuo init`).
+### `tenuo warrant show`
+
+Print what a warrant says: holder, issuer, expiry, tools and argument limits.
 
 ```bash
-tenuo mint --tool <TOOL> [--tool <TOOL>...] [--ttl <TTL>]
+tenuo warrant show <warrant-or-path>
 ```
 
-| Flag | Description |
-|------|-------------|
-| `--tool`, `-t` | Tool to authorize (repeatable, required) |
-| `--ttl` | Time-to-live (default: `1h`). Examples: `1h`, `30m`, `300s` |
+The warrant is given as a path to a warrant file, as base64, or as `--id ID`
+for one stored in the workspace. Add `--json` for one JSON object.
 
-### `tenuo decode`
+### `tenuo warrant check`
 
-Decode and inspect a warrant or warrant stack. Auto-detects whether the input is a single warrant or a multi-warrant chain.
+Say whether a warrant allows one tool call, without running the tool.
 
 ```bash
-tenuo decode <warrant_base64>
-```
-
-**Output:**
-```
-Warrant ID: wrt_abc123
-Issuer: pk_xyz...
-Holder: pk_abc...
-Tools: ["search", "read_file"]
-TTL: 3600s (59m remaining)
-Constraints:
-  read_file.path: Pattern("/data/*")
-```
-
-### `tenuo validate`
-
-Check if a tool call would be authorized by a warrant.
-
-```bash
-tenuo validate <WARRANT> --tool <TOOL> [--args <JSON>]
+tenuo warrant check <warrant-or-path> --tool <TOOL> [--args <JSON>]
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--tool`, `-t` | Tool name to check (required) |
-| `--args`, `-a` | Tool arguments as JSON (default: `{}`) |
+| `--args`, `-a` | Tool arguments as a JSON object (default: `{}`) |
 
-Exit codes: `0` = authorized, `1` = denied or error.
+It checks expiry, the tool and its argument limits and, when a workspace
+exists, trust and revocations. A call that would need an approval is reported
+as `approval: required`. A chain is checked against its last warrant. Proof of
+possession is not checked.
+
+Exit codes: `0` = allowed, `3` = refused (the reason is printed), `1` = error.
+
+### `tenuo warrant revoke`
+
+Add a warrant to the workspace's signed revocation list.
+
+```bash
+tenuo warrant revoke <warrant-or-path>
+tenuo warrant revoke --id <ID>
+```
+
+See [Local workspace](local-cli.md) for `warrant issue`, `verify`, `review`,
+`reissue` and `list`.
+
+> `tenuo decode` and `tenuo validate` still run, as `tenuo warrant show` and
+> `tenuo warrant check`. `tenuo mint`, `tenuo constrain` and `tenuo helper` were
+> removed: issue from a YAML template with `tenuo warrant issue`.
 
 ### `tenuo discover`
 
-Analyze audit logs and generate capability definitions. Useful for migrating existing systems to Tenuo.
+Draft a YAML warrant template from recorded tool calls. Useful for moving an existing system to Tenuo.
 
 ```bash
-tenuo discover --input <LOG_FILE> [--output FILE] [--format yaml|python]
+tenuo discover --input <LOG_FILE> [--output FILE] [--format template|python|yaml]
 ```
 
 **How it works:**
 
-1. Deploy your app with `mode="audit"` (logs tool calls but does not block)
+1. Deploy your app with `mode="observe"` (logs tool calls but does not block)
 2. Run the app normally for a period
-3. Use `discover` to analyze logs and generate minimal capabilities
-4. Review and refine the generated capabilities
-5. Switch to `mode="enforce"`
+3. Use `discover` to draft a template that covers the recorded calls
+4. Review and tighten the template
+5. Issue a warrant from it and switch to `mode="enforce"`
 
-**Example Output (YAML):**
+```bash
+tenuo discover --input audit.log --output task.yaml
+tenuo template validate --file task.yaml
+tenuo warrant issue --template task.yaml --holder agent
+```
 
 ```yaml
+version: 2
+name: discovered
+ttl: 30m
 capabilities:
-  search:
-    query: Pattern("*")
   read_file:
-    path: OneOf(["/data/reports/*", "/data/docs/*"])
-  query:
-    table: OneOf(["users", "products"])
-    operation: Exact("SELECT")
+    path: {subpath: /data/reports}
+  refund:
+    amount_cents: 500..4200
+    order_id: A-1001
 ```
+
+One value is matched exactly, a few strings become a list, paths under one directory become a `subpath`, and several numbers become a range. Only a shared absolute directory is generalised, and only when it contains every recorded path; relative paths and a shared word such as `customer-` stay an exact list. Arguments a template cannot pin are left as `any`; tighten them before issuing. An argument missing from some recorded calls is marked `optional`, so the warrant allows calls with and without it. See [Local workspace](local-cli.md).
+
+`--format python` writes the same findings as builder code. `--format yaml` writes the older capability list, which no command reads.
 
 ### `tenuo receipt verify`
 
 Verify one signed authorization receipt and describe what it establishes.
 
 ```bash
-tenuo receipt verify <receipt-or-path> [--root HEX] [--authorizer HEX] [--args JSON]
+tenuo receipt verify <receipt-or-path> [--root KEY] [--authorizer KEY] [--args JSON]
 ```
+
+The receipt is given as hex or base64, as one line of a receipts file, or as a
+path to a file holding either. A key is given as hex, base64 or a path to a
+`.pub` file.
 
 ### `tenuo receipt chain`
 
@@ -1927,7 +2005,7 @@ Walk a JSONL receipt stream (as written by `FileReceiptSink` / `JournalEmitter`)
 and report missing links.
 
 ```bash
-tenuo receipt chain receipts.jsonl [--authorizer HEX] [--verbose]
+tenuo receipt chain receipts.jsonl [--authorizer KEY] [--verbose]
 ```
 
 ### `tenuo extract`

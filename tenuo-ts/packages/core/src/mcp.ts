@@ -11,8 +11,9 @@ import type {
 } from "./api.ts";
 import { AuthorizationDeniedError, TenuoConfigurationError, TenuoError } from "./errors.ts";
 import { collectReceipt, emitIsolatedReceipt } from "./receipts.ts";
+import { admitNonce, consumeApprovals, snapshotApprovals } from "./replay.ts";
 import { nativeSession, type Session } from "./session.ts";
-import type { WasmContext, WasmDecision } from "./wasm.ts";
+import { loadWasm, type WasmContext, type WasmDecision } from "./wasm.ts";
 
 export type Decide = (decision: WasmDecision, tool: string, native?: object, args?: Record<string, unknown>) => void;
 
@@ -87,6 +88,7 @@ export async function verifyPresented(
       `${label} needs { warrant, signature } from tenuo.present() or tenuo.mcp.attach()`,
     );
   }
+  const approvals = snapshotApprovals(envelope.approvals);
   // Capture once: replay admission and receipt callbacks may yield or mutate
   // the caller's object. Execution must use the exact snapshot verified here.
   const snapshot = captureArguments(args);
@@ -95,15 +97,25 @@ export async function verifyPresented(
     name,
     snapshot.json,
     envelope.signature,
-    envelope.approvals,
+    approvals,
     options?.allow,
     options?.requestId,
+    options?.defaults === undefined ? undefined : serializeDefaults(options.defaults),
   );
   // Rust already signed this envelope. Emit before the nonce store can
   // refuse a replay — otherwise an attacker leaves no audit artifact.
   emitReceipt(options?.onReceipt, decision.receipt, undefined, host);
   if (decision.outcome === "allow") {
     await admitPop(options?.nonceStore, envelope.signature, options?.onNonceStoreError);
+    // A fresh PoP over the same approvals is a new token; consume the
+    // approvals themselves so a nonce store makes them one-use here too.
+    await consumeApprovals(
+      options?.nonceStore,
+      approvals,
+      receiptRequestHash(decision.receipt),
+      name,
+      options?.onNonceStoreError,
+    );
   }
   decide(decision, name);
   // Run the host parse of the JSON text the proof covers. The raw host
@@ -145,6 +157,7 @@ export function createMcp(context: WasmContext, decide: Decide, host?: object): 
       }
       return async (args, extra) => {
         const authorized = await mcp.verify(name, args, extra?._meta ?? extra?.meta, {
+          ...(policy?.defaults !== undefined ? { defaults: policy.defaults } : {}),
           ...(policy?.allow !== undefined ? { allow: policy.allow } : {}),
           ...(policy?.onReceipt !== undefined ? { onReceipt: policy.onReceipt } : {}),
           ...(policy?.nonceStore !== undefined ? { nonceStore: policy.nonceStore } : {}),
@@ -159,6 +172,59 @@ export function createMcp(context: WasmContext, decide: Decide, host?: object): 
     },
   };
   return mcp;
+}
+
+// Defaults must be concrete JSON values: JSON.stringify must not silently drop
+// a computed/undefined default or turn a non-finite number into null.
+function serializeDefaults(defaults: Readonly<Record<string, unknown>>): string {
+  const seen = new Set<object>();
+  function serialize(value: unknown, depth: number): string {
+    if (value === null || typeof value === "string" || typeof value === "boolean"
+        || (typeof value === "number" && Number.isFinite(value))) return JSON.stringify(value);
+    const array = Array.isArray(value);
+    if (typeof value !== "object" || depth > 32 || seen.has(value)
+        || (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)
+          && Object.getPrototypeOf(value) !== null)
+        || "toJSON" in value) {
+      throw new TenuoConfigurationError("tool defaults must be concrete JSON values; send computed defaults explicitly");
+    }
+    seen.add(value);
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    for (const key of Reflect.ownKeys(descriptors)) {
+      const descriptor = Reflect.get(descriptors, key) as PropertyDescriptor;
+      if (typeof key !== "string" || !("value" in descriptor)
+          || (!descriptor.enumerable && !(array && key === "length"))) {
+        throw new TenuoConfigurationError("tool defaults must contain only enumerable data properties");
+      }
+    }
+    // Serialize descriptor values directly. Never re-read the original object
+    // or let JSON.stringify invoke an accessor or serialization hook on it.
+    let text: string;
+    if (array) {
+      const length = descriptors.length!.value as number;
+      if (Object.keys(descriptors).length !== length + 1) {
+        throw new TenuoConfigurationError("tool defaults must contain dense JSON arrays");
+      }
+      const items: string[] = [];
+      for (let index = 0; index < length; index++) {
+        const descriptor = descriptors[String(index)];
+        if (descriptor === undefined) {
+          throw new TenuoConfigurationError("tool defaults must contain dense JSON arrays");
+        }
+        items.push(serialize(descriptor.value, depth + 1));
+      }
+      text = `[${items.join(",")}]`;
+    } else {
+      text = `{${Object.entries(descriptors).map(([key, descriptor]) =>
+        `${JSON.stringify(key)}:${serialize(descriptor.value, depth + 1)}`).join(",")}}`;
+    }
+    seen.delete(value);
+    return text;
+  }
+  if (defaults === null || typeof defaults !== "object" || Array.isArray(defaults)) {
+    throw new TenuoConfigurationError("tool defaults must be a JSON object");
+  }
+  return serialize(defaults, 0);
 }
 
 /** A private immutable input snapshot, not an authorization token. */
@@ -212,15 +278,15 @@ function tenuoEnvelope(
   return presentedEnvelope(block);
 }
 
-const HANDLER_POLICY_KEYS = new Set(["allow", "onReceipt", "nonceStore", "onNonceStoreError"]);
+const HANDLER_POLICY_KEYS = new Set(["defaults", "allow", "onReceipt", "nonceStore", "onNonceStoreError"]);
 const VERIFY_OPTION_KEYS = new Set([
+  "defaults",
   "allow",
   "onReceipt",
   "nonceStore",
   "onNonceStoreError",
   "requestId",
 ]);
-const REPLAY_STORE_UNAVAILABLE = "Replay store unavailable";
 const ATTACH_OPTION_KEYS = new Set(["approvals", "onReceipt", "requestId"]);
 function assertKnownKeys(value: object, known: ReadonlySet<string>, label: string): void {
   const unknown = Object.keys(value).filter((key) => !known.has(key));
@@ -248,75 +314,45 @@ function isHandlerPolicy(value: unknown): value is McpHandlerPolicy {
   const hasReceipt = "onReceipt" in record && typeof record.onReceipt === "function";
   const hasNonce = "nonceStore" in record && record.nonceStore !== null && typeof record.nonceStore === "object";
   const hasStoreError = "onNonceStoreError" in record && typeof record.onNonceStoreError === "function";
-  return keys.length === 0 || hasAllow || hasReceipt || hasNonce || hasStoreError;
+  return keys.includes("defaults") || keys.length === 0 || hasAllow || hasReceipt || hasNonce || hasStoreError;
 }
 
-async function admitPop(
-  store: { checkAndRecord(popSignature: string): boolean | Promise<boolean> } | undefined,
+function admitPop(
+  store: McpVerifyOptions["nonceStore"],
   signature: string,
   onNonceStoreError?: (error: unknown) => void | Promise<void>,
 ): Promise<void> {
   if (store === undefined) {
-    return;
+    return Promise.resolve();
   }
-  let admitted: boolean | Promise<boolean>;
+  let canonical: string;
   try {
-    admitted = store.checkAndRecord(signature);
-  } catch (error) {
-    throw replayStoreUnavailable(error, onNonceStoreError);
-  }
-  if (isThenable(admitted)) {
-    try {
-      admitted = await admitted;
-    } catch (error) {
-      throw replayStoreUnavailable(error, onNonceStoreError);
-    }
-  }
-  if (typeof admitted !== "boolean") {
-    throw replayStoreUnavailable(
-      new TenuoConfigurationError("NonceStore.checkAndRecord() must return boolean or Promise<boolean>"),
-      onNonceStoreError,
+    canonical = `tenuo-pop-v1:${loadWasm().sdkCanonicalMetaSignature(signature)}`;
+  } catch (cause) {
+    const error = new TenuoConfigurationError(
+      "could not canonicalize an authorized proof for replay protection",
     );
-  }
-  if (!admitted) {
-    throw new AuthorizationDeniedError(
-      "TENUO_INVALID_POP",
-      "PoP replay detected — this exact authorization token was already consumed.",
-    );
-  }
-}
-
-function replayStoreUnavailable(
-  cause: unknown,
-  onNonceStoreError?: (error: unknown) => void | Promise<void>,
-): TenuoConfigurationError {
-  emitIsolated(onNonceStoreError, cause);
-  const error = new TenuoConfigurationError(REPLAY_STORE_UNAVAILABLE);
-  if (cause !== undefined) {
     error.cause = cause;
+    return Promise.reject(error);
   }
-  return error;
+  return admitNonce(store, canonical, onNonceStoreError, () =>
+    new AuthorizationDeniedError(
+      "TENUO_INVALID_POP",
+      "PoP replay detected — this authorization token was already consumed.",
+    ),
+  );
 }
 
-function emitIsolated(
-  hook: ((error: unknown) => void | Promise<void>) | undefined,
-  error: unknown,
-): void {
-  if (hook === undefined) {
-    return;
+/** The request hash core wrote into the decision receipt, when there is one. */
+function receiptRequestHash(receipt: string | undefined): string | undefined {
+  if (receipt === undefined) {
+    return undefined;
   }
   try {
-    const result = hook(error);
-    if (isThenable(result)) {
-      void Promise.resolve(result).catch(() => undefined);
-    }
+    return loadWasm().sdkVerifyReceipt(receipt).request_hash;
   } catch {
-    // Isolated — must not change the public error.
+    return undefined;
   }
-}
-
-function isThenable(value: unknown): value is Promise<boolean> {
-  return value !== null && typeof value === "object" && "then" in value && typeof value.then === "function";
 }
 
 function emitReceipt(

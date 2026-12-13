@@ -282,6 +282,37 @@ Tenuo binds authority to tasks, verifies warrants locally, requires proof-of-pos
 
 **Identity is long-lived; authority is short-lived and task-scoped.**
 
+### Signed application metadata
+
+Python builders can carry opaque, signed metadata without inventing tool names:
+
+```python
+root = (Warrant.mint_builder()
+    .capability("read_file", {"path": Subpath("/reports")})
+    .holder(agent_key.public_key)
+    .extension("example.subject", b"guest-42")
+    .ttl(300)
+    .mint(issuer_key))
+child = (root.grant_builder()
+    .capability("read_file", {"path": Subpath("/reports/public")})
+    .extension("example.subject", b"guest-43")
+    .ttl(60)
+    .grant(agent_key))
+assert child.extensions()["example.subject"] == b"guest-43"
+```
+
+Extensions are signed, not encrypted; do not put secrets in metadata.
+Use `<integration>.<name>` keys and `bytes` values. Repeated keys replace the
+builder's previous value. Custom metadata is not inherited automatically; a
+child's metadata is signed by its issuer, not endorsed by the root. Extensions
+never grant tools, bypass constraints, or establish identity on their own.
+Verify the warrant chain before relying on a signer's metadata and define any
+application meaning separately. The `tenuo.*` namespace is reserved: use
+`approval_gates()` for approval policy. Core size limits still apply (64 keys,
+255 UTF-8 bytes per key, 8 KiB per value). The complete encoded warrant must
+also fit within 64 KiB, including CBOR overhead, capabilities, and the signed
+envelope. Builders reject oversized warrants before returning them.
+
 ## Next Steps
 
 - [Quick Start](./quickstart): Installation, first warrant, choosing your integration

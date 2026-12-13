@@ -10,6 +10,8 @@ Read this reference before declaring an integration secure or production-ready. 
 
 **Mistaking an export change for removal.** Test the original defining module and effect method, including direct construction of an effect client. Removing a package re-export or naming a singleton `_private` leaves ordinary direct access available in languages such as Python. Encapsulate the implementation behind the verified path or guard the original effect method itself; do not count a disclaimer as closing that path.
 
+**Guarding the effect with a token any caller can create.** A sentinel, seal, or verified wrapper that the effect method checks is only as private as the code that produces it. A module-level sentinel or an underscore factory can be imported like any other name, so the guarded method still runs for a caller that never verified. Keep the effect, and whatever admits a call to it, inside the enforcement component, and test that helper as a bypass route.
+
 **Verifying after the effect.** Logging, callbacks, or post-tool hooks cannot prevent an action that already ran. The verifier must complete successfully before the first irreversible operation.
 
 **Failing open through framework behavior.** Exceptions, timeouts, retries, streaming fallbacks, and optional middleware can skip a check. Test each framework path and map denial to a terminal outcome.
@@ -44,7 +46,7 @@ Read this reference before declaring an integration secure or production-ready. 
 
 **Giving the caller control of verification time.** An execution API that accepts an arbitrary `now` or `as_of` can make expired authority appear valid. Keep clocks in trusted verifier configuration; isolate deterministic test hooks from the production callable surface.
 
-**Accepting any error as a denial proof.** A missing holder key or malformed fixture can reject both valid and invalid delegations. Establish a working positive control with the same signer and transport, then vary the disputed policy property and assert the expected rejection. Caller-side `present` failures are not evidence that the receiving verifier denies the same input.
+**Accepting any error as a denial proof.** A missing holder key or malformed fixture can reject both valid and invalid delegations. Establish a working positive control with the same signer and transport, then vary the disputed policy property and assert the expected rejection. Caller-side `present` failures are not evidence that the receiving verifier denies the same input. Nor is a proof-mismatch denial evidence that a constraint is enforced: a proof reused for different arguments can be rejected for the proof alone.
 
 **Equating PoP with replay prevention.** PoP binds a presentation to a holder and request. Rejecting a repeated presentation requires atomic nonce consumption; preventing duplicate effects requires idempotency or transactional deduplication.
 

@@ -15,7 +15,15 @@ pytest.importorskip("nexusrpc")
 import nexusrpc  # noqa: E402
 import tenuo  # noqa: F401, E402 - installs Warrant.mint_builder()
 from tenuo.approval import ApprovalRequest, sign_approval  # noqa: E402
-from tenuo_core import Exact, Range, SigningKey, Warrant, py_compute_request_hash  # noqa: E402
+from tenuo_core import (  # noqa: E402
+    Exact,
+    Range,
+    SigningKey,
+    Warrant,
+    decode_warrant_stack_base64,
+    encode_warrant_stack,
+    py_compute_request_hash,
+)
 
 from tenuo.temporal._config import TenuoPluginConfig  # noqa: E402
 from tenuo.temporal._client import TenuoClientInterceptor  # noqa: E402
@@ -25,6 +33,7 @@ from tenuo.temporal._interceptors import (  # noqa: E402
 )
 from tenuo.temporal._constants import (  # noqa: E402
     TENUO_ARG_KEYS_HEADER,
+    TENUO_CHAIN_HEADER,
     TENUO_KEY_ID_HEADER,
 )
 from tenuo.temporal._dedup import _default_pop_dedup_store, _pop_dedup_cache  # noqa: E402
@@ -111,7 +120,7 @@ class RecordingControlPlane:
             "request_id": request_id,
             "warrant_stack_override": warrant_stack_override,
         }
-        if result.allowed:
+        if result.allowed and not getattr(result, "observed", False):
             self.allow_events.append(event)
         else:
             self.deny_events.append(event)
@@ -360,6 +369,60 @@ def test_verify_nexus_operation_emits_control_plane_allow(
         "order_id": "ord_123",
         "amount_cents": 2500,
     }
+
+
+def test_verify_nexus_operation_preserves_observed_denial_context(
+    nexus_keys: tuple[Any, Any],
+    nexus_warrant: Any,
+) -> None:
+    from tenuo.config import configure, reset_config
+
+    root_key, agent_key = nexus_keys
+    denied_input = RefundInput("ord_999", 2500)
+    control_plane = RecordingControlPlane()
+    audit_events = []
+    ctx = SimpleNamespace(
+        request_id="req-observed-denial",
+        service="BillingService",
+        operation="refund",
+        headers=tenuo_nexus_headers(
+            nexus_warrant,
+            "agent-key",
+            agent_key,
+            endpoint="billing-prod",
+            service="BillingService",
+            operation="refund",
+            input=denied_input,
+        ),
+    )
+    config = TenuoPluginConfig(
+        key_resolver=StaticResolver(agent_key),
+        trusted_roots=[root_key.public_key],
+        control_plane=control_plane,
+        audit_callback=audit_events.append,
+    )
+
+    configure(trusted_roots=[root_key.public_key], mode="observe")
+    try:
+        verified = verify_nexus_operation(
+            ctx, denied_input, config, endpoint="billing-prod"
+        )
+    finally:
+        reset_config()
+
+    assert verified.to_bytes() == nexus_warrant.to_bytes()
+    assert control_plane.allow_events == []
+    [entry] = control_plane.deny_events
+    assert entry["chain_result"] is None
+    assert entry["result"].allowed and entry["result"].observed
+    assert entry["result"].error_type == "constraint_violation"
+    assert entry["result"].denial_reason
+    assert entry["result"].arguments == {
+        "order_id": "[REDACTED]",
+        "amount_cents": "[REDACTED]",
+    }
+    assert audit_events[-1].decision == "DENY"
+    assert audit_events[-1].denial_reason == entry["result"].denial_reason
 
 
 def test_verify_nexus_operation_control_plane_failure_does_not_deny_allow(
@@ -1304,6 +1367,90 @@ async def test_tenuo_execute_nexus_operation_merges_headers_and_calls_client(
     )
     verified = verify_nexus_operation(ctx, input, config, endpoint="billing-prod")
     assert verified.to_bytes() == nexus_warrant.to_bytes()
+
+
+def _delegated_nexus_chain(root_key: Any, orch_key: Any, agent_key: Any) -> tuple[Any, Any]:
+    root = (
+        Warrant.mint_builder()
+        .holder(orch_key.public_key)
+        .capability(
+            nexus_tool_name("billing-prod", "refund", service="BillingService"),
+            order_id=Exact("ord_123"),
+            amount_cents=Range(0, 5000),
+        )
+        .ttl(3600)
+        .mint(root_key)
+    )
+    leaf = (
+        root.grant_builder()
+        .holder(agent_key.public_key)
+        .capability(
+            nexus_tool_name("billing-prod", "refund", service="BillingService"),
+            order_id=Exact("ord_123"),
+            amount_cents=Range(0, 5000),
+        )
+        .ttl(1800)
+        .grant(orch_key)
+    )
+    return root, leaf
+
+
+async def test_tenuo_execute_nexus_operation_forwards_delegated_workflow_chain(
+    monkeypatch: pytest.MonkeyPatch,
+    nexus_keys: tuple[Any, Any],
+) -> None:
+    root_key, agent_key = nexus_keys
+    root, leaf = _delegated_nexus_chain(root_key, SigningKey.generate(), agent_key)
+    run_key = "run-nexus-delegated"
+    config = TenuoPluginConfig(
+        key_resolver=StaticResolver(agent_key),
+        trusted_roots=[root_key.public_key],
+    )
+    workflow_headers = tenuo_headers(leaf, "agent-key")
+    workflow_headers[TENUO_CHAIN_HEADER] = encode_warrant_stack([root, leaf]).encode("utf-8")
+    with _store_lock:
+        _workflow_headers_store[run_key] = workflow_headers
+        _workflow_config_store[run_key] = config
+    monkeypatch.setattr("tenuo.temporal._nexus._current_run_key", lambda: run_key)
+
+    client = FakeNexusClient()
+    input = RefundInput("ord_123", 2500)
+    await tenuo_execute_nexus_operation(client, "refund", input)
+
+    assert client.execute_call is not None
+    headers = client.execute_call[2]["headers"]
+    sent_chain = decode_warrant_stack_base64(base64.b64decode(headers[TENUO_CHAIN_HEADER]).decode("utf-8"))
+    assert [w.to_bytes() for w in sent_chain] == [root.to_bytes(), leaf.to_bytes()]
+
+    ctx = SimpleNamespace(
+        request_id="req-default",
+        service="BillingService",
+        operation="refund",
+        headers=headers,
+    )
+    verified = verify_nexus_operation(ctx, input, config, endpoint="billing-prod")
+    assert verified.to_bytes() == leaf.to_bytes()
+
+
+async def test_tenuo_execute_nexus_operation_rejects_delegated_warrant_without_chain(
+    monkeypatch: pytest.MonkeyPatch,
+    nexus_keys: tuple[Any, Any],
+) -> None:
+    root_key, agent_key = nexus_keys
+    _root, leaf = _delegated_nexus_chain(root_key, SigningKey.generate(), agent_key)
+    run_key = "run-nexus-delegated-no-chain"
+    with _store_lock:
+        _workflow_headers_store[run_key] = tenuo_headers(leaf, "agent-key")
+        _workflow_config_store[run_key] = TenuoPluginConfig(
+            key_resolver=StaticResolver(agent_key),
+            trusted_roots=[root_key.public_key],
+        )
+    monkeypatch.setattr("tenuo.temporal._nexus._current_run_key", lambda: run_key)
+
+    client = FakeNexusClient()
+    with pytest.raises(TenuoContextError, match=TENUO_CHAIN_HEADER):
+        await tenuo_execute_nexus_operation(client, "refund", RefundInput("ord_123", 2500))
+    assert client.execute_call is None
 
 
 async def test_tenuo_nexus_operation_decorator_maps_denial_to_handler_error(
@@ -2329,3 +2476,648 @@ def test_bootstrap_nexus_workflow_requires_worker_config(
 
     with pytest.raises(TenuoContextError, match="requires TenuoWorkerInterceptor"):
         tenuo_bootstrap_nexus_workflow(envelope)
+
+
+def test_nexus_input_args_unwraps_temporal_raw_value() -> None:
+    import temporalio.api.common.v1
+    import temporalio.common
+    import temporalio.converter
+    from tenuo.temporal.exceptions import TenuoArgNormalizationError
+
+    pc = temporalio.converter.PayloadConverter.default
+
+    # Dataclass serialized into RawValue exposes top-level dataclass fields
+    rv_dc = temporalio.common.RawValue(pc.to_payload(RefundInput("ord_123", 2500)))
+    assert nexus_input_args(rv_dc) == {
+        "order_id": "ord_123",
+        "amount_cents": 2500,
+    }
+
+    # Dict serialized into RawValue exposes top-level dict keys
+    rv_dict = temporalio.common.RawValue(
+        pc.to_payload({"city": "Boston", "units": "metric"})
+    )
+    assert nexus_input_args(rv_dict) == {
+        "city": "Boston",
+        "units": "metric",
+    }
+
+    # Primitive serialized into RawValue wraps as {"input": value}
+    rv_str = temporalio.common.RawValue(pc.to_payload("hello"))
+    assert nexus_input_args(rv_str) == {"input": "hello"}
+
+    # Empty Payload in RawValue normalizes to {"input": None}
+    rv_empty = temporalio.common.RawValue(temporalio.api.common.v1.Payload())
+    assert nexus_input_args(rv_empty) == {"input": None}
+
+    # Corrupt/unknown Payload encoding fails closed with TenuoArgNormalizationError
+    bad_payload = temporalio.api.common.v1.Payload(
+        metadata={"encoding": b"unknown/invalid"},
+        data=b"\xff\xfe",
+    )
+    with pytest.raises(TenuoArgNormalizationError, match="RawValue"):
+        nexus_input_args(temporalio.common.RawValue(bad_payload))
+
+
+async def test_dynamic_nexus_operation_raw_value_authorized_end_to_end(
+    nexus_keys: tuple[Any, Any],
+    nexus_warrant: Any,
+) -> None:
+    import temporalio.common
+    import temporalio.converter
+
+    root_key, agent_key = nexus_keys
+    caller_input = RefundInput("ord_123", 2500)
+    headers = tenuo_nexus_headers(
+        nexus_warrant,
+        "agent-key",
+        agent_key,
+        endpoint="billing-prod",
+        service="BillingService",
+        operation="refund",
+        input=caller_input,
+    )
+    raw_value_input = temporalio.common.RawValue(
+        temporalio.converter.PayloadConverter.default.to_payload(caller_input)
+    )
+    ctx = SimpleNamespace(
+        request_id="req-dynamic-raw-value",
+        service="BillingService",
+        operation="refund",
+        headers=headers,
+    )
+    config = TenuoPluginConfig(
+        key_resolver=StaticResolver(agent_key),
+        trusted_roots=[root_key.public_key],
+        nexus_endpoint="billing-prod",
+    )
+
+    class DynamicService:
+        @tenuo_nexus_operation(config, endpoint="billing-prod")
+        async def forward(self, handler_ctx: Any, input: Any) -> str:
+            decoded = temporalio.converter.PayloadConverter.default.from_payload(
+                input.payload
+            )
+            return f"{handler_ctx.operation}:{decoded['order_id']}:{decoded['amount_cents']}"
+
+    service = DynamicService()
+
+    class _Next:
+        async def execute_nexus_operation_start(self, inbound_input: Any) -> Any:
+            return await service.forward(inbound_input.ctx, inbound_input.input)
+
+    inbound = TenuoNexusOperationInboundInterceptor(_Next(), config)
+    result = await inbound.execute_nexus_operation_start(
+        SimpleNamespace(ctx=ctx, input=raw_value_input)
+    )
+    assert result == "refund:ord_123:2500"
+
+
+async def test_temporal_operation_context_free_handler_supported(
+    nexus_keys: tuple[Any, Any],
+    nexus_warrant: Any,
+) -> None:
+    """Verify temporalio>=1.38 (self, client, input) and <=1.37 (self, ctx, client, input) shapes."""
+    root_key, agent_key = nexus_keys
+    input = RefundInput("ord_123", 2500)
+    headers = tenuo_nexus_headers(
+        nexus_warrant,
+        "agent-key",
+        agent_key,
+        endpoint="billing-prod",
+        service="BillingService",
+        operation="refund",
+        input=input,
+    )
+    ctx = SimpleNamespace(
+        request_id="req-temporal-op-138",
+        service="BillingService",
+        operation="refund",
+        headers=headers,
+    )
+    config = TenuoPluginConfig(
+        key_resolver=StaticResolver(agent_key),
+        trusted_roots=[root_key.public_key],
+        nexus_endpoint="billing-prod",
+    )
+
+    class FakeTemporalNexusClient:
+        client = object()
+
+        async def start_workflow(self, *args: Any, **kwargs: Any) -> str:
+            return "started"
+
+    fake_client = FakeTemporalNexusClient()
+
+    class TemporalOpService:
+        @tenuo_nexus_operation(config, endpoint="billing-prod")
+        async def refund(
+            self,
+            client: FakeTemporalNexusClient,
+            op_input: RefundInput,
+        ) -> str:
+            # Also verify verify_nexus_operation and tenuo_forward_nexus_authority
+            # work when passed ``client`` or ``None`` instead of ``ctx``.
+            w = verify_nexus_operation(
+                client,
+                op_input,
+                config,
+                endpoint="billing-prod",
+            )
+            env = tenuo_forward_nexus_authority(
+                None,
+                op_input,
+                config,
+                endpoint="billing-prod",
+                workflow_id="wf-forwarded-138",
+            )
+            assert w.id == nexus_warrant.id
+            assert env.target_workflow_id == "wf-forwarded-138"
+            return f"138:{op_input.order_id}"
+
+        @tenuo_nexus_operation(config, endpoint="billing-prod", operation="refund")
+        async def refund_legacy(
+            self,
+            op_ctx: Any,
+            client: FakeTemporalNexusClient,
+            op_input: RefundInput,
+        ) -> str:
+            return f"137:{op_ctx.operation}:{op_input.order_id}"
+
+    svc = TemporalOpService()
+
+    # 1. <=1.37 4-arg (self, ctx, client, input) works directly
+    assert await svc.refund_legacy(ctx, fake_client, input) == "137:refund:ord_123"
+
+    # 2. >=1.38 3-arg (self, client, input) works under TenuoNexusOperationInboundInterceptor
+    class _Next:
+        async def execute_nexus_operation_start(self, inbound_input: Any) -> Any:
+            return await svc.refund(fake_client, inbound_input.input)
+
+    inbound = TenuoNexusOperationInboundInterceptor(_Next(), config)
+    res = await inbound.execute_nexus_operation_start(
+        SimpleNamespace(ctx=ctx, input=input)
+    )
+    assert res == "138:ord_123"
+
+    # 3. Calling (self, client, input) outside any Nexus context fails closed
+    with pytest.raises(TenuoContextError, match="requires an active Temporal Nexus"):
+        await svc.refund(fake_client, input)
+
+
+def test_tenuo_nexus_headers_uses_workflow_clock_when_in_workflow(
+    monkeypatch: pytest.MonkeyPatch,
+    nexus_keys: tuple[Any, Any],
+    nexus_warrant: Any,
+) -> None:
+    from datetime import datetime, timezone
+
+    _, agent_key = nexus_keys
+    fixed_dt = datetime(2026, 12, 4, 12, 0, 0, tzinfo=timezone.utc)
+    called_workflow_now = False
+
+    def fake_now() -> datetime:
+        nonlocal called_workflow_now
+        called_workflow_now = True
+        return fixed_dt
+
+    monkeypatch.setattr("temporalio.workflow.now", fake_now)
+    headers = tenuo_nexus_headers(
+        nexus_warrant,
+        "agent-key",
+        agent_key,
+        endpoint="billing-prod",
+        service="BillingService",
+        operation="refund",
+        input=RefundInput("ord_123", 2500),
+    )
+    assert called_workflow_now is True
+    assert "x-tenuo-pop" in headers
+
+
+def test_nexus_input_args_pydantic_model_and_raw_value_parity(
+    nexus_keys: tuple[Any, Any],
+    nexus_warrant: Any,
+) -> None:
+    """Pydantic model inputs and their serialized RawValue payloads normalize to the same top-level args."""
+    pydantic = pytest.importorskip("pydantic")
+    import temporalio.common
+    import temporalio.converter
+    from tenuo.temporal.exceptions import TenuoArgNormalizationError
+
+    class RefundModel(pydantic.BaseModel):
+        order_id: str
+        amount_cents: int
+
+    model = RefundModel(order_id="ord_123", amount_cents=2500)
+    raw_payload = temporalio.converter.PayloadConverter.default.to_payload(
+        model.model_dump(mode="json")
+        if hasattr(model, "model_dump")
+        else model.dict()
+    )
+    raw_value = temporalio.common.RawValue(raw_payload)
+
+    assert nexus_input_args(model) == {
+        "order_id": "ord_123",
+        "amount_cents": 2500,
+    }
+    assert nexus_input_args(raw_value) == nexus_input_args(model)
+
+    root_key, agent_key = nexus_keys
+    headers = tenuo_nexus_headers(
+        nexus_warrant,
+        "agent-key",
+        agent_key,
+        endpoint="billing-prod",
+        service="BillingService",
+        operation="refund",
+        input=model,
+    )
+    ctx = SimpleNamespace(
+        request_id="req-pydantic-raw-value",
+        service="BillingService",
+        operation="refund",
+        headers=headers,
+    )
+    config = TenuoPluginConfig(
+        key_resolver=StaticResolver(agent_key),
+        trusted_roots=[root_key.public_key],
+        nexus_endpoint="billing-prod",
+    )
+    verified = verify_nexus_operation(
+        ctx,
+        raw_value,
+        config,
+        endpoint="billing-prod",
+    )
+    assert verified.id == nexus_warrant.id
+
+    if hasattr(pydantic, "Field"):
+
+        class UnsignableModel(pydantic.BaseModel):
+            order_id: str
+            hidden: str = pydantic.Field(default="secret", exclude=True)
+
+        with pytest.raises(TenuoArgNormalizationError):
+            nexus_input_args(UnsignableModel(order_id="ord_123"))
+
+
+async def test_dynamic_nexus_operation_lazy_value_via_nexusrpc_handler_dispatch(
+    nexus_keys: tuple[Any, Any],
+    nexus_warrant: Any,
+) -> None:
+    """Generic dynamic Nexus handlers receiving nexusrpc.LazyValue verify and still consume input."""
+    import inspect
+    import json
+    import nexusrpc
+    import nexusrpc.handler
+
+    root_key, agent_key = nexus_keys
+    caller_input = RefundInput("ord_123", 2500)
+    headers = tenuo_nexus_headers(
+        nexus_warrant,
+        "agent-key",
+        agent_key,
+        endpoint="billing-prod",
+        service="BillingService",
+        operation="refund",
+        input=caller_input,
+    )
+    config = TenuoPluginConfig(
+        key_resolver=StaticResolver(agent_key),
+        trusted_roots=[root_key.public_key],
+        nexus_endpoint="billing-prod",
+    )
+
+    class _JsonSerializer(nexusrpc.Serializer):
+        async def serialize(self, value: Any) -> nexusrpc.Content:
+            return nexusrpc.Content(
+                headers={"content-type": "application/json"},
+                data=json.dumps(value).encode("utf-8"),
+            )
+
+        async def deserialize(
+            self,
+            content: nexusrpc.Content,
+            as_type: Optional[type[Any]] = None,
+        ) -> Any:
+            decoded = json.loads(content.data.decode("utf-8"))
+            if as_type is RefundInput and isinstance(decoded, dict):
+                return RefundInput(**decoded)
+            return decoded
+
+    async def _one_shot_stream(payload: bytes):
+        yield payload
+
+    raw_bytes = json.dumps(
+        {"order_id": "ord_123", "amount_cents": 2500}
+    ).encode("utf-8")
+
+    class DynamicOpHandler(
+        nexusrpc.handler.OperationHandler[nexusrpc.LazyValue, str]
+    ):
+        @tenuo_nexus_operation(config, endpoint="billing-prod")
+        async def start(
+            self,
+            ctx: nexusrpc.handler.StartOperationContext,
+            input: nexusrpc.LazyValue,
+        ) -> nexusrpc.handler.StartOperationResultSync[str]:
+            consumed = await input.consume(as_type=RefundInput)
+            return nexusrpc.handler.StartOperationResultSync(
+                f"{ctx.operation}:{consumed.order_id}:{consumed.amount_cents}"
+            )
+
+        async def cancel(
+            self,
+            ctx: nexusrpc.handler.CancelOperationContext,
+            token: str,
+        ) -> None:
+            raise NotImplementedError
+
+    ctx = nexusrpc.handler.StartOperationContext(
+        service="BillingService",
+        operation="refund",
+        headers=headers,
+        request_id="req-lazy-value-dispatch",
+        task_cancellation=SimpleNamespace(),  # type: ignore[arg-type]
+    )
+
+    # 1. If nexus-rpc >= 1.6 supports @operation_handler(dynamic=True), dispatch via nexusrpc.handler.Handler
+    sig = inspect.signature(nexusrpc.handler.operation_handler)
+    if "dynamic" in sig.parameters:
+
+        @nexusrpc.handler.service_handler(name="BillingService")
+        class DynamicBillingService:
+            @nexusrpc.handler.operation_handler(dynamic=True)
+            def fallback(
+                self,
+            ) -> nexusrpc.handler.OperationHandler[nexusrpc.LazyValue, str]:
+                return DynamicOpHandler()
+
+        nexus_handler = nexusrpc.handler.Handler([DynamicBillingService()])
+        lazy_input = nexusrpc.LazyValue(
+            serializer=_JsonSerializer(),
+            headers={"content-type": "application/json"},
+            stream=_one_shot_stream(raw_bytes),
+        )
+        start_result = await nexus_handler.start_operation(ctx, lazy_input)
+        assert start_result.value == "refund:ord_123:2500"
+
+        # Also test @tenuo_nexus_operation decorating @operation_handler(dynamic=True) directly
+        class UnwrappedDynamicOpHandler(
+            nexusrpc.handler.OperationHandler[nexusrpc.LazyValue, str]
+        ):
+            async def start(
+                self,
+                op_ctx: nexusrpc.handler.StartOperationContext,
+                input: nexusrpc.LazyValue,
+            ) -> nexusrpc.handler.StartOperationResultSync[str]:
+                consumed = await input.consume(as_type=RefundInput)
+                return nexusrpc.handler.StartOperationResultSync(
+                    f"factory:{op_ctx.operation}:{consumed.order_id}:{consumed.amount_cents}"
+                )
+
+            async def cancel(
+                self,
+                op_ctx: nexusrpc.handler.CancelOperationContext,
+                token: str,
+            ) -> None:
+                raise NotImplementedError
+
+        @nexusrpc.handler.service_handler(name="BillingService")
+        class FactoryDecoratedDynamicBillingService:
+            @nexusrpc.handler.operation_handler(dynamic=True)
+            @tenuo_nexus_operation(config, endpoint="billing-prod")
+            def fallback(
+                self,
+            ) -> nexusrpc.handler.OperationHandler[nexusrpc.LazyValue, str]:
+                return UnwrappedDynamicOpHandler()
+
+        factory_handler = nexusrpc.handler.Handler(
+            [FactoryDecoratedDynamicBillingService()]
+        )
+        lazy_input_2 = nexusrpc.LazyValue(
+            serializer=_JsonSerializer(),
+            headers={"content-type": "application/json"},
+            stream=_one_shot_stream(raw_bytes),
+        )
+        factory_result = await factory_handler.start_operation(ctx, lazy_input_2)
+        assert factory_result.value == "factory:refund:ord_123:2500"
+
+    # 2. Also verify inbound interceptor (RawValue) -> handler (rewrapped LazyValue) flow
+    import temporalio.common
+    import temporalio.converter
+
+    raw_val = temporalio.common.RawValue(
+        temporalio.converter.PayloadConverter.default.to_payload(caller_input)
+    )
+    op_handler = DynamicOpHandler()
+
+    class _NextRewrappingLazyValue:
+        async def execute_nexus_operation_start(self, inbound_input: Any) -> Any:
+            rewrapped = nexusrpc.LazyValue(
+                serializer=_JsonSerializer(),
+                headers={"content-type": "application/json"},
+                stream=_one_shot_stream(inbound_input.input.payload.data),
+            )
+            res = await op_handler.start(inbound_input.ctx, rewrapped)
+            return res.value
+
+    inbound = TenuoNexusOperationInboundInterceptor(
+        _NextRewrappingLazyValue(), config
+    )
+    res_val = await inbound.execute_nexus_operation_start(
+        SimpleNamespace(ctx=ctx, input=raw_val)
+    )
+    assert res_val == "refund:ord_123:2500"
+
+
+def test_active_temporal_payload_converter_applies_nexus_serialization_context(
+    monkeypatch: pytest.MonkeyPatch,
+    nexus_keys: tuple[Any, Any],
+    nexus_warrant: Any,
+) -> None:
+    """When in a Nexus operation, RawValue decoding binds NexusSerializationContext on the converter."""
+    import temporalio.api.common.v1
+    import temporalio.common
+    import temporalio.converter
+
+    if not hasattr(temporalio.converter, "NexusSerializationContext"):
+        pytest.skip("NexusSerializationContext requires temporalio with Nexus context support")
+
+    root_key, agent_key = nexus_keys
+    seen_contexts: list[Any] = []
+
+    class _ContextAwarePayloadConverter(
+        temporalio.converter.PayloadConverter,
+        temporalio.converter.WithSerializationContext,
+    ):
+        def __init__(self, ctx: Any = None) -> None:
+            self._ctx = ctx
+
+        def with_context(
+            self, context: temporalio.converter.SerializationContext
+        ) -> "_ContextAwarePayloadConverter":
+            seen_contexts.append(context)
+            return _ContextAwarePayloadConverter(context)
+
+        def to_payloads(self, values: Any) -> list[temporalio.api.common.v1.Payload]:
+            return temporalio.converter.PayloadConverter.default.to_payloads(values)
+
+        def from_payloads(
+            self,
+            payloads: Any,
+            type_hints: Any = None,
+        ) -> list[Any]:
+            if not isinstance(
+                self._ctx, temporalio.converter.NexusSerializationContext
+            ):
+                raise RuntimeError("Missing NexusSerializationContext on converter")
+            if (
+                self._ctx.endpoint,
+                self._ctx.service,
+                self._ctx.operation,
+            ) != ("billing-prod", "BillingService", "refund"):
+                raise RuntimeError(f"Unexpected context: {self._ctx!r}")
+            return temporalio.converter.PayloadConverter.default.from_payloads(
+                payloads, type_hints=type_hints
+            )
+
+    dc = temporalio.converter.DataConverter(
+        payload_converter_class=_ContextAwarePayloadConverter
+    )
+    monkeypatch.setattr("temporalio.nexus.in_operation", lambda: True)
+    monkeypatch.setattr(
+        "temporalio.nexus.info",
+        lambda: SimpleNamespace(
+            endpoint="billing-prod",
+            namespace="default",
+            task_queue="nexus-q",
+        ),
+    )
+    monkeypatch.setattr(
+        "temporalio.nexus.client",
+        lambda: SimpleNamespace(data_converter=dc),
+    )
+
+    caller_input = RefundInput("ord_123", 2500)
+    headers = tenuo_nexus_headers(
+        nexus_warrant,
+        "agent-key",
+        agent_key,
+        endpoint="billing-prod",
+        service="BillingService",
+        operation="refund",
+        input=caller_input,
+    )
+    raw_val = temporalio.common.RawValue(
+        temporalio.converter.PayloadConverter.default.to_payload(caller_input)
+    )
+    ctx = SimpleNamespace(
+        request_id="req-nexus-ser-ctx",
+        service="BillingService",
+        operation="refund",
+        headers=headers,
+    )
+    config = TenuoPluginConfig(
+        key_resolver=StaticResolver(agent_key),
+        trusted_roots=[root_key.public_key],
+        nexus_endpoint="billing-prod",
+    )
+    warrant = verify_nexus_operation(
+        ctx,
+        raw_val,
+        config,
+        endpoint="billing-prod",
+    )
+    assert warrant.id == nexus_warrant.id
+    assert any(
+        isinstance(c, temporalio.converter.NexusSerializationContext)
+        and (c.endpoint, c.service, c.operation)
+        == ("billing-prod", "BillingService", "refund")
+        for c in seen_contexts
+    )
+
+
+def test_active_temporal_payload_converter_uses_activity_converter_when_in_activity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When in an activity, _normalize_args_for_pop uses activity.payload_converter() for RawValue."""
+    import temporalio.api.common.v1
+    import temporalio.common
+    import temporalio.converter
+    from tenuo.temporal._pop import _normalize_args_for_pop
+
+    used_activity_converter = False
+
+    class _CustomActivityConverter(temporalio.converter.PayloadConverter):
+        def to_payloads(self, values: Any) -> list[temporalio.api.common.v1.Payload]:
+            return temporalio.converter.PayloadConverter.default.to_payloads(values)
+
+        def from_payloads(
+            self,
+            payloads: Any,
+            type_hints: Any = None,
+        ) -> list[Any]:
+            nonlocal used_activity_converter
+            used_activity_converter = True
+            return temporalio.converter.PayloadConverter.default.from_payloads(
+                payloads, type_hints=type_hints
+            )
+
+    custom_converter = _CustomActivityConverter()
+    monkeypatch.setattr("temporalio.activity.in_activity", lambda: True)
+    monkeypatch.setattr(
+        "temporalio.activity.payload_converter", lambda: custom_converter
+    )
+
+    raw_val = temporalio.common.RawValue(
+        temporalio.converter.PayloadConverter.default.to_payload(
+            RefundInput("ord_123", 2500)
+        )
+    )
+    normalized = _normalize_args_for_pop({"payload": raw_val})
+    assert used_activity_converter is True
+    assert normalized == {
+        "payload": {"order_id": "ord_123", "amount_cents": 2500}
+    }
+
+
+def test_sync_nexus_input_args_lazy_value_multi_chunk_yielding_stream() -> None:
+    """Synchronous nexus_input_args() consumes a yielding multi-chunk LazyValue without losing chunks."""
+    import asyncio
+    import json
+    import nexusrpc
+
+    class _JsonSerializer(nexusrpc.Serializer):
+        async def serialize(self, value: Any) -> nexusrpc.Content:
+            return nexusrpc.Content(
+                headers={"content-type": "application/json"},
+                data=json.dumps(value).encode("utf-8"),
+            )
+
+        async def deserialize(
+            self,
+            content: nexusrpc.Content,
+            as_type: Optional[type[Any]] = None,
+        ) -> Any:
+            return json.loads(content.data.decode("utf-8"))
+
+    async def _yielding_multi_chunk_stream():
+        yield b'{"order_id": '
+        await asyncio.sleep(0)
+        yield b'"ord_123", "amount_cents": 2500}'
+
+    lazy_val = nexusrpc.LazyValue(
+        serializer=_JsonSerializer(),
+        headers={"content-type": "application/json"},
+        stream=_yielding_multi_chunk_stream(),
+    )
+    assert nexus_input_args(lazy_val) == {
+        "order_id": "ord_123",
+        "amount_cents": 2500,
+    }
+    assert asyncio.run(lazy_val.consume()) == {
+        "order_id": "ord_123",
+        "amount_cents": 2500,
+    }

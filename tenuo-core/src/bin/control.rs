@@ -25,6 +25,11 @@
 //!             secretKeyRef:
 //!               name: tenuo-root-key
 //!               key: secret_key
+//!         - name: TENUO_ENROLLMENT_TOKEN
+//!           valueFrom:
+//!             secretKeyRef:
+//!               name: tenuo-enrollment-token
+//!               key: token
 //!         ports:
 //!         - containerPort: 8080
 //! ```
@@ -123,12 +128,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tenuo::audit::set_global_logger(logger);
     eprintln!("Audit Logging: Enabled (stdout)");
 
-    // Generate or load Enrollment Token
-    let enrollment_token = std::env::var("TENUO_ENROLLMENT_TOKEN")
-        .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string());
-    println!("\n==================================================================");
-    println!(" ENROLLMENT TOKEN: {} ", enrollment_token);
-    println!("==================================================================\n");
+    // Load the enrollment token. A token given by the operator is never printed:
+    // anyone who can read the output could otherwise enroll.
+    let enrollment_token = match std::env::var("TENUO_ENROLLMENT_TOKEN") {
+        Ok(token) if !token.is_empty() => {
+            eprintln!("Enrollment token: set from TENUO_ENROLLMENT_TOKEN");
+            token
+        }
+        _ => {
+            #[cfg(not(debug_assertions))]
+            {
+                eprintln!("ERROR: TENUO_ENROLLMENT_TOKEN is required in production.");
+                eprintln!("       Generate with: openssl rand -hex 32");
+                eprintln!("       Provide it from a secret; it is not printed.");
+                std::process::exit(1);
+            }
+            #[cfg(debug_assertions)]
+            {
+                let token = uuid::Uuid::new_v4().to_string();
+                eprintln!("WARNING: No TENUO_ENROLLMENT_TOKEN set, generating one for development");
+                println!("\n==================================================================");
+                println!(" ENROLLMENT TOKEN: {} ", token);
+                println!("==================================================================\n");
+                token
+            }
+        }
+    };
 
     let state = Arc::new(RwLock::new(AppState {
         control_plane,

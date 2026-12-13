@@ -38,6 +38,12 @@ if sys.version_info >= (3, 14):
         ]
     )
 
+# The local workspace relies on POSIX file locking and key-file modes, and
+# refuses to update a workspace elsewhere. Skip the tests that create one on Windows.
+collect_ignore_glob: list[str] = []
+if sys.platform == "win32":
+    collect_ignore_glob.extend(["test_local_*.py", "adapters/test_local_*.py", "e2e/test_local_*.py"])
+
 
 def pytest_collection_modifyitems(config, items):
     pass

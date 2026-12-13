@@ -12,7 +12,7 @@ description: Signed, expiring authorization for Hermes Agent tool calls
 ```text
 ALLOW  read_file  path=/data/reports/q3.csv
 DENY   read_file  path=/opt/private/payroll.csv
-       Constraint 'path' not satisfied: value does not match constraint
+       Constraint 'path' not satisfied: value is not a path inside the allowed directory
 DENY   terminal   command=ls
        Tool 'terminal' is not authorized
 ```

@@ -14,9 +14,15 @@ Guidance for agents writing code with Tenuo:
 - Enforce at the effect boundary (where the tool actually runs), not only in the planner.
 - Use the SDK and framework adapters; do not reimplement warrant signing, attenuation, or verification.
 - Test both an allowed call and a denied call that is blocked before any side effect.
-- Default to enforce mode. For a controlled audit rollout, configure trusted roots explicitly and follow the [production guide](https://tenuo.ai/production-guide). Audit mode logs violations but does not block unauthorized actions. Switching modes with `configure(...)` replaces the configuration, so supply the trusted roots and any other required settings again.
+- Default to enforce mode. For a controlled rollout, use `mode="observe"` (`"audit"` and `"permissive"` are accepted aliases), configure trusted roots explicitly, and follow the [production guide](https://tenuo.ai/production-guide). Observe mode logs what would be denied but does not block unauthorized actions. Switching modes with `configure(...)` replaces the configuration, so supply the trusted roots and any other required settings again.
 
 ## Docs
+
+- [Local workspace](https://tenuo.ai/local-cli): Local identities, trust, signed revocation lists and diagnostics with `tenuo init --dev`. Issuer and approver private keys live in `~/.tenuo`, outside the project; scope agent file tools to the project with `subpath` so they can't reach them.
+- Local YAML templates and warrant requests use `tenuo.WarrantTemplate.load(path)`, the same parser as `tenuo template validate`. An unsigned request never grants authority; approval gates and keys become signed warrant claims.
+- `tenuo warrant issue` writes full native root-first warrant stacks; `show` decodes, `verify` checks current trust, expiry and revocation. Reissue creates a new ID; the previous warrant stays valid until expiry or revocation. Stored warrants are never implicitly attached to work.
+- LangChain/LangGraph: `TenuoTool.local(tool, warrant="~/.tenuo/agent.warrant")` reloads the warrant, trust and revocation files before each call, writes signed receipts, and fails closed. Use these protected tools in a LangGraph ToolNode; this is an in-process guardrail, not a sandbox.
+- MCP: `SecureMCPClient.local(warrant=..., command=..., args=...)` enforces and presents the workspace's warrant. `MCPVerifier.local(path=...)` needs only public trust/config/SRL data; use existing server middleware before dispatch. An optional separate verifier key signs server receipts.
 
 - [Quick Start](https://tenuo.ai/quickstart): Get started with Tenuo in 5 minutes
 - [Concepts](https://tenuo.ai/concepts): Why Tenuo, threat model, and core invariants

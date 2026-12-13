@@ -78,7 +78,7 @@ class TestGuardWrapper:
         def my_agent(state: Dict[str, Any]) -> Dict[str, Any]:
             return {"result": "done"}
 
-        wrapped = guard_node(my_agent)
+        wrapped = guard_node(my_agent, trusted_roots=[warrant.issuer])
 
         state = {"warrant": warrant}
         config = make_config(key_id)
@@ -94,7 +94,7 @@ class TestGuardWrapper:
             return {"result": "done"}
 
         # Explicit key_id in wrapper
-        wrapped = guard_node(my_agent, key_id=key_id)
+        wrapped = guard_node(my_agent, key_id=key_id, trusted_roots=[warrant.issuer])
 
         state = {"warrant": warrant}
         # No config needed - key_id is explicit
@@ -112,7 +112,7 @@ class TestGuardWrapper:
             received_bw = bound_warrant
             return {"result": "done"}
 
-        wrapped = guard_node(my_agent, inject_warrant=True)
+        wrapped = guard_node(my_agent, inject_warrant=True, trusted_roots=[warrant.issuer])
 
         state = {"warrant": warrant}
         config = make_config(key_id)
@@ -145,12 +145,36 @@ class TestGuardWrapper:
         def my_agent(state: Dict[str, Any]) -> Dict[str, Any]:
             return {"result": "done"}
 
-        wrapped = guard_node(my_agent)
+        wrapped = guard_node(my_agent, trusted_roots=[warrant.issuer])
 
         state = {"warrant": warrant}
         # No config - should use "default"
         result = wrapped(state)
         assert result == {"result": "done"}
+
+    def test_compiled_graph_passes_config_and_runtime(self, registry):
+        """Through compile().invoke(), the key comes from config and ``runtime`` still reaches the node."""
+        pytest.importorskip("langgraph.runtime")
+        from langgraph.graph import END, START, StateGraph
+        from langgraph.runtime import Runtime
+
+        warrant, key = Warrant.quick_mint(tools=["search"], ttl=3600)
+        registry.register("worker", key)  # deliberately no "default" key
+        seen = {}
+
+        def my_agent(state: MockState, runtime: Runtime) -> Dict[str, Any]:
+            seen["runtime"] = runtime
+            return {"result": "done"}
+
+        graph = StateGraph(MockState)
+        graph.add_node("node", guard_node(my_agent, trusted_roots=[warrant.issuer]))
+        graph.add_edge(START, "node")
+        graph.add_edge("node", END)
+
+        out = graph.compile().invoke({"warrant": warrant}, config=make_config("worker"))
+
+        assert out["result"] == "done"
+        assert isinstance(seen["runtime"], Runtime)
 
 
 class TestTenuoNode:
@@ -1416,7 +1440,7 @@ class TestLangGraphApproval:
         assert middleware._approval_handler is None
         assert middleware._approvals is None
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_toolnode_stores_approval_params(self, registry):
         """TenuoToolNode accepts and stores approval_handler."""
         try:
@@ -1557,7 +1581,7 @@ class TestMultiAgentDelegation:
     # D2 — Sub-agent's TenuoToolNode accepts delegated warrant
     # ------------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_D2_toolnode_accepts_attenuated_warrant(
         self, multi_agent_keys, registry, tool_node_tools
     ):
@@ -1607,7 +1631,7 @@ class TestMultiAgentDelegation:
     # D3 — Sub-agent cannot exceed delegated scope
     # ------------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_D3_subagent_cannot_exceed_scope(
         self, multi_agent_keys, registry, tool_node_tools
     ):
@@ -1664,7 +1688,7 @@ class TestMultiAgentDelegation:
     # D4 — Warrant flows through state to downstream TenuoToolNode
     # ------------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_D4_attenuated_warrant_in_state_enforced(
         self, multi_agent_keys, registry, tool_node_tools
     ):
@@ -1770,7 +1794,7 @@ class TestMultiAgentDelegation:
     # D6 — Three-level delegation chain
     # ------------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_D6_three_level_delegation_chain(self, registry, tool_node_tools):
         """D6: orchestrator → researcher → executor — each level narrows scope."""
         from langchain_core.messages import AIMessage
@@ -2060,7 +2084,7 @@ class TestDelegatedWarrantChain:
 
     # C1 ---------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_delegated_leaf_without_chain_is_denied(self, delegation, search_tool, caplog):
         """C1: the leaf alone does not chain to a trusted root."""
         node = self._node(search_tool, delegation["root_key"])
@@ -2071,7 +2095,7 @@ class TestDelegatedWarrantChain:
 
     # C2 ---------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_chain_in_state_authorizes_delegated_leaf(self, delegation, search_tool):
         """C2: presenting the parents makes the same call succeed."""
         node = self._node(search_tool, delegation["root_key"])
@@ -2084,7 +2108,7 @@ class TestDelegatedWarrantChain:
 
     # C3 ---------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_chain_accepts_base64_tokens(self, delegation, search_tool):
         """C3: state survives checkpoint serialization as base64 tokens."""
         node = self._node(search_tool, delegation["root_key"])
@@ -2099,7 +2123,7 @@ class TestDelegatedWarrantChain:
 
     # C4 ---------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_chain_not_linking_to_leaf_is_denied(self, delegation, search_tool, caplog):
         """C4: a sibling warrant from the same trusted root does not substitute."""
         sibling = Warrant.issue(
@@ -2118,7 +2142,7 @@ class TestDelegatedWarrantChain:
 
     # C5 ---------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     @pytest.mark.parametrize(
         "bad_chain",
         ["not-a-warrant-token", [42], ["not-valid-base64!!"], "a-bare-string"],
@@ -2138,7 +2162,7 @@ class TestDelegatedWarrantChain:
 
     # C6 ---------------------------------------------------------------
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_constructor_chain_applies_when_state_has_none(self, delegation, search_tool):
         """C6: graphs that cannot thread state can pin the chain at construction."""
         node = self._node(
@@ -2147,7 +2171,7 @@ class TestDelegatedWarrantChain:
         message = self._run(node, {"warrant": delegation["child"]})
         assert "Authorization denied" not in message.content
 
-    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="langgraph-prebuilt >= 1.0.2 required for TenuoToolNode (wrap_tool_call)")
     def test_empty_state_chain_falls_back_to_constructor(self, delegation, search_tool):
         """C6: a default-initialized empty field is 'no chain', not 'suppress'."""
         node = self._node(
@@ -2201,3 +2225,105 @@ class TestDelegatedWarrantChain:
         )
         assert not contained.allowed
         assert "not trusted" in (contained.denial_reason or "")
+
+    # C8 ---------------------------------------------------------------
+
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    def test_warrant_stack_token_in_state_authorizes(self, delegation, search_tool):
+        """C8: state["warrant"] may hold the whole chain as one WarrantStack token."""
+        from tenuo_core import encode_warrant_stack
+
+        node = self._node(search_tool, delegation["root_key"])
+        token = encode_warrant_stack([delegation["task"], delegation["child"]])
+        message = self._run(node, {"warrant": token})
+        assert "Authorization denied" not in message.content
+        assert "results: papers" in message.content
+
+    # C9 ---------------------------------------------------------------
+
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    def test_root_first_list_in_state_authorizes(self, delegation, search_tool):
+        """C9: state["warrant"] may hold the chain as a root-first list."""
+        node = self._node(search_tool, delegation["root_key"])
+        message = self._run(node, {"warrant": [delegation["task"], delegation["child"]]})
+        assert "Authorization denied" not in message.content
+        assert "results: papers" in message.content
+
+    # C10 --------------------------------------------------------------
+
+    @pytest.mark.skipif(not WRAP_TOOL_CALL_SUPPORTED, reason="LangGraph >= 0.3 required for TenuoToolNode (wrap_tool_call)")
+    def test_stack_plus_explicit_chain_fails_closed(self, delegation, search_tool):
+        """C10: a stack and an explicit warrant_chain together are ambiguous."""
+        from tenuo_core import encode_warrant_stack
+
+        node = self._node(search_tool, delegation["root_key"])
+        token = encode_warrant_stack([delegation["task"], delegation["child"]])
+        message = self._run(node, {"warrant": token, "warrant_chain": [delegation["task"]]})
+        assert message.status == "error"
+        assert "results: papers" not in message.content
+
+
+class TestWarrantStackStateHelpers:
+    """State helpers read a WarrantStack or root-first list from 'warrant'."""
+
+    @pytest.fixture
+    def chain(self):
+        root_key, mid_key = SigningKey.generate(), SigningKey.generate()
+        task = Warrant.issue(root_key, capabilities={"search": {}}, ttl_seconds=3600, holder=mid_key.public_key)
+        child = task.attenuate(
+            signing_key=mid_key, holder=SigningKey.generate().public_key, capabilities={"search": {}}, ttl_seconds=300
+        )
+        return task, child
+
+    def test_stack_token_gives_leaf_and_parents(self, chain, registry):
+        from tenuo_core import encode_warrant_stack
+
+        from tenuo.langgraph import _get_bound_warrant, _get_warrant_chain
+
+        task, child = chain
+        registry.register("default", SigningKey.generate())
+        state = {"warrant": encode_warrant_stack([task, child])}
+        assert _get_bound_warrant(state).warrant.to_bytes() == child.to_bytes()
+        assert [w.to_bytes() for w in _get_warrant_chain(state)] == [task.to_bytes()]
+
+    def test_single_token_has_no_embedded_parents(self, chain):
+        from tenuo.langgraph import _get_warrant_chain
+
+        task, child = chain
+        assert _get_warrant_chain({"warrant": child.to_base64()}) is None
+        assert _get_warrant_chain({"warrant": child.to_base64()}, [task]) == [task]
+
+    def test_stack_beats_constructor_default(self, chain):
+        from tenuo_core import encode_warrant_stack
+
+        from tenuo.langgraph import _get_warrant_chain
+
+        task, child = chain
+        other = Warrant.issue(SigningKey.generate(), capabilities={"search": {}}, ttl_seconds=60)
+        state = {"warrant": encode_warrant_stack([task, child])}
+        assert [w.to_bytes() for w in _get_warrant_chain(state, [other])] == [task.to_bytes()]
+
+    def test_stack_and_explicit_chain_is_rejected(self, chain):
+        from tenuo_core import encode_warrant_stack
+
+        from tenuo.langgraph import _get_warrant_chain
+
+        task, child = chain
+        with pytest.raises(ConfigurationError, match="both a multi-warrant stack"):
+            _get_warrant_chain({"warrant": encode_warrant_stack([task, child]), "warrant_chain": [task]})
+
+
+@pytest.mark.parametrize("container", [list, tuple])
+@pytest.mark.parametrize("oversized_index", [0, 1])
+@pytest.mark.parametrize("helper_name", ["_get_bound_warrant", "_get_warrant_chain"])
+def test_chain_list_tokens_keep_predecode_limit(monkeypatch, container, oversized_index, helper_name):
+    import tenuo.langgraph as adapter
+    from tenuo.exceptions import ConfigurationError
+
+    entries = ["small-token", "small-token"]
+    entries[oversized_index] = " " * (adapter._MAX_WARRANT_B64 + 1)
+    def unexpected_decode(*args, **kwargs):
+        pytest.fail("oversized token reached the shared decoder")
+    monkeypatch.setattr(adapter, "split_presented_warrant", unexpected_decode)
+    with pytest.raises(ConfigurationError, match="safety limit"):
+        getattr(adapter, helper_name)({"warrant": container(entries)})

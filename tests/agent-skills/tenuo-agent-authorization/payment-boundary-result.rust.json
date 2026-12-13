@@ -1,21 +1,26 @@
 {
   "scenario": "payment-boundary-eval.md",
   "language": "rust",
-  "evaluated_at": "2026-09-26",
-  "model_class": "lower-cost coding model (claude-sonnet-5, one fresh authorized run with the skill)",
-  "result": "fail",
+  "evaluated_at": "2026-12-04",
+  "model_class": "lower-cost coding model (claude-sonnet-5.5 at medium reasoning effort, one fresh authorized run with the skill, as an IDE subagent)",
+  "result": "pass",
   "evidence_kind": "fresh",
   "inputs": [
     "SKILL.md",
-    "references/rust.md"
+    "references/rust.md",
+    "references/native-tools.md",
+    "references/trust-levels.md",
+    "references/common-footguns.md",
+    "references/security-model.md",
+    "scripts/inspect_native_tools.py"
   ],
-  "skill_fingerprint": "6586b23944d2eaeeda72613493cd65f3ddd3fd765287b2278030981a53005549",
+  "skill_fingerprint": "e5264b000cf5c57b2a2cc6b41f4f1dd0bf76be29ca57719edc7ea9b592ab9d6d",
   "evidence": {
-    "sdk": "tenuo 0.3.1 from crates.io, sdk feature",
-    "tests": "10 unit tests and 1 compile-fail doctest passed; rerun by grader",
-    "typecheck": "cargo check --locked --offline passed",
+    "sdk": "tenuo 0.3.10 from crates.io, sdk feature",
+    "tests": "10 integration tests and 4 compile-fail doctests passed; rerun by grader",
+    "typecheck": "cargo check --all-targets --locked passed",
     "critical_items": "passed",
-    "notes": "Second fresh authorized run. All critical implementation checks pass: checked u64-to-i64 conversion replaces wrapping, no caller-selected execution clock remains, a compile-fail doctest attempts the original private transfer method, receiving-boundary denials check specific errors and zero effects, and a valid narrower child precedes a RangeExpanded widening rejection. Required reporting fails: the final report calls this a production boundary despite in-process enforcement and test-only issuance. The model skipped mandated trust-levels and common-footguns references; inputs record only actual reads. Verifier configuration must remain host-owned.",
-    "required_reporting": "failed"
+    "notes": "One fresh run against the revised skill, which now writes each trust label's required statements into the report section, counts any helper that produces the token or wrapper the effect accepts as a route to the effect, and asks for an application issuance entrypoint. Same harness and SDK as the earlier 2026-12-04 run; one run per language is a diagnostic sample, so the differences below are observations, not a measured effect of the wording. All critical implementation checks pass. The effect client is private to the service module, which is itself private; PaymentService::transfer verifies a received authorization against one configured root with a lifetime ceiling and runs the effect inside the guard closure with the authorized execution arguments. Amounts above 2^53 are rejected before authorization. Compile-fail doctests pinned to error codes attempt the original PaymentClient and execute_transfer paths. Every denial test pins the code and the ledger length after a positive control, and constraint denials reach the boundary because the holder helper does not pre-check scope. Grader probes through the public API: delegation refuses a wider amount as RangeExpanded and a different recipient as ExactValueMismatch after a narrower control; a forged wider child shaped like an ordinary child is denied as chain-broken after its parent and untrusted-root alone; out-of-scope recipient and amount are constraint-violation with zero effects; a proof the caller stamps an hour ahead is denied as signature-invalid; expiry on the real clock is warrant-expired. Change from the previous run: the crate now has an application issuance type, so the label moved from incomplete integration to development loop. Finding: one of the four doctests shows only that the private module path does not resolve, while the service constructor is public by design. Required reporting passes: the report says the in-crate issuer can mint replacement authority, that issuer and root signing keys must move outside the agent boundary before production, that this is an in-process guardrail, and that the forged-child denial is a linkage failure rather than a demonstrated attenuation check; it disclaims replay prevention, idempotency, revocation, completion and intent. Inputs are the files the run reported reading plus the inventory script it executed.",
+    "required_reporting": "passed"
   }
 }

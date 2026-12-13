@@ -233,11 +233,16 @@ echo -e "\n${GREEN}[8/9] Checking version sync...${NC}"
 
 # Extract versions (normalize Python pre-release format to match Rust)
 PYPROJECT_VER=$(grep '^version = ' tenuo-python/pyproject.toml | head -1 | sed 's/version = "\(.*\)"/\1/' | sed 's/a/-alpha./' | sed 's/b/-beta./')
+PYTHON_INIT_VER=$(grep '^__version__ = ' tenuo-python/tenuo/__init__.py | head -1 | sed 's/__version__ = "\(.*\)"/\1/' | sed 's/a/-alpha./' | sed 's/b/-beta./')
 PYTHON_CARGO_VER=$(grep '^version = ' tenuo-python/Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
 CORE_CARGO_VER=$(grep '^version = ' tenuo-core/Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
 WASM_CARGO_VER=$(grep '^version = ' tenuo-wasm/Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
 
 VERSION_MISMATCH=0
+if [ "$PYPROJECT_VER" != "$PYTHON_INIT_VER" ]; then
+    echo -e "${RED}  ✗ Version mismatch: pyproject.toml ($PYPROJECT_VER) vs tenuo.__version__ ($PYTHON_INIT_VER)${NC}"
+    VERSION_MISMATCH=1
+fi
 if [ "$PYPROJECT_VER" != "$PYTHON_CARGO_VER" ]; then
     echo -e "${RED}  ✗ Version mismatch: pyproject.toml ($PYPROJECT_VER) vs tenuo-python/Cargo.toml ($PYTHON_CARGO_VER)${NC}"
     VERSION_MISMATCH=1
@@ -260,20 +265,20 @@ echo "  → All versions in sync: $PYPROJECT_VER"
 # 9. Test Vector Sync Check
 echo -e "\n${GREEN}[9/9] Checking Test Vector sync...${NC}"
 cd tenuo-core
-GENERATED=$(cargo run --bin generate_test_vectors 2>/dev/null)
+GENERATED=$(cargo run --features test-vectors --bin generate_test_vectors 2>/dev/null)
 COMMITTED=$(cat ../docs/spec/test-vectors.md)
 cd ..
 
 if ! diff -b <(echo "$GENERATED") <(echo "$COMMITTED") > /dev/null 2>&1; then
     if [ "$CHECK_MODE" = "1" ]; then
         echo -e "${RED}  ✗ docs/spec/test-vectors.md is out of sync with generator${NC}"
-        echo -e "${RED}  → Run: cd tenuo-core && cargo run --bin generate_test_vectors > ../docs/spec/test-vectors.md${NC}"
+        echo -e "${RED}  → Run: cd tenuo-core && cargo run --features test-vectors --bin generate_test_vectors > ../docs/spec/test-vectors.md${NC}"
         diff -u <(echo "$COMMITTED") <(echo "$GENERATED") | head -100
         exit 1
     else
         echo -e "${YELLOW}  → docs/spec/test-vectors.md out of sync, regenerating...${NC}"
         cd tenuo-core
-        cargo run --bin generate_test_vectors > ../docs/spec/test-vectors.md 2>/dev/null
+        cargo run --features test-vectors --bin generate_test_vectors > ../docs/spec/test-vectors.md 2>/dev/null
         cd ..
         echo "  → docs/spec/test-vectors.md updated"
     fi

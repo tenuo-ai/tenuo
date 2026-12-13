@@ -1,0 +1,20 @@
+{
+  "name": "tenuo",
+  "owner": {
+    "name": "Tenuo Contributors",
+    "email": "team@tenuo.ai"
+  },
+  "metadata": {
+    "description": "Task-scoped cryptographic authorization skills for AI agents (implementation, warrant authoring, denial triage, and security auditing)",
+    "version": "0.3.11"
+  },
+  "plugins": [
+    {
+      "name": "tenuo",
+      "description": "Implement, create, triage, and audit Tenuo warrants (capability tokens) for AI agents",
+      "version": "0.3.11",
+      "source": "./"
+    }
+  ]
+}
+

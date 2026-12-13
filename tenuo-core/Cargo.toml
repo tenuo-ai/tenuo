@@ -1,7 +1,8 @@
 [package]
 name = "tenuo"
-version = "0.3.2"
+version = "0.3.11"
 edition = "2021"
+rust-version = "1.88"
 authors = ["Tenuo Contributors"]
 description = "Task-scoped authorization for AI agents: signed warrants that constrain tools and arguments, narrow on delegation, and verify offline. Rust core of Tenuo."
 license = "Apache-2.0"
@@ -11,11 +12,19 @@ readme = "README.md"
 homepage = "https://tenuo.ai"
 documentation = "https://docs.rs/tenuo"
 keywords = ["authorization", "ai-agents", "capabilities", "delegation", "mcp"]
-categories = ["authentication", "cryptography", "network-programming", "web-programming", "security"]
+categories = ["authentication", "cryptography", "network-programming", "web-programming"]
 
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [lib]
 name = "tenuo"
@@ -37,6 +46,18 @@ data-plane = []
 
 # Framework-independent Rust SDK (default-off; no extra dependencies)
 sdk = []
+# Attenuating Agent Tokens in their JWT/JWS encoding: chain verification per
+# draft-niyikiza-oauth-attenuating-agent-tokens-02 Section 8. No extra dependencies.
+aat-jws = []
+# ES256 (ECDSA using P-256 and SHA-256) for AAT and PoP JWT signatures, the
+# second algorithm Section 9.11 of the draft recommends. Adds the p256
+# dependency. An enforcement point still has to permit ES256 by name.
+aat-es256 = ["aat-jws", "dep:p256"]
+# ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) for AAT and PoP JWT
+# signatures, with the JOSE identifiers and AKP key type of RFC 9964. Adds
+# the ml-dsa dependency. An enforcement point still has to permit each
+# parameter set by name.
+aat-ml-dsa = ["aat-jws", "dep:ml-dsa"]
 # Guarded file open. Subpath stays lexical; this feature pins a local jail
 # and opens the authorized argument through path_jail. Unix only at runtime.
 filesystem = ["sdk", "dep:path_jail"]
@@ -52,9 +73,15 @@ python = ["pyo3"]
 python-extension = ["pyo3/extension-module", "python"]
 python-server = ["python", "server"]
 
+# CLI binary dependencies (kept off by default so library consumers don't compile clap)
+cli = ["dep:clap"]
+
+# Developer-only vector generator; not part of prebuilt CLI distributions.
+test-vectors = []
+
 # Server features (adds HTTP/gRPC + structured logging dependencies)
 # Includes reqwest for control plane heartbeat functionality
-server = ["tokio", "axum", "tower", "tracing", "tracing-subscriber", "reqwest"]
+server = ["dep:clap", "tokio", "axum", "tower", "tracing", "tracing-subscriber", "reqwest"]
 
 # HTTP client (for demo agents that call remote services)
 http-client = ["reqwest"]
@@ -66,6 +93,13 @@ cel = ["cel-interpreter", "moka"]
 # ============================================================================
 # Binary Targets
 # ============================================================================
+
+# Explicitly gate the auto-discovered developer tool so binary installers can
+# skip it when installing the CLI archive.
+[[bin]]
+name = "generate_test_vectors"
+path = "src/bin/generate_test_vectors.rs"
+required-features = ["test-vectors"]
 
 # Control Plane server (issues warrants, manages approvals)
 [[bin]]
@@ -83,7 +117,7 @@ required-features = ["data-plane", "server"]
 [[bin]]
 name = "tenuo"
 path = "src/bin/cli.rs"
-required-features = ["control-plane", "data-plane"]
+required-features = ["control-plane", "data-plane", "cli"]
 
 [[bin]]
 name = "tenuo-orchestrator"
@@ -101,9 +135,11 @@ required-features = ["data-plane"]
 # ============================================================================
 [dependencies]
 # Cryptography
-ed25519-dalek = { version = "2.1", features = ["rand_core", "serde", "batch", "pkcs8", "zeroize"] }
+ed25519-dalek = { version = "3.0", features = ["rand_core", "serde", "batch", "pkcs8", "zeroize"] }
 rand = "0.10"
 sha2 = "0.11"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"], optional = true }
+ml-dsa = { version = "0.1.2", default-features = false, optional = true }
 subtle = "2.6"  # Constant-time comparison for secrets
 secrecy = { version = "0.10", features = ["serde"] }
 zeroize = "1.7"
@@ -123,7 +159,7 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # Network handling
 ipnetwork = "0.21"
-url = "2.5"
+url = "2.5.9"
 
 # HTTP client (optional - only needed for demo binaries)
 reqwest = { version = "0.13", features = ["blocking", "json"], optional = true }
@@ -139,7 +175,7 @@ matchit = "0.9"
 smallvec = { version = "1.13", features = ["union"] }
 
 # CEL expression evaluation (optional - reduces dependencies for most users)
-cel-interpreter = { version = "0.10", optional = true }
+cel-interpreter = { package = "cel", version = "0.13", optional = true }
 
 # Caching for CEL compiled programs (optional - only with CEL)
 moka = { version = "0.12", features = ["sync"], optional = true }
@@ -167,18 +203,15 @@ tower = { version = "0.5", optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 
-# CLI dependencies
-clap = { version = "4.6", features = ["derive", "env"] }
+# CLI dependencies (optional — enabled by `cli` and `server` features)
+clap = { version = "4.6", features = ["derive", "env"], optional = true }
 hex = "0.4"
 pem = "3.0"
-pkcs8 = { version = "0.10", features = ["alloc", "pem"] }
-spki = { version = "0.7", features = ["alloc", "pem"] }
-der = { version = "0.7", features = ["pem"] }
-humantime = "2.1"
+pkcs8 = { version = "0.11", features = ["alloc", "pem"] }
+spki = { version = "0.8", features = ["alloc", "pem"] }
+der = { version = "0.8", features = ["pem"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# getrandom 0.2 — required by rand_core 0.6 / ed25519-dalek via the old RNG trait stack
-getrandom = { version = "0.2", features = ["js"] }
 # getrandom 0.3 — pulled in by rand_core 0.9 on WASM targets
 getrandom3 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
 # getrandom 0.4 — pulled in by rand 0.10 / rand_core 0.10 on WASM targets
@@ -199,6 +232,21 @@ ci_group = "0.1"
 name = "holder_lifecycle_vectors"
 path = "tests/holder_lifecycle_vectors.rs"
 required-features = ["server"]
+
+[[test]]
+name = "aat_jws_vectors"
+path = "tests/aat_jws_vectors.rs"
+required-features = ["aat-jws"]
+
+[[test]]
+name = "aat_es256"
+path = "tests/aat_es256.rs"
+required-features = ["aat-es256"]
+
+[[test]]
+name = "aat_ml_dsa"
+path = "tests/aat_ml_dsa.rs"
+required-features = ["aat-ml-dsa"]
 
 [[test]]
 name = "filesystem_guard"

@@ -147,7 +147,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from .._pop_canonicalize import strip_none_values
+from .._arg_types import argument_type_mismatches
+from .._pop_canonicalize import constraint_view
 from ..meta import _capture_arguments
 from ..approval import ApprovalRequired
 from ..exceptions import (
@@ -392,6 +393,18 @@ class MCPVerificationResult:
     error_type: Optional[str] = field(default=None)
     """PEP ``error_type`` (``invalid_pop``, ``constraint_violation``, …)."""
 
+    observed: bool = field(default=False)
+    """Whether observe mode allowed this otherwise denied call to continue."""
+
+    constraint_violated: Optional[str] = field(default=None)
+    """Constraint field reported by the shared enforcement result."""
+
+    verified_pop: Optional[bytes] = field(default=None, repr=False)
+    """Verified proof bytes retained for receipt emission."""
+
+    pop_auth_args: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    """Canonical arguments covered by the proof, retained for receipts."""
+
     @property
     def is_approval_required(self) -> bool:
         """``True`` when an approval gate fired and approvals must be supplied."""
@@ -526,6 +539,8 @@ def _mcp_result_from_enforcement(
     error_type = getattr(enforcement, "error_type", None) or ""
     meta = getattr(enforcement, "approval_metadata", None) or {}
     reason = getattr(enforcement, "denial_reason", None) or "Authorization denied"
+    observed = bool(getattr(enforcement, "observed", False))
+    allowed = bool(getattr(enforcement, "allowed", False))
     if error_type == "invalid_pop":
         reason = (
             f"Access denied: {reason} PoP covers the core's reading of the "
@@ -540,26 +555,36 @@ def _mcp_result_from_enforcement(
         )
     if error_type in ("insufficient_approvals", "approval_required", "approval_gate_misconfigured"):
         return MCPVerificationResult(
-            allowed=False,
+            allowed=allowed,
             tool=tool_name,
             clean_arguments=clean_arguments,
             constraints=constraints,
             warrant_id=warrant_id,
             denial_reason=reason,
-            jsonrpc_error_code=-32002,
+            # An observed call proceeds, so it carries no JSON-RPC error code:
+            # callers branch on is_approval_required before checking allowed.
+            jsonrpc_error_code=None if allowed else -32002,
             request_hash=meta.get("request_hash") or getattr(enforcement, "request_hash", None),
             approval_metadata=meta or None,
             error_type=error_type or None,
+            observed=observed,
+            constraint_violated=getattr(enforcement, "constraint_violated", None),
+            verified_pop=getattr(enforcement, "verified_pop", None),
+            pop_auth_args=getattr(enforcement, "pop_auth_args", None),
         )
     return MCPVerificationResult(
-        allowed=False,
+        allowed=allowed,
         tool=tool_name,
         clean_arguments=clean_arguments,
         constraints=constraints,
         warrant_id=warrant_id,
         denial_reason=reason,
-        jsonrpc_error_code=-32001,
+        jsonrpc_error_code=None if allowed else -32001,
         error_type=error_type or None,
+        observed=observed,
+        constraint_violated=getattr(enforcement, "constraint_violated", None),
+        verified_pop=getattr(enforcement, "verified_pop", None),
+        pop_auth_args=getattr(enforcement, "pop_auth_args", None),
     )
 
 
@@ -668,11 +693,20 @@ class MCPVerifier:
         self._control_plane = control_plane
         self._nonce_store = nonce_store
 
+    @classmethod
+    def local(cls, *, path=None, key=None, **kwargs):
+        """Verify with reloaded local public trust and SRL files; no holder key required."""
+        from ..local_cli.integrations import local_mcp_verifier
+
+        return local_mcp_verifier(path=path, key=key, **kwargs)
+
     def verify(
         self,
         tool_name: str,
         arguments: Optional[Dict[str, Any]],
         meta: Any = None,
+        input_schema: Optional[Mapping[str, Any]] = None,
+        defaults: Optional[Mapping[str, Any]] = None,
     ) -> MCPVerificationResult:
         """Verify a tool call against the embedded Tenuo warrant.
 
@@ -700,6 +734,17 @@ class MCPVerifier:
                 model — 1.x supplies a model and 2.x a dict. It may carry a
                 ``tenuo`` key with the warrant and PoP signature; when absent,
                 the verifier checks ``arguments._tenuo``.
+
+            input_schema: The tool's input JSON Schema, when the server will
+                validate ``clean_arguments`` against it before running the
+                tool. An argument whose JSON type differs from the schema is
+                denied with ``-32602``, because lenient validation would
+                convert it (``"off"`` to ``False``) after this check.
+            defaults: The value the tool will use for each argument the call
+                leaves out. When omitted, the defaults ``input_schema``
+                declares are used. The default of an argument the warrant
+                marks optional is checked as if the caller had sent it, so a
+                call cannot run with a default the warrant refuses.
 
         Returns:
             :class:`MCPVerificationResult` with ``allowed=True`` on success,
@@ -892,9 +937,6 @@ class MCPVerifier:
                     jsonrpc_error_code=-32602,
                     error_type="invalid_arguments",
                 ))
-            # Strip None from constraints too: extraction may propagate None
-            # defaults, which the Rust canonicalizer rejects.
-            constraints = strip_none_values(constraints)
 
             # Note: PoP covers the raw wire args (pop_args), not the extracted
             # constraint view. That means every wire arg is covered by the
@@ -903,11 +945,36 @@ class MCPVerifier:
             warrant_b64 = tenuo_envelope.get("warrant")
             signature_b64 = tenuo_envelope.get("signature")
         else:
-            # Raw mode: arguments are the constraints. Strip None there too.
+            # Raw mode: arguments are the constraints.
             clean_arguments = dict(args)
-            constraints = strip_none_values(dict(args))
+            constraints = dict(args)
             warrant_b64 = tenuo_envelope.get("warrant")
             signature_b64 = tenuo_envelope.get("signature")
+
+        if input_schema is not None:
+            mismatched = argument_type_mismatches(input_schema, clean_arguments)
+            if mismatched:
+                return _emit_and_return(MCPVerificationResult(
+                    allowed=False, tool=tool_name, clean_arguments={}, constraints={},
+                    denial_reason=(
+                        "Argument type does not match the tool schema: "
+                        + ", ".join(mismatched)
+                    ),
+                    jsonrpc_error_code=-32602, error_type="invalid_arguments",
+                ))
+
+        # Values the tool will use for arguments the call leaves out. The warrant
+        # checks the ones it marks optional as if the caller had sent them.
+        from .._defaults import extracted_defaults, schema_defaults
+
+        tool_defaults = dict(schema_defaults(input_schema, args) if defaults is None else defaults)
+        # The tool applies no default of its own to an argument it is handed,
+        # and that includes a config default written into the call.
+        tool_defaults = {k: v for k, v in tool_defaults.items() if k not in clean_arguments}
+        if tool_defaults and self._config is not None:
+            # The warrant names extracted fields, so each default is checked
+            # under the field its argument is read into.
+            tool_defaults = extracted_defaults(self._config, tool_name, tool_defaults)
 
         # ------------------------------------------------------------------
         # Step 2: handle missing warrant
@@ -1019,6 +1086,7 @@ class MCPVerifier:
 
         warrant_id: Optional[str] = getattr(warrant, "id", None)
         presented[:] = list(_chain_parents or []) + [warrant]
+        constraints = constraint_view(constraints, tool_name, presented)
 
         pop_sig: Optional[bytes] = None
         if signature_b64:
@@ -1080,6 +1148,7 @@ class MCPVerifier:
                     approvals=approvals,
                     pop_args=pop_args,
                     constraint_args=constraints,
+                    defaults=tool_defaults,
                 )
             if not enforcement.allowed:
                 result = _mcp_result_from_enforcement(
@@ -1103,7 +1172,38 @@ class MCPVerifier:
             if _ns is None:
                 from ..nonce import get_default_nonce_store as _get_ns
                 _ns = _get_ns()
-            if _ns is not None and pop_sig is not None and not _ns.check_and_record(pop_sig):
+            replayed = True
+            try:
+                from ..nonce import _admit_verified_pop
+
+                replayed = _ns is not None and pop_sig is not None and not _admit_verified_pop(_ns, pop_sig, self._authorizer)
+            finally:
+                # No action runs on replay denial or a nonce backend failure.
+                # Release only this attempt's reservation so a fresh PoP can
+                # retry the approval, and do not publish an abandoned key.
+                if replayed and not enforcement.observed:
+                    from ..consumption import _set_current_idempotency_key
+
+                    _set_current_idempotency_key(None)
+                    if enforcement.approval_reservation is not None:
+                        enforcement.approval_reservation.release()
+
+            if enforcement.observed:
+                # Observe mode lets the call through; still report a replay
+                # alongside the denial it would have added.
+                if replayed:
+                    logger.warning("OBSERVE: would deny %s (pop_replay)", tool_name)
+                result = _mcp_result_from_enforcement(
+                    enforcement,
+                    tool_name=tool_name,
+                    clean_arguments=clean_arguments,
+                    constraints=constraints,
+                    warrant_id=warrant_id,
+                )
+                latency_us = (time.perf_counter_ns() - start_ns) // 1000
+                return _emit_and_return(result, chain_result=chain_result, latency_us=latency_us)
+
+            if replayed:
                 logger.warning(
                     "PoP replay rejected for '%s' (warrant=%s)",
                     tool_name,
