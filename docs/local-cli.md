@@ -177,6 +177,25 @@ duplicate keys, YAML anchors and aliases are rejected, and an error names the
 tool and argument it is about.
 URL matching alone does not provide SSRF protection.
 
+Combine constraints with `all`. An exclusion uses `not` inside an `all` that
+also contains a positive constraint; `any` alone is not a positive bound.
+These compile directly to the SDK's `All` and `Not`, including their existing
+attenuation rules. Composite nesting is limited to 32 levels.
+
+```yaml
+capabilities:
+  read_file:
+    path:
+      all:
+        - subpath: /workspace/public
+        - not: {regex: '(^|/)\.env($|/)'}
+```
+
+Use `subpath` for containment. A negated regex excludes matching values but
+does not normalize paths or prevent traversal on its own. The warrant display
+uses the SDK's readable representation for composites it cannot render back
+into equivalent template syntax.
+
 Python code uses the same parser and native SDK builders:
 
 ```python
