@@ -159,7 +159,7 @@ jobs:
           fi
 
       - name: Upload wheel
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: wheel-${{ matrix.os }}
           path: tenuo-python/target/wheels/*.whl
@@ -194,7 +194,7 @@ jobs:
         run: maturin sdist
 
       - name: Upload sdist
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sdist
           path: tenuo-python/target/wheels/*.tar.gz
@@ -270,8 +270,9 @@ jobs:
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        # PyPI Trusted Publishing: the job's OIDC token (id-token: write) is
+        # exchanged for a short-lived upload token, and attestations are attached.
         with:
-          password: ${{ secrets.PYPI_TOKEN }}
           packages-dir: dist/
           skip-existing: true
 
@@ -484,6 +485,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=release-authorizer-${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=release-authorizer-${{ matrix.platform }}
+          sbom: true
+          provenance: mode=max
           outputs: type=image,name=tenuo/authorizer,push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
@@ -493,7 +496,7 @@ jobs:
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: digests-release-authorizer-${{ matrix.digest-suffix }}
           path: /tmp/digests/*
@@ -604,6 +607,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=release-control-${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=release-control-${{ matrix.platform }}
+          sbom: true
+          provenance: mode=max
           outputs: type=image,name=tenuo/control,push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
@@ -613,7 +618,7 @@ jobs:
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: digests-release-control-${{ matrix.digest-suffix }}
           path: /tmp/digests/*
