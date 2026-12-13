@@ -4720,25 +4720,38 @@ fn mismatch_reason(constraint: &Constraint, value: &ConstraintValue) -> &'static
         };
     }
 
-    let typed_leaf = !matches!(
-        constraint,
-        Constraint::Wildcard(_)
-            | Constraint::Range(_)
-            | Constraint::NotOneOf(_)
-            | Constraint::All(_)
-            | Constraint::Any(_)
-            | Constraint::Not(_)
-            | Constraint::Cel(_)
-            | Constraint::Unknown { .. }
-    );
-    if typed_leaf {
-        if matches!(value, ConstraintValue::Float(f) if f.is_nan()) {
-            return "value is not a number";
-        }
-        if let Ok(kinds) = constraint.value_kinds() {
-            if !kinds.accepts(value) {
-                return "value is the wrong type";
+    // Positive equality compares non-finite floats too. Diagnostic shapes
+    // describe the value's type, not the admissible domain of a negation.
+    let shape = |value: &ConstraintValue| match value {
+        ConstraintValue::Float(_) => ValueKinds::NUMBER,
+        _ => ValueKinds::of(value),
+    };
+    let kinds = match constraint {
+        Constraint::Exact(exact) => Some(shape(&exact.value)),
+        Constraint::OneOf(one_of) => {
+            if one_of.values.is_empty() {
+                return "value is not one of the allowed values";
             }
+            Some(
+                one_of
+                    .values
+                    .iter()
+                    .fold(ValueKinds::NONE, |kinds, value| kinds.union(shape(value))),
+            )
+        }
+        Constraint::Pattern(_)
+        | Constraint::Regex(_)
+        | Constraint::Cidr(_)
+        | Constraint::UrlPattern(_)
+        | Constraint::UrlSafe(_)
+        | Constraint::Subpath(_)
+        | Constraint::Shlex(_) => Some(ValueKinds::STRING),
+        Constraint::Contains(_) | Constraint::Subset(_) => Some(ValueKinds::LIST),
+        _ => None,
+    };
+    if let Some(kinds) = kinds {
+        if !kinds.contains(shape(value)) {
+            return "value is the wrong type";
         }
     }
 
@@ -7041,6 +7054,109 @@ mod tests {
             let args = HashMap::from([("field".to_string(), value)]);
             assert_eq!(cs.diagnose(&args).unwrap_err().to_string(), original);
             assert_eq!(cs.matches(&args).unwrap_err().to_string(), original);
+        }
+    }
+
+    #[test]
+    fn test_denial_reason_empty_allowlist_has_no_allowed_values() {
+        for value in [
+            ConstraintValue::String("private-marker".into()),
+            ConstraintValue::Integer(23),
+            ConstraintValue::Float(2.5),
+            ConstraintValue::Float(f64::NAN),
+            ConstraintValue::Float(f64::INFINITY),
+            ConstraintValue::Boolean(true),
+            ConstraintValue::Null,
+            ConstraintValue::List(vec![]),
+            ConstraintValue::Object(BTreeMap::new()),
+        ] {
+            assert_mismatch_reason(
+                OneOf { values: vec![] }.into(),
+                value,
+                "value is not one of the allowed values",
+            );
+        }
+    }
+
+    #[test]
+    fn test_denial_reason_positive_equality_uses_value_shapes() {
+        // Numeric variants share a diagnostic shape even when their value is
+        // not in the finite-only domain used for negation. Other variants are
+        // distinct shapes; matching values must still produce no diagnostic.
+        let values = [
+            (0, ConstraintValue::String("private-marker".into())),
+            (1, ConstraintValue::Integer(23)),
+            (1, ConstraintValue::Float(2.5)),
+            (1, ConstraintValue::Float(f64::INFINITY)),
+            (1, ConstraintValue::Float(f64::NEG_INFINITY)),
+            (1, ConstraintValue::Float(f64::NAN)),
+            (2, ConstraintValue::Boolean(true)),
+            (3, ConstraintValue::Null),
+            (4, ConstraintValue::List(vec!["private-marker".into()])),
+            (
+                5,
+                ConstraintValue::Object(BTreeMap::from([("key".into(), "private-marker".into())])),
+            ),
+        ];
+        for (allowed_shape, allowed) in &values {
+            for (actual_shape, value) in &values {
+                for (constraint, same_type_reason) in [
+                    (
+                        Constraint::from(Exact::new(allowed.clone())),
+                        "value is not the allowed value",
+                    ),
+                    (
+                        Constraint::from(OneOf::from_values([allowed.clone()])),
+                        "value is not one of the allowed values",
+                    ),
+                ] {
+                    if allowed == value {
+                        let mut cs = ConstraintSet::new();
+                        cs.insert("field", constraint);
+                        let args = HashMap::from([("field".to_string(), value.clone())]);
+                        assert!(cs.matches(&args).is_ok());
+                        assert!(cs.diagnose(&args).unwrap().violations.is_empty());
+                    } else {
+                        assert_mismatch_reason(
+                            constraint,
+                            value.clone(),
+                            if allowed_shape == actual_shape {
+                                same_type_reason
+                            } else {
+                                "value is the wrong type"
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        assert_mismatch_reason(
+            OneOf::from_values([ConstraintValue::Integer(23), "private-marker".into()]).into(),
+            ConstraintValue::Float(f64::INFINITY),
+            "value is not one of the allowed values",
+        );
+    }
+
+    #[test]
+    fn test_denial_reason_non_numeric_rules_reject_nan_as_wrong_type() {
+        for constraint in [
+            Constraint::from(Pattern::new("private-marker*").unwrap()),
+            RegexConstraint::new("private-marker").unwrap().into(),
+            Cidr::new("10.0.0.0/8").unwrap().into(),
+            UrlPattern::new("https://private-marker.example/*")
+                .unwrap()
+                .into(),
+            UrlSafe::new().into(),
+            Subpath::new("/private-marker").unwrap().into(),
+            Shlex::new(vec!["private-marker"]).into(),
+            Contains::new(["private-marker"]).into(),
+            Subset::new(["private-marker"]).into(),
+        ] {
+            assert_mismatch_reason(
+                constraint,
+                ConstraintValue::Float(f64::NAN),
+                "value is the wrong type",
+            );
         }
     }
 
