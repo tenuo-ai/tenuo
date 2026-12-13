@@ -5,7 +5,7 @@ import pytest
 from tenuo import SigningKey, Warrant
 from tenuo._enforcement import enforce_tool_call
 from tenuo.approval import ApprovalRequired
-from tenuo.exceptions import DeserializationError, ValidationError
+from tenuo.exceptions import DeserializationError, PayloadTooLarge, ValidationError
 
 
 def root(key):
@@ -139,3 +139,23 @@ def test_extension_count_includes_inherited_approval_gate():
     builder.extension("example.extra", b"")
     with pytest.raises(ValidationError, match="extensions count"):
         builder.grant(key)
+
+
+@pytest.mark.parametrize("method", ["mint", "grant", "delegate"])
+@pytest.mark.parametrize("count,value", [(8, b"\x00"), (9, b"x")])
+def test_total_encoded_size_is_checked_before_returning_warrant(method, count, value):
+    key = SigningKey.generate()
+    if method == "mint":
+        builder = root(key)
+    else:
+        parent = root(key).mint(key)
+        if method == "grant":
+            builder = parent.grant_builder().capability("read", {}).ttl(60)
+        else:
+            builder = parent.attenuate_builder()
+            builder.with_capability("read", {})
+            builder.with_ttl(60)
+    for index in range(count):
+        builder.extension(f"example.{index}", value * 8192)
+    with pytest.raises(PayloadTooLarge):
+        getattr(builder, method)(key)

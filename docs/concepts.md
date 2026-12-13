@@ -309,7 +309,9 @@ never grant tools, bypass constraints, or establish identity on their own.
 Verify the warrant chain before relying on a signer's metadata and define any
 application meaning separately. The `tenuo.*` namespace is reserved: use
 `approval_gates()` for approval policy. Core size limits still apply (64 keys,
-255 UTF-8 bytes per key, 8 KiB per value).
+255 UTF-8 bytes per key, 8 KiB per value). The complete encoded warrant must
+also fit within 64 KiB, including CBOR overhead, capabilities, and the signed
+envelope. Builders reject oversized warrants before returning them.
 
 ## Next Steps
 

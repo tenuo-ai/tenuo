@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metadata on root and attenuated warrants. `tenuo.*` keys remain reserved for
   dedicated protocol APIs; custom metadata does not grant authority. The Rust
   owned attenuation builder now enforces the existing extension count, key-byte
-  length, and value-size limits, which this builder previously omitted.
+  length, and value-size limits, which this builder previously omitted. All
+  warrant builders reject outputs exceeding the decoder’s 64 KiB encoded-warrant
+  limit, including CBOR overhead and the signed envelope.
 
 - **`tenuo::SignatureAlgorithm`** and algorithm-aware accessors: `algorithm()`, `as_bytes()`, `to_vec()` and `from_algorithm_bytes()` on `PublicKey` and `Signature`, and `algorithm()`, `generate_for()`, `from_algorithm_bytes()` and `secret_bytes()` on `SigningKey`. Ed25519 is the only algorithm. The wire format and the fixed-size Ed25519 methods are unchanged.
 - **`tenuo::aat`: verify ML-DSA signatures** (Rust, behind the new

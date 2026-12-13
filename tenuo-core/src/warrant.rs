@@ -568,6 +568,20 @@ impl<'de> Deserialize<'de> for Warrant {
 }
 
 impl Warrant {
+    /// Builders must not return warrants that the wire decoder cannot accept.
+    /// Measure the complete encoding: raw extension lengths omit CBOR overhead,
+    /// other payload fields, and the signed envelope.
+    fn validate_wire_size(&self) -> Result<()> {
+        let size = crate::wire::encode(self)?.len();
+        if size > crate::wire::MAX_WARRANT_SIZE {
+            return Err(Error::PayloadTooLarge {
+                size,
+                max: crate::wire::MAX_WARRANT_SIZE,
+            });
+        }
+        Ok(())
+    }
+
     /// Create a new warrant builder.
     pub fn builder() -> WarrantBuilder {
         WarrantBuilder::new()
@@ -2214,6 +2228,7 @@ impl WarrantBuilder {
             payload_bytes,
             envelope_version: 1,
         };
+        warrant.validate_wire_size()?;
 
         // Audit: Log warrant creation
         log_event(AuditEvent {
@@ -2906,6 +2921,7 @@ impl PreparedDelegation {
             payload_bytes: self.payload_bytes,
             envelope_version: self.envelope_version,
         };
+        warrant.validate_wire_size()?;
 
         log_event(AuditEvent {
             id: Uuid::new_v4().to_string(),
@@ -3872,12 +3888,14 @@ impl OwnedAttenuationBuilder {
 
         let signature = signing_key.sign(&preimage);
 
-        Ok(Warrant {
+        let warrant = Warrant {
             payload,
             signature,
             payload_bytes,
             envelope_version: 1,
-        })
+        };
+        warrant.validate_wire_size()?;
+        Ok(warrant)
     }
 
     /// Build and sign the attenuated warrant, returning both warrant and receipt.
@@ -4479,6 +4497,7 @@ impl<'a> IssuanceBuilder<'a> {
             payload_bytes,
             envelope_version: 1,
         };
+        warrant.validate_wire_size()?;
 
         // Audit: Log warrant issuance from issuer warrant
         let tools_list: Vec<String> = warrant.payload.tools.keys().cloned().collect();
@@ -4783,6 +4802,99 @@ mod tests {
 
     fn create_test_keypair() -> SigningKey {
         SigningKey::generate()
+    }
+
+    #[test]
+    fn builders_reject_extensions_exceeding_encoded_warrant_limit() {
+        let key = create_test_keypair();
+        let parent = Warrant::builder()
+            .capability("read", ConstraintSet::new())
+            .holder(key.public_key())
+            .ttl(Duration::from_secs(600))
+            .build(&key)
+            .unwrap();
+        let issuer = Warrant::builder()
+            .r#type(WarrantType::Issuer)
+            .issuable_tools(vec!["read".to_string()])
+            .holder(key.public_key())
+            .ttl(Duration::from_secs(600))
+            .build(&key)
+            .unwrap();
+        // Zero bytes encode compactly; 'x' needs two CBOR bytes per value.
+        // Both obey individual limits, but the full envelope cannot fit.
+        for (count, value) in [(8, 0), (9, b'x')] {
+            let mut root = Warrant::builder()
+                .capability("read", ConstraintSet::new())
+                .holder(key.public_key());
+            let mut borrowed = parent
+                .attenuate()
+                .capability("read", ConstraintSet::new())
+                .ttl(Duration::from_secs(60));
+            let mut owned = OwnedAttenuationBuilder::new(parent.clone())
+                .capability("read", ConstraintSet::new())
+                .ttl(Duration::from_secs(60));
+            let mut grant = issuer
+                .issue_execution_warrant()
+                .unwrap()
+                .capability("read", ConstraintSet::new())
+                .holder(create_test_keypair().public_key())
+                .ttl(Duration::from_secs(60));
+            for i in 0..count {
+                let name = format!("example.{i}");
+                let bytes = vec![value; MAX_EXTENSION_VALUE_SIZE];
+                root = root.extension(name.clone(), bytes.clone());
+                borrowed = borrowed.extension(name.clone(), bytes.clone());
+                owned = owned.extension(name.clone(), bytes.clone());
+                grant = grant.extension(name, bytes);
+            }
+            for result in [
+                root.build(&key),
+                borrowed.build(&key),
+                owned.build(&key),
+                grant.build(&key),
+            ] {
+                assert!(
+                    matches!(result, Err(Error::PayloadTooLarge { size, max })
+                    if size > max && max == crate::wire::MAX_WARRANT_SIZE),
+                    "unexpected builder result: {result:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn encoded_warrant_size_boundary_round_trips() {
+        let key = create_test_keypair();
+        let build = |last_size| {
+            let mut builder = Warrant::builder()
+                .capability("read", ConstraintSet::new())
+                .holder(key.public_key());
+            for i in 0..8 {
+                builder = builder.extension(
+                    format!("example.{i}"),
+                    vec![
+                        0;
+                        if i == 7 {
+                            last_size
+                        } else {
+                            MAX_EXTENSION_VALUE_SIZE
+                        }
+                    ],
+                );
+            }
+            builder.build(&key)
+        };
+        let sample = build(1000).unwrap();
+        let last_size =
+            1000 + crate::wire::MAX_WARRANT_SIZE - crate::wire::encode(&sample).unwrap().len();
+        assert!(last_size < MAX_EXTENSION_VALUE_SIZE);
+        let boundary = build(last_size).unwrap();
+        let bytes = crate::wire::encode(&boundary).unwrap();
+        assert_eq!(bytes.len(), crate::wire::MAX_WARRANT_SIZE);
+        assert_eq!(crate::wire::decode(&bytes).unwrap().id(), boundary.id());
+        assert!(
+            matches!(build(last_size + 1), Err(Error::PayloadTooLarge { size, max }) if size == max + 1)
+        );
     }
 
     #[test]
