@@ -330,6 +330,11 @@ class WarrantTemplate:
                 names.setdefault(f"{tool}.{argument}", []).append((tool, argument))
         narrowed = copy.copy(self)
         narrowed._data = self.document
+        # deepcopy preserves aliases supplied by Python callers. Assignments
+        # replace entries, so each tool needs its own argument mapping as well.
+        narrowed._data["capabilities"] = {
+            tool: dict(arguments) for tool, arguments in narrowed._data["capabilities"].items()
+        }
         narrowed._capabilities = {tool: dict(arguments) for tool, arguments in self._capabilities.items()}
         seen = set()
         for assignment in assignments:

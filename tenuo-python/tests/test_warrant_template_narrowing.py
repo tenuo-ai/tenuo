@@ -38,6 +38,43 @@ def test_narrowing_uses_core_and_keeps_original(bound, value):
     assert narrowed.document["capabilities"]
 
 
+@pytest.mark.parametrize("optional", [False, True])
+def test_narrowing_shared_argument_maps_keeps_display_and_authority_consistent(tmp_path, optional):
+    rule = {"optional": ["a", "b"]} if optional else ["a", "b"]
+    arguments = {"path": rule}
+    source = {"version": 2, "ttl": "5m", "capabilities": {"read": arguments, "write": arguments}}
+    original = WarrantTemplate(source)
+    before = original.document
+    narrowed = original.narrow(["read.path=a"])
+    exact = {"optional": {"exact": "a"}} if optional else {"exact": "a"}
+    assert narrowed.document["capabilities"] == {
+        "read": {"path": exact}, "write": {"path": rule}}
+    expanded_rule = {"optional": {"one_of": ["a", "b"]}} if optional else {"one_of": ["a", "b"]}
+    assert narrowed.expanded()["capabilities"] == {
+        "read": {"path": exact}, "write": {"path": expanded_rule}}
+    assert original.document == before == source
+
+    # The displayed document must mint the same authority as the in-memory
+    # snapshot, including after YAML serialization and strict loading.
+    path = tmp_path / "narrowed.yaml"
+    path.write_text(yaml.safe_dump(narrowed.document))
+    snapshots = [narrowed, WarrantTemplate(narrowed.document),
+                 WarrantTemplate(narrowed.expanded()), WarrantTemplate.load(path)]
+    key = SigningKey.generate()
+    for snapshot in snapshots:
+        warrant = snapshot.mint(key, key.public_key)
+        assert warrant.check_constraints("read", {"path": "a"}) is None
+        assert warrant.check_constraints("read", {"path": "b"}) is not None
+        for value in ("a", "b"):
+            assert warrant.check_constraints("write", {"path": value}) is None
+        assert warrant.check_constraints("write", {"path": "outside"}) is not None
+        assert (warrant.check_constraints("read", {}) is None) is optional
+        assert (warrant.check_constraints("write", {}) is None) is optional
+    original_warrant = original.mint(key, key.public_key)
+    assert original_warrant.check_constraints("read", {"path": "b"}) is None
+    assert original_warrant.check_constraints("write", {"path": "b"}) is None
+
+
 @pytest.mark.parametrize("bound,value", [
     (["a", "b"], "c"), ({"subpath": "/workspace"}, "/workspace/../secret"),
     ({"all": [["a", "b"], {"not": "b"}]}, "b"),
