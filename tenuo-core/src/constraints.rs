@@ -4696,6 +4696,30 @@ impl From<CelConstraint> for Constraint {
 fn mismatch_reason(constraint: &Constraint, value: &ConstraintValue) -> &'static str {
     use std::cmp::Ordering::{Equal, Greater, Less};
 
+    // Negations use a deliberately narrower domain than their positive rule.
+    // In particular, Subpath accepts lists positively but Not(Subpath) does not.
+    // Keep these diagnostics separate from the authorization domain calculation.
+    if matches!(constraint, Constraint::Not(_) | Constraint::NotOneOf(_)) {
+        if matches!(value, ConstraintValue::Float(f) if !f.is_finite()) {
+            return "value is not a finite number";
+        }
+        if let Ok(kinds) = constraint.value_kinds() {
+            if !kinds.accepts(value) {
+                return "value is the wrong type";
+            }
+        }
+    }
+    if let (Constraint::Subpath(_), ConstraintValue::List(items)) = (constraint, value) {
+        return if items
+            .iter()
+            .any(|item| !matches!(item, ConstraintValue::String(_)))
+        {
+            "value contains an item of the wrong type"
+        } else {
+            "value is not a path inside the allowed directory"
+        };
+    }
+
     let typed_leaf = !matches!(
         constraint,
         Constraint::Wildcard(_)
@@ -5021,21 +5045,21 @@ impl ConstraintSet {
                 continue;
             };
 
-            match constraint.matches(value) {
-                Ok(true) => {}
-                Ok(false) | Err(Error::InvalidIpAddress { .. }) | Err(Error::InvalidUrl { .. }) => {
-                    // Invalid runtime IP/URL strings are ordinary mismatches,
-                    // not diagnostic-system failures. Normalize them here so
-                    // diagnostics can collect every violation without leaking
-                    // argument values carried by the parsing error.
-                    violations.push(ConstraintViolation {
-                        field: field.clone(),
-                        kind: ConstraintViolationKind::ConstraintMismatch,
-                        reason: mismatch_reason(constraint, value).to_string(),
-                    });
-                }
+            let reason = match constraint.matches(value) {
+                Ok(true) => continue,
+                Ok(false) => mismatch_reason(constraint, value),
+                // Preserve parser failure context, including under negation:
+                // an invalid input did not match an excluded rule. Never copy
+                // the parser error's argument value into diagnostics.
+                Err(Error::InvalidIpAddress { .. }) => "value is not a valid IP address",
+                Err(Error::InvalidUrl { .. }) => "value is not a valid URL",
                 Err(error) => return Err(error),
-            }
+            };
+            violations.push(ConstraintViolation {
+                field: field.clone(),
+                kind: ConstraintViolationKind::ConstraintMismatch,
+                reason: reason.to_string(),
+            });
         }
 
         Ok(ConstraintDiagnostics {
@@ -6816,6 +6840,201 @@ mod tests {
             }
             other => panic!("unexpected error: {other}"),
         }
+    }
+
+    fn assert_mismatch_reason(constraint: Constraint, value: ConstraintValue, expected: &str) {
+        let matched = constraint.matches(&value);
+        assert!(
+            !matches!(matched, Ok(true)),
+            "case must be denied by the original matcher"
+        );
+        let mut cs = ConstraintSet::new();
+        cs.insert("field", constraint);
+        let args = HashMap::from([("field".to_string(), value)]);
+        let diagnostics = cs.diagnose(&args).unwrap();
+        assert_eq!(diagnostics.violations.len(), 1);
+        let violation = &diagnostics.violations[0];
+        assert_eq!(violation.kind, ConstraintViolationKind::ConstraintMismatch);
+        assert_eq!(violation.reason, expected);
+        match cs.matches(&args).unwrap_err() {
+            Error::ConstraintNotSatisfied { field, reason } => {
+                assert_eq!(field, "field");
+                assert_eq!(reason, expected);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        // All settings and inputs in these cases use this marker. Neither the
+        // structured diagnostics nor the authorization error may disclose it.
+        assert!(!serde_json::to_string(&diagnostics)
+            .unwrap()
+            .contains("private-marker"));
+    }
+
+    #[test]
+    fn test_denial_reason_off_kind_negations() {
+        let constraints: [Constraint; 4] = [
+            NotOneOf::new(["private-marker"]).into(),
+            Not::new(Exact::new("private-marker").into()).into(),
+            Not::new(RegexConstraint::new("private-marker").unwrap().into()).into(),
+            Not::new(Subpath::new("/private-marker").unwrap().into()).into(),
+        ];
+        for constraint in constraints {
+            for value in [ConstraintValue::Integer(7), ConstraintValue::List(vec![])] {
+                assert_mismatch_reason(constraint.clone(), value, "value is the wrong type");
+            }
+        }
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_mismatch_reason(
+                Not::new(Range::new(Some(1.0), Some(2.0)).unwrap().into()).into(),
+                ConstraintValue::Float(value),
+                "value is not a finite number",
+            );
+        }
+    }
+
+    #[test]
+    fn test_denial_reason_subpath_list_domain_differs_from_negation_domain() {
+        let subpath = || Constraint::from(Subpath::new("/private-marker").unwrap());
+        assert_mismatch_reason(
+            subpath(),
+            vec!["/outside/private-marker"].into(),
+            "value is not a path inside the allowed directory",
+        );
+        assert_mismatch_reason(
+            subpath(),
+            ConstraintValue::List(vec![
+                "/private-marker/inside".into(),
+                ConstraintValue::Integer(7),
+            ]),
+            "value contains an item of the wrong type",
+        );
+        assert_mismatch_reason(
+            subpath(),
+            ConstraintValue::Integer(7),
+            "value is the wrong type",
+        );
+        // List support is positive-only; even valid lists are off-kind for Not.
+        assert_mismatch_reason(
+            Not::new(subpath()).into(),
+            vec!["/private-marker/inside"].into(),
+            "value is the wrong type",
+        );
+        for value in [vec![], vec!["/private-marker/inside"]] {
+            let mut cs = ConstraintSet::new();
+            cs.insert("field", subpath());
+            let args = HashMap::from([("field".to_string(), value.into())]);
+            assert!(cs.matches(&args).is_ok());
+            assert!(cs.diagnose(&args).unwrap().violations.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_denial_reason_negation_preserves_parser_failure() {
+        for (constraint, expected) in [
+            (
+                Constraint::from(Cidr::new("10.0.0.0/8").unwrap()),
+                "value is not a valid IP address",
+            ),
+            (
+                Constraint::from(UrlPattern::new("https://private-marker.example/*").unwrap()),
+                "value is not a valid URL",
+            ),
+        ] {
+            for rule in [
+                constraint.clone(),
+                Not::new(constraint.clone()).into(),
+                Not::new(All::new([constraint]).into()).into(),
+            ] {
+                assert_mismatch_reason(rule, "https://[private-marker".into(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn test_denial_reason_remaining_rules_and_types() {
+        let cases: Vec<(Constraint, ConstraintValue, &str)> = vec![
+            (
+                RegexConstraint::new("^private-marker$").unwrap().into(),
+                "other-private-marker".into(),
+                "value does not match the allowed pattern",
+            ),
+            (
+                UrlPattern::new("https://private-marker.example/*")
+                    .unwrap()
+                    .into(),
+                "https://other-private-marker.example/".into(),
+                "value is not a URL the pattern allows",
+            ),
+            (
+                UrlSafe::with_domains(vec!["private-marker.example"]).into(),
+                "https://other-private-marker.example/".into(),
+                "value is not a URL the safety rules allow",
+            ),
+            (
+                Subpath::new("/private-marker").unwrap().into(),
+                "/other-private-marker/file".into(),
+                "value is not a path inside the allowed directory",
+            ),
+            (
+                Shlex::new(vec!["echo private-marker"]).into(),
+                "rm private-marker".into(),
+                "value is not a command the rules allow",
+            ),
+            (
+                Contains::new(["private-marker"]).into(),
+                vec!["other-private-marker"].into(),
+                "value is missing a required item",
+            ),
+            (
+                Subset::new(["private-marker"]).into(),
+                vec!["other-private-marker"].into(),
+                "value has an item that is not allowed",
+            ),
+            (
+                All::new([Exact::new("private-marker").into()]).into(),
+                "other-private-marker".into(),
+                "value fails one of the combined constraints",
+            ),
+            (
+                Any::new([Exact::new("private-marker").into()]).into(),
+                "other-private-marker".into(),
+                "value matches none of the allowed alternatives",
+            ),
+            (
+                Not::new(Exact::new("private-marker").into()).into(),
+                "private-marker".into(),
+                "value matches an excluded constraint",
+            ),
+        ];
+        for (constraint, value, expected) in cases {
+            assert_mismatch_reason(constraint, value, expected);
+        }
+        for constraint in [
+            RegexConstraint::new("private-marker").unwrap().into(),
+            UrlPattern::new("https://private-marker.example/*")
+                .unwrap()
+                .into(),
+            UrlSafe::new().into(),
+            Shlex::new(vec!["echo private-marker"]).into(),
+            Contains::new(["private-marker"]).into(),
+            Subset::new(["private-marker"]).into(),
+        ] {
+            assert_mismatch_reason(
+                constraint,
+                ConstraintValue::Boolean(true),
+                "value is the wrong type",
+            );
+        }
+    }
+
+    #[cfg(feature = "cel")]
+    #[test]
+    fn test_denial_reason_cel() {
+        assert_mismatch_reason(
+            CelConstraint::new("value == 'private-marker'").into(),
+            "other-private-marker".into(),
+            "value is rejected by the CEL expression",
+        );
     }
 
     #[test]
