@@ -34,7 +34,7 @@ A working issuer, holder, propagation path, and verifier exist, and behavioral t
 
 Identify the actual development issuance and invocation entrypoints. Minting fixtures in tests alone do not make a verifier-only application a development loop; report incomplete integration until a legitimate caller path exists. A retained original raw-effect route also prevents claiming the protected workflow is complete, even when its preferred entrypoint passes tests.
 
-Report that:
+State each of these in the report. The label does not imply them, and saying only that production key management is missing does not cover the last two:
 
 - the cryptographic flow is functional;
 - the agent or application can still mint replacement authority; and
