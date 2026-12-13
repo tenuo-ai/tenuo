@@ -37,8 +37,12 @@ The release workflow serializes publication and verification across release refs
 so a later release cannot advance tags while an earlier release is verifying. All publishers
 must use this coordinated flow; npm has no compare-and-swap operation for tags,
 so manual concurrent tag changes are not supported. Existing versions are not
-republished on reruns. Staging tags from an interrupted run are removed on a
-successful retry.
+republished on reruns. Staging tags from an interrupted run are cleaned up on retry. Cleanup failures
+warn with the exact package and tag but do not block the separate consumer
+verification job: an unused version-specific staging tag does not affect
+`latest`, `beta`, or `next`. Publication and channel-promotion failures remain
+fatal. A maintainer with sufficient npm permissions can remove a leftover tag
+with the command in the warning.
 
 After promotion, the publisher exports the exact expected versions to a separate
 verification job. That job runs on a fresh runner with read-only contents
