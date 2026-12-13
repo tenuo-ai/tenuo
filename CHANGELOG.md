@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only, so behavior is unchanged until a parameter set is listed. The
   `ml-dsa` crate has not had an independent audit.
 
+- **YAML template constraints and per-run narrowing.** Templates accept native
+  `subset`, `all`, and bounded `not` forms. Repeatable `tenuo warrant issue
+  --set tool.argument=value` and `WarrantTemplate.narrow(...)` pin declared,
+  bounded arguments to exact strings only when core attenuation proves the
+  narrowing. Optional presence rules and approval gates remain unchanged.
+
 ## [0.3.10] - 2026-12-04
 
 ### Upgrade notes

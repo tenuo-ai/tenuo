@@ -75,6 +75,8 @@ def add_commands(commands, *, doctor=False):
     issue.add_argument("--holder")
     issue.add_argument("--from", dest="parent")
     issue.add_argument("--key")
+    issue.add_argument("--set", dest="values", action="append", default=[], metavar="TOOL.ARG=VALUE",
+                       help="Narrow a declared template argument to an exact string (repeatable)")
     texts = {
         "show": "Print what a warrant or YAML template says",
         "check": "Say whether a warrant allows one tool call, without running it",
@@ -239,7 +241,7 @@ def warrant_command(opts, workspace):
 
     if opts.action == "issue":
         path = expand(opts.template or opts.request)
-        template = WarrantTemplate.load(path)
+        template = WarrantTemplate.load(path).narrow(opts.values)
         data = template.document
         if opts.request:
             if data.get("kind") != "warrant-request" or opts.holder:
