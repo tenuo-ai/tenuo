@@ -30,18 +30,23 @@ model.
 
 ## Install
 
-Install the core package from the npm `beta` tag:
+Install the recommended core package:
 
 ```bash
-npm install @tenuo/core@beta
+npm install @tenuo/core
 ```
 
 For an MCP server using the official v2 SDK, also install the adapter and its
 peer dependency:
 
 ```bash
-npm install @tenuo/mcp@beta @modelcontextprotocol/server
+npm install @tenuo/mcp @modelcontextprotocol/server
 ```
+
+Both packages are currently beta software. Until the first stable npm release,
+`latest` and `beta` point to the same recommended beta. After stable ships,
+unqualified installs follow stable releases; use `@tenuo/core@beta` and
+`@tenuo/mcp@beta` to keep following previews. See the [npm release policy](RELEASING.md).
 
 To have a supported coding agent inspect the installed SDK and implement a
 tested effect boundary for this project:
@@ -977,8 +982,8 @@ smoke tests. That contributor guide is the canonical source for development
 commands.
 
 Publishing is performed by the GitHub Actions release workflow so npm can
-attach provenance. Both TypeScript packages remain on the `beta` dist-tag until
-their public APIs are declared stable.
+attach provenance. The [npm release policy](RELEASING.md) defines default and preview channels
+and verifies actual consumer installs after publication.
 
 ## Security boundaries
 

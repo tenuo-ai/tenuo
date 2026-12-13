@@ -550,7 +550,16 @@ def _warrant_why_denied(self: Warrant, tool: str, args: Optional[dict] = None) -
     import json
 
     playground_url = "https://tenuo.ai/explorer/"
-    playground_hint = f" Debug at: {playground_url}"
+
+    def with_explorer(message: str) -> str:
+        """Append the bare Explorer link as its own sentence or line."""
+        message = message.rstrip()
+        if "\n" in message:
+            return f"{message}\n\n  Debug at: {playground_url}"
+        if not message.endswith((".", "!", "?")):
+            message += "."
+        return f"{message} Debug at: {playground_url}"
+
     explorer_url = playground_url
     try:
         # Construct state object matching App.tsx expectation
@@ -574,7 +583,7 @@ def _warrant_why_denied(self: Warrant, tool: str, args: Optional[dict] = None) -
             deny_code=DenyCode.WARRANT_EXPIRED,
             deny_path="warrant.expired",
             tool=tool,
-            suggestion=f"Warrant expired at {self.expires_at()}. Request a fresh warrant.{playground_hint}",
+            suggestion=with_explorer(f"Warrant expired at {self.expires_at()}. Request a fresh warrant."),
             explorer_url=explorer_url,
         )
 
@@ -586,7 +595,7 @@ def _warrant_why_denied(self: Warrant, tool: str, args: Optional[dict] = None) -
             deny_code=DenyCode.TOOL_NOT_FOUND,
             deny_path="tool.not_found",
             tool=tool,
-            suggestion=f"Tool '{tool}' not in warrant. Available: {available}.{playground_hint}",
+            suggestion=with_explorer(f"Tool '{tool}' not in warrant. Available: {available}."),
             explorer_url=explorer_url,
         )
 
@@ -621,7 +630,7 @@ def _warrant_why_denied(self: Warrant, tool: str, args: Optional[dict] = None) -
                 deny_path="constraints.violation",
                 tool=tool,
                 field=failed_field,
-                suggestion=f"{enhanced_suggestion}{playground_hint}",
+                suggestion=with_explorer(enhanced_suggestion),
                 explorer_url=explorer_url,
             )
     except Exception:
@@ -632,7 +641,7 @@ def _warrant_why_denied(self: Warrant, tool: str, args: Optional[dict] = None) -
             deny_code=DenyCode.CONSTRAINT_MISMATCH,
             deny_path="constraints.error",
             tool=tool,
-            suggestion=f"Could not check constraints.{playground_hint}",
+            suggestion=with_explorer("Could not check constraints."),
             explorer_url=explorer_url,
         )
 

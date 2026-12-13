@@ -4,13 +4,15 @@ Optional adapter for the official MCP TypeScript **v2** server
 (`@modelcontextprotocol/server`). `@tenuo/core` stays free of MCP frameworks.
 Decisions still run in Rust via `tenuo.mcp.verify()`.
 
-> Beta: install this package from the npm `beta` dist-tag. The TypeScript MCP
+> Beta: unqualified installs and `@beta` follow the recommended beta until
+> the first stable release; afterward, unqualified installs follow stable and
+> `@beta` continues to follow previews. The TypeScript MCP
 > adapter API may still change before the first stable npm tag.
 
 Requires **Node 20+**. Peers are required at install time:
 
 ```bash
-npm i @tenuo/mcp@beta @tenuo/core@beta @modelcontextprotocol/server
+npm i @tenuo/mcp @tenuo/core @modelcontextprotocol/server
 ```
 
 ```ts

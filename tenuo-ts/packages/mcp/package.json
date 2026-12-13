@@ -4,7 +4,7 @@
   "description": "Per-call, argument-level authorization for Model Context Protocol (MCP) servers: guard @modelcontextprotocol/server v2 tools with Tenuo warrants (beta).",
   "license": "Apache-2.0",
   "author": "Tenuo Contributors",
-  "homepage": "https://github.com/tenuo-ai/tenuo/tree/main/tenuo-ts/packages/mcp",
+  "homepage": "https://tenuo.ai",
   "bugs": {
     "url": "https://github.com/tenuo-ai/tenuo/issues"
   },
@@ -50,7 +50,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json && node scripts/copy-build-assets.mjs",
     "pack:smoke": "node scripts/pack-smoke.mjs",
-    "publish:npm": "node ../../scripts/npm-release-policy.mjs publish ."
+    "publish:npm": "node ../../scripts/npm-registry-release.mjs publish"
   },
   "engines": {
     "node": ">=20"

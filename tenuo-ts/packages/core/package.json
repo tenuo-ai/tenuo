@@ -4,7 +4,7 @@
   "description": "Task-scoped authorization for AI agents in TypeScript: signed warrants limit which tools an agent can call and with which arguments, verified by the Tenuo Rust core compiled to WASM (beta).",
   "license": "Apache-2.0",
   "author": "Tenuo Contributors",
-  "homepage": "https://github.com/tenuo-ai/tenuo/tree/main/tenuo-ts/packages/core",
+  "homepage": "https://tenuo.ai",
   "bugs": {
     "url": "https://github.com/tenuo-ai/tenuo/issues"
   },
@@ -55,7 +55,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json && node scripts/copy-build-assets.mjs && node scripts/write-build-info.mjs",
     "pack:smoke": "node scripts/pack-smoke.mjs",
-    "publish:npm": "node ../../scripts/npm-release-policy.mjs publish .",
+    "publish:npm": "node ../../scripts/npm-registry-release.mjs publish",
     "build:wasm": "pnpm --dir ../.. build:wasm"
   },
   "engines": {
