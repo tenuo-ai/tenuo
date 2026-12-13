@@ -1,6 +1,6 @@
 [package]
 name = "tenuo-python"
-version = "0.3.10"
+version = "0.4.0"
 edition = "2021"
 authors = ["Tenuo Contributors"]
 description = "Python bindings for Tenuo, task-scoped authorization for AI agents"
