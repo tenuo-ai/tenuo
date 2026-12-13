@@ -614,8 +614,7 @@ def _map_result_to_guard_error(
                 passed=False,
                 constraint_repr=None,
                 value=auth_args.get(why.field, "<not provided>"),
-                # The reason is already in the hint; don't repeat it here.
-                explanation="",
+                explanation=getattr(why, "suggestion", None) or "Constraint not satisfied",
             )
         )
     else:

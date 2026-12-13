@@ -35,6 +35,10 @@ def test_constraint_denial_message(refund):
     # The reason appears once, in the hint, as a sentence before the link.
     assert text.count("not satisfied") == 1
     assert "constraint. Debug at: https://tenuo.ai/explorer/" in text
+    # The structured details still carry the reason for logs and APIs.
+    details = exc.value.to_dict()["details"]["constraints"]
+    assert details[0]["name"] == "amount"
+    assert "not satisfied" in details[0]["explanation"]
 
 
 def test_expected_line_shown_when_constraint_is_known():

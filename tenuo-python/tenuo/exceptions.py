@@ -1477,7 +1477,7 @@ class AuthorizationDenied(ScopeViolation):
         self.reason = reason
 
         # Build the message
-        message = self._build_message()
+        message = self._build_message(hint)
         super().__init__(
             message,
             {
@@ -1496,7 +1496,7 @@ class AuthorizationDenied(ScopeViolation):
             hint=hint,
         )
 
-    def _build_message(self) -> str:
+    def _build_message(self, hint: Optional[str] = None) -> str:
         """Build the diff-style error message."""
         lines = [f"Access denied for tool '{self.tool}'"]
 
@@ -1516,7 +1516,9 @@ class AuthorizationDenied(ScopeViolation):
                 if result.constraint_repr is not None:
                     lines.append(f"     Expected: {result.constraint_repr}")
                 lines.append(f"     Received: {repr(result.value)}")
-                if result.explanation:
+                # Skip a reason the hint line below already gives; the
+                # structured details keep it either way.
+                if result.explanation and not (hint and result.explanation.strip() in hint):
                     lines.append(f"     Reason: {result.explanation}")
 
             for result in passed:
