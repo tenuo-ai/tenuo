@@ -41,7 +41,7 @@ if [ ! -f .env ] || [ "$1" == "--regenerate" ]; then
     if [ ! -f tenuo-core/target/release/tenuo ]; then
         echo "  Building Tenuo CLI..."
         cd tenuo-core
-        cargo build --release --bin tenuo --features "control-plane,data-plane" 2>/dev/null
+        cargo build --release --bin tenuo --features "control-plane,data-plane,cli" 2>/dev/null
         cd ..
     fi
     

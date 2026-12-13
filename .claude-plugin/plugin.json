@@ -1,0 +1,13 @@
+{
+  "name": "tenuo",
+  "description": "Implement, create, triage, and audit Tenuo warrants (capability tokens) for AI agents",
+  "version": "0.3.10",
+  "author": {
+    "name": "Tenuo Contributors",
+    "email": "team@tenuo.ai"
+  },
+  "homepage": "https://tenuo.ai",
+  "repository": "https://github.com/tenuo-ai/tenuo",
+  "license": "Apache-2.0"
+}
+

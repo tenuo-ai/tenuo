@@ -1,7 +1,8 @@
 name: Authorizer Binaries
 
-# Prebuilt ``tenuo-authorizer`` archives for ``tenuo-claude install-authorizer``.
-# Asset names: ``tenuo-authorizer-{tag}-{triple}.tar.gz`` (``.zip`` on Windows).
+# Prebuilt ``tenuo-authorizer`` and ``tenuo`` CLI archives for
+# ``tenuo-claude install-authorizer``, ``cargo binstall tenuo``, and Homebrew.
+# Asset names: ``{bin}-{tag}-{triple}.tar.gz`` (``.zip`` on Windows).
 #
 # Triggers:
 #   - release published → build at the release tag, upload binaries + SHA256SUMS
@@ -115,28 +116,32 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Asset tag: ${TAG}"
 
-      - name: Build tenuo-authorizer
+      - name: Build tenuo-authorizer and tenuo CLI
         working-directory: tenuo-core
-        run: cargo build --release --bin tenuo-authorizer --features data-plane,server --locked
+        run: |
+          cargo build --release --bin tenuo-authorizer --features data-plane,server --locked
+          cargo build --release --bin tenuo --features control-plane,data-plane,cli --locked
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          ASSET="tenuo-authorizer-${{ steps.meta.outputs.tag }}-${{ matrix.triple }}.tar.gz"
+          AUTHZ_ASSET="tenuo-authorizer-${{ steps.meta.outputs.tag }}-${{ matrix.triple }}.tar.gz"
+          CLI_ASSET="tenuo-${{ steps.meta.outputs.tag }}-${{ matrix.triple }}.tar.gz"
           mkdir -p dist
-          tar -czf "dist/${ASSET}" -C tenuo-core/target/release tenuo-authorizer
-          echo "ASSET_NAME=${ASSET}" >> "$GITHUB_ENV"
+          tar -czf "dist/${AUTHZ_ASSET}" -C tenuo-core/target/release tenuo-authorizer
+          tar -czf "dist/${CLI_ASSET}" -C tenuo-core/target/release tenuo
           ls -la dist/
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $asset = "tenuo-authorizer-${{ steps.meta.outputs.tag }}-${{ matrix.triple }}.zip"
+          $authzAsset = "tenuo-authorizer-${{ steps.meta.outputs.tag }}-${{ matrix.triple }}.zip"
+          $cliAsset = "tenuo-${{ steps.meta.outputs.tag }}-${{ matrix.triple }}.zip"
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path tenuo-core/target/release/tenuo-authorizer.exe -DestinationPath "dist/$asset" -Force
-          "ASSET_NAME=$asset" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Compress-Archive -Path tenuo-core/target/release/tenuo-authorizer.exe -DestinationPath "dist/$authzAsset" -Force
+          Compress-Archive -Path tenuo-core/target/release/tenuo.exe -DestinationPath "dist/$cliAsset" -Force
           Get-ChildItem dist
 
       - name: Upload build artifact
@@ -171,7 +176,7 @@ jobs:
         working-directory: dist
         run: |
           shopt -s nullglob
-          files=(tenuo-authorizer-*)
+          files=(tenuo-*)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No release binaries found in dist/"
             ls -la
@@ -184,6 +189,6 @@ jobs:
         run: |
           gh release upload "${{ steps.meta.outputs.tag }}" \
             --repo "${{ github.repository }}" \
-            dist/tenuo-authorizer-* dist/SHA256SUMS --clobber
+            dist/tenuo-* dist/SHA256SUMS --clobber
         env:
           GH_TOKEN: ${{ github.token }}
