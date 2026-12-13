@@ -2,8 +2,8 @@ apiVersion: v2
 name: tenuo-authorizer
 description: Task-scoped cryptographic authorization service for AI agents on Kubernetes
 type: application
-version: 0.3.10
-appVersion: "0.3.10"
+version: 0.3.11
+appVersion: "0.3.11"
 icon: https://raw.githubusercontent.com/tenuo-ai/tenuo/main/docs/images/tenuo-logo.svg
 keywords:
   - authorization
