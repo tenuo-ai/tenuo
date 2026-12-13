@@ -320,6 +320,15 @@ execute_tool(result.clean_arguments)
 clean = verifier.verify_or_raise("read_file", {"path": path}, meta=request_meta)
 ```
 
+For optional warrant arguments, pass server-owned defaults to `verify()` (for
+example, `defaults={"limit": 50}`), or provide a trusted `input_schema` that
+declares them. These checks do not add defaults to `clean_arguments`; the
+handler must use the same defaults. `SecureMCPClient` can check only defaults
+the remote tool advertises. Neither it nor a standalone verifier can discover
+an undocumented default inside the remote implementation. Keep security-relevant
+arguments required when their effective defaults are unknown. See
+[defaults at remote enforcement points](constraints.md#defaults-at-remote-enforcement-points).
+
 ### Pattern 4: Securing LangChain MCP Adapters
 
 If you're already using `langchain-mcp-adapters`, wrap its tools with `guard_tools()`:

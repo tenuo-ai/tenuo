@@ -129,3 +129,8 @@ both the warrant and the host ceiling without adding them to the signed or
 returned arguments. Explicit arguments take precedence; required fields still
 have to be sent, and null defaults leave fields absent. Keep this map in sync
 with the handler's defaults. Computed defaults must be sent explicitly.
+
+If the map omits a default, verification cannot discover it inside the handler:
+a signed optional field may remain absent. For security-relevant arguments
+whose effective defaults are unknown, require the caller to supply and sign the
+value instead. See [defaults at remote enforcement points](../../../docs/constraints.md#defaults-at-remote-enforcement-points).

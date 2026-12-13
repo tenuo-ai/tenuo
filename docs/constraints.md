@@ -2172,13 +2172,54 @@ def export_all(table: str, limit: int = 100000): ... # {"table": "orders"} is re
 ```
 
 The refusal names the argument and the default, and the caller can send a value
-the warrant allows. A default of `None` counts as left out. A default the
-adapter cannot read, such as one computed when the tool runs, is refused until
-the call sends a value. This applies to FastAPI query parameters, FastMCP tools,
+the warrant allows. A default of `None` counts as left out. When an adapter
+detects a default it cannot read, such as a declared default factory, it refuses
+the omitted argument until the call sends a value. This applies to FastAPI query
+parameters, FastMCP tools,
 the MCP client, A2A skills, Temporal activities, AutoGen, LangChain, LangGraph,
 CrewAI, OpenAI and Google ADK; `@guard` checks every default of the function it
-wraps. If you call the engine directly, add the tool's defaults to the
-arguments before the check.
+wraps. For signed inbound calls, keep the original arguments for proof of
+possession, approval hashes and receipts; pass known defaults through the
+adapter's separate `defaults` option where supported. Adding a default to the
+signed arguments after signing changes the request.
+
+### Defaults at remote enforcement points
+
+An optional declaration signs a presence rule and a value constraint. It does
+**not** sign a default value, and it does not mean the verifier knows what an
+omitted argument will do. This is the shipped alternative to the
+`Optional(constraint, default=X)` proposal in
+[issue #770](https://github.com/tenuo-ai/tenuo/issues/770); no default is embedded
+in the warrant or preserved by attenuation.
+
+Default checks need information from the destination's function, schema, or a
+server-owned default map. A remote tool can omit its default from its schema,
+or apply one inside its implementation. Without that information the verifier
+sees an absent optional argument and accepts its omission; it cannot detect or
+check the hidden default. This differs from a *detected* unreadable default,
+which the Python adapters refuse. A Python `None` default also stays absent for
+this check; explicit null in a signed optional argument is still checked as a
+value.
+
+For an argument whose effective value matters to authorization, such as a
+Kubernetes namespace, use one of these deployment choices:
+
+- Keep the argument **required** in the warrant and have the caller send and
+  sign the intended value. This works when an intermediary cannot inspect or
+  rewrite the destination's defaults.
+- At the receiving enforcement point, supply trusted defaults that match the
+  handler's actual behavior, and check them before invoking it. A proxy's
+  assumed default or a schema from an untrusted destination does not establish
+  what will execute. The SDK's `defaults` check does not itself insert values
+  into the forwarded arguments.
+
+Closed-world checking still rejects caller-supplied undeclared arguments. It
+neither constrains hidden server behavior nor makes `_allow_unknown` necessary
+for a declared optional argument. Keep `allow_unknown` disabled unless the
+issuer deliberately permits additional arguments.
+
+### Verifier compatibility
+
 Optional declarations still require verifier support for the entire value
 constraint. Unknown types, including those inside composite constraints, and
 CEL constraints on builds without CEL support are rejected even when omitted.

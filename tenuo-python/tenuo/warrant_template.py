@@ -12,6 +12,9 @@ from pathlib import Path
 
 from .local_cli.files import DocumentError, check_public_material, expand, fields, load_public_key, load_yaml
 
+# Matches tenuo-core::constraints::MAX_CONSTRAINT_DEPTH (not exported to Python).
+_MAX_CONSTRAINT_DEPTH = 32
+
 _RANGE = re.compile(r"(-?\d+(?:\.\d+)?)?\.\.(-?\d+(?:\.\d+)?)?")
 
 
@@ -46,7 +49,9 @@ def _pinned(value):
     return isinstance(value, bool) or _exact_number(value)
 
 
-def expanded_constraint(value):
+def expanded_constraint(value, *, _depth=0):
+    if _depth > _MAX_CONSTRAINT_DEPTH:
+        raise DocumentError("constraint nesting exceeds 32 levels")
     if isinstance(value, (bool, int, float)):
         # A bare number or true/false is that exact value; "5" in quotes is the string.
         return {"exact": value}
@@ -67,6 +72,11 @@ def expanded_constraint(value):
         raise DocumentError(
             "constraint needs a string, a number, true or false, a list of those, or one explicit typed mapping"
         )
+    kind, argument = next(iter(value.items()))
+    if kind == "all" and isinstance(argument, list):
+        return {kind: [expanded_constraint(child, _depth=_depth + 1) for child in argument]}
+    if kind == "not":
+        return {kind: expanded_constraint(argument, _depth=_depth + 1)}
     return copy.deepcopy(value)
 
 
@@ -102,6 +112,8 @@ def _template_syntax(constraint):
     if name == "OneOf":
         values = list(constraint.values)
         return values if all(isinstance(v, str) or _pinned(v) for v in values) else {"one_of": values}
+    if name == "Subset":
+        return {"subset": list(constraint.allowed)}
     if name == "Range":
         bounds = [constraint.min, constraint.max]
         if all(b is None or float(b).is_integer() for b in bounds):
@@ -133,12 +145,27 @@ def constraint_document(constraint):
     return repr(constraint)
 
 
-def compile_constraint(value):
+def compile_constraint(value, *, _depth=0, _allow_not=False):
     """Compile readable syntax through existing native constraint constructors."""
-    from tenuo import Exact, OneOf, Pattern, Range, Regex, Subpath, UrlPattern, Wildcard
+    from tenuo import All, Exact, Not, OneOf, Pattern, Range, Regex, Subpath, Subset, UrlPattern, Wildcard
 
-    document = expanded_constraint(value)
+    if _depth > _MAX_CONSTRAINT_DEPTH:
+        raise DocumentError("constraint nesting exceeds 32 levels")
+    # Do not deepcopy an unvalidated recursive document: Python callers can
+    # supply cycles, and those must hit the depth guard before native conversion.
+    document = value if isinstance(value, dict) and len(value) == 1 else expanded_constraint(value)
     kind, argument = next(iter(document.items()))
+    if kind == "all":
+        if not isinstance(argument, list) or not argument:
+            raise DocumentError("all needs a nonempty list of constraints")
+        children = [compile_constraint(child, _depth=_depth + 1, _allow_not=True) for child in argument]
+        if not any(type(child).__name__ not in ("Not", "Wildcard", "AnyValue") for child in children):
+            raise DocumentError("all needs a positive constraint alongside exclusions, not only not or any")
+        return All(children)
+    if kind == "not":
+        if not _allow_not:
+            raise DocumentError("not must be inside all with a positive constraint")
+        return Not(compile_constraint(argument, _depth=_depth + 1))
     if kind == "wildcard" and argument is True:
         return Wildcard()
     if kind == "range":
@@ -150,6 +177,10 @@ def compile_constraint(value):
         if low is not None and high is not None and low > high:
             raise DocumentError("range min must not exceed max")
         return Range(low, high)
+    if kind == "subset":
+        if not isinstance(argument, list) or not all(isinstance(v, str) or _pinned(v) for v in argument):
+            raise DocumentError("subset needs a list of strings, numbers or true/false")
+        return Subset(argument)
     if kind == "one_of":
         if not isinstance(argument, list) or not argument or not all(isinstance(v, str) or _pinned(v) for v in argument):
             raise DocumentError("one_of needs a nonempty list of strings, numbers or true/false")
