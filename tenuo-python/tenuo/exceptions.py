@@ -153,6 +153,7 @@ __all__ = [
     "UnknownProvider",
     # Configuration errors
     "ConfigurationError",
+    "InvalidReceipt",
     "MCPToolCallError",
     "FeatureNotEnabled",
     # Runtime errors
@@ -1351,6 +1352,18 @@ class ConfigurationError(TenuoError):
 
 
 @wire_code(ErrorCode.INVALID_PAYLOAD_STRUCTURE)
+class InvalidReceipt(TenuoError):
+    """A receipt could not be decoded, or its signature does not verify."""
+
+    error_code = "invalid_receipt"
+    rust_variant = "InvalidReceipt"
+
+    def __init__(self, reason: str, hint: Optional[str] = None):
+        message = reason if reason.lower().startswith("invalid receipt") else f"Invalid receipt: {reason}"
+        super().__init__(message, {"reason": reason}, hint=hint)
+
+
+@wire_code(ErrorCode.INVALID_PAYLOAD_STRUCTURE)
 class MCPToolCallError(TenuoError):
     """The MCP server returned a tool result with ``isError=True``."""
 
@@ -1418,7 +1431,7 @@ class ConstraintResult:
         self,
         name: str,
         passed: bool,
-        constraint_repr: str,
+        constraint_repr: Optional[str],
         value: Any,
         explanation: str = "",
     ):
@@ -1432,7 +1445,7 @@ class ConstraintResult:
         icon = "✅" if self.passed else "❌"
         if self.passed:
             return f"{icon} {self.name}: OK"
-        return f"{icon} {self.name}: {self.explanation}"
+        return f"{icon} {self.name}: {self.explanation or 'not satisfied'}"
 
 
 @wire_code(ErrorCode.TOOL_NOT_AUTHORIZED)
@@ -1464,7 +1477,7 @@ class AuthorizationDenied(ScopeViolation):
         self.reason = reason
 
         # Build the message
-        message = self._build_message()
+        message = self._build_message(hint)
         super().__init__(
             message,
             {
@@ -1483,7 +1496,7 @@ class AuthorizationDenied(ScopeViolation):
             hint=hint,
         )
 
-    def _build_message(self) -> str:
+    def _build_message(self, hint: Optional[str] = None) -> str:
         """Build the diff-style error message."""
         lines = [f"Access denied for tool '{self.tool}'"]
 
@@ -1498,9 +1511,14 @@ class AuthorizationDenied(ScopeViolation):
 
             for result in failed:
                 lines.append(f"  ❌ {result.name}:")
-                lines.append(f"     Expected: {result.constraint_repr}")
+                # Callers pass None when the constraint is not known here, or
+                # must not be shown (denial text never carries warrant values).
+                if result.constraint_repr is not None:
+                    lines.append(f"     Expected: {result.constraint_repr}")
                 lines.append(f"     Received: {repr(result.value)}")
-                if result.explanation:
+                # Skip a reason the hint line below already gives; the
+                # structured details keep it either way.
+                if result.explanation and not (hint and result.explanation.strip() in hint):
                     lines.append(f"     Reason: {result.explanation}")
 
             for result in passed:

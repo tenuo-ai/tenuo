@@ -37,6 +37,9 @@ static_resources:
               transport_api_version: V3
               # Fail closed: if the authorizer is down or times out, deny.
               failure_mode_allow: false
+              # Send a repeated header as separate headers, as the backend receives
+              # it, so the authorizer can refuse one it checks.
+              encode_raw_headers: true
               # Forward the JSON body so `from: body` extraction works.
               with_request_body:
                 max_request_bytes: 65536

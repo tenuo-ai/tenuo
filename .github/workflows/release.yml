@@ -10,8 +10,15 @@ on:
         required: true
         type: string
 
+# Keep publication and its separate consumer verification in one serialized run.
+# PyPI-only manual rebuilds use a separate group and do not change npm channels.
+concurrency:
+  group: release-${{ github.event_name }}
+  cancel-in-progress: false
+
 # Permissions for release workflow
 permissions:
+  checks: read
   contents: read
   packages: write
   id-token: write  # For trusted publishing
@@ -25,25 +32,29 @@ jobs:
     name: Publish to crates.io
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    env:
+      # Match the manual publisher: deep wire-format tests need a larger
+      # test-thread stack in optimized builds.
+      RUST_MIN_STACK: 8388608
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: stable
 
       - name: Verify crate builds
         working-directory: tenuo-core
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Run tests
         working-directory: tenuo-core
-        run: cargo test --release
+        run: cargo test --release --locked
 
       - name: Publish to crates.io
         working-directory: tenuo-core
-        run: cargo publish --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   # abi3: one wheel per OS/arch. Linux aarch64 uses the same manylinux_2_28
   # container as x86_64, on the native ubuntu-24.04-arm runner.
@@ -60,12 +71,12 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: stable
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -148,7 +159,7 @@ jobs:
           fi
 
       - name: Upload wheel
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: wheel-${{ matrix.os }}
           path: tenuo-python/target/wheels/*.whl
@@ -164,12 +175,12 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: stable
 
       - name: Setup Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -183,7 +194,7 @@ jobs:
         run: maturin sdist
 
       - name: Upload sdist
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sdist
           path: tenuo-python/target/wheels/*.tar.gz
@@ -258,22 +269,25 @@ jobs:
           fi
 
       - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        # PyPI Trusted Publishing: the job's OIDC token (id-token: write) is
+        # exchanged for a short-lived upload token, and attestations are attached.
         with:
-          password: ${{ secrets.PYPI_TOKEN }}
           packages-dir: dist/
           skip-existing: true
 
-  # Publish the TypeScript SDK as a beta while the Python/Rust release remains stable.
-  publish-npm-beta:
-    name: Publish TypeScript beta to npm
+  # Publish both TypeScript packages on the channel derived from their version.
+  publish-npm:
+    name: Publish TypeScript packages to npm
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    outputs:
+      consumer_plan: ${{ steps.npm-publish.outputs.consumer_plan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # stable
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable
         with:
           toolchain: stable
           targets: wasm32-unknown-unknown
@@ -282,12 +296,12 @@ jobs:
         run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 9.15.9
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: pnpm
@@ -298,51 +312,135 @@ jobs:
         working-directory: tenuo-ts
         run: pnpm install --frozen-lockfile
 
+      - name: Validate npm release policy
+        id: npm-policy
+        working-directory: tenuo-ts
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r version dist_tag < <(node scripts/npm-release-policy.mjs check-workspace)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$dist_tag" >> "$GITHUB_OUTPUT"
+          if node scripts/npm-release-policy.mjs release-tag "$version" "${GITHUB_REF_NAME}"; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Publishing @tenuo packages at $version on npm dist-tag $dist_tag"
+          elif npm view "@tenuo/core@${version}" version >/dev/null 2>&1 && \
+            npm view "@tenuo/mcp@${version}" version >/dev/null 2>&1; then
+            # A coordinated release that did not bump the TypeScript packages.
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::@tenuo packages stay at published $version; skipping npm for ${GITHUB_REF_NAME}"
+          else
+            echo "Unpublished @tenuo version $version does not match release tag ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+
+      - name: Require stable-release checks for the tagged commit
+        if: steps.npm-policy.outputs.publish == 'true' && steps.npm-policy.outputs.dist_tag == 'latest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          required_checks=(
+            "TypeScript SDK"
+            "TypeScript SDK (Node 22)"
+            "TypeScript SDK (Node 24)"
+            "TypeScript SDK (Windows pack smoke)"
+            "TypeScript Red Team Tests"
+            "TypeScript Differential Security"
+            "TypeScript Mutation Security"
+          )
+          # A release can be published while CI is still running on the
+          # tagged commit, so wait for the required checks to finish.
+          for attempt in {1..60}; do
+            if ! runs=$(gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?filter=latest&per_page=100" \
+              --jq '.check_runs[] | select(.app.slug == "github-actions") | [.name, .status, (.conclusion // "")] | @tsv'); then
+              echo "Check-run query failed (attempt ${attempt}/60)" >&2
+              sleep 30
+              continue
+            fi
+            pending=()
+            for check_name in "${required_checks[@]}"; do
+              run=$(awk -F'\t' -v name="$check_name" '$1 == name' <<< "$runs" | head -n 1)
+              IFS=$'\t' read -r _ status conclusion <<< "$run"
+              if [ "${status:-}" != "completed" ]; then
+                pending+=("$check_name")
+              elif [ "$conclusion" != "success" ]; then
+                echo "Required check did not succeed for ${GITHUB_SHA}: $check_name ($conclusion)" >&2
+                exit 1
+              fi
+            done
+            if [ "${#pending[@]}" -eq 0 ]; then
+              exit 0
+            fi
+            echo "Waiting for ${pending[*]} (attempt ${attempt}/60)"
+            sleep 30
+          done
+          echo "Required checks did not finish for ${GITHUB_SHA}: ${pending[*]}" >&2
+          exit 1
+
       - name: Build WASM
+        if: steps.npm-policy.outputs.publish == 'true'
         working-directory: tenuo-ts
         run: pnpm build:wasm
 
       - name: Typecheck
+        if: steps.npm-policy.outputs.publish == 'true'
         working-directory: tenuo-ts
         run: pnpm typecheck
 
       - name: Test
+        if: steps.npm-policy.outputs.publish == 'true'
         working-directory: tenuo-ts
         run: pnpm test
 
       - name: Pack smoke
+        if: steps.npm-policy.outputs.publish == 'true'
         working-directory: tenuo-ts
         run: pnpm --filter @tenuo/core build && pnpm --filter @tenuo/core pack:smoke && pnpm --filter @tenuo/mcp build && pnpm --filter @tenuo/mcp pack:smoke
 
-      - name: Publish @tenuo/core beta
-        working-directory: tenuo-ts/packages/core
+      - name: Publish packages and export expected consumer versions
+        id: npm-publish
+        if: steps.npm-policy.outputs.publish == 'true'
+        working-directory: tenuo-ts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          VERSION=$(node -p "require('./package.json').version")
-          if npm view "@tenuo/core@${VERSION}" version >/dev/null 2>&1; then
-            echo "@tenuo/core@${VERSION} already exists; skipping publish"
-          else
-            npm publish --access public --provenance --tag beta
-          fi
-          # Stay on the beta dist-tag. Also move latest so an untagged
-          # `npm i @tenuo/core` is not stuck on an older prerelease.
-          npm dist-tag add "@tenuo/core@${VERSION}" beta
-          npm dist-tag add "@tenuo/core@${VERSION}" latest
+        run: node scripts/npm-registry-release.mjs publish
 
-      - name: Publish @tenuo/mcp beta
-        working-directory: tenuo-ts/packages/mcp
+  verify-npm:
+    name: Verify public npm installs
+    needs: publish-npm
+    if: needs.publish-npm.outputs.consumer_plan != ''
+    runs-on: ubuntu-latest
+    # Registry lifecycle scripts and runtime consumers must never share a runner
+    # with publishing secrets or permission to request provenance OIDC tokens.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 9.15.9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+
+      - name: Install verification dependencies
+        working-directory: tenuo-ts
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Verify public npm installs
+        working-directory: tenuo-ts
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          VERSION=$(node -p "require('./package.json').version")
-          if npm view "@tenuo/mcp@${VERSION}" version >/dev/null 2>&1; then
-            echo "@tenuo/mcp@${VERSION} already exists; skipping publish"
-          else
-            npm publish --access public --provenance --tag beta
-          fi
-          npm dist-tag add "@tenuo/mcp@${VERSION}" beta
-          npm dist-tag add "@tenuo/mcp@${VERSION}" latest
+          NPM_CONSUMER_PLAN: ${{ needs.publish-npm.outputs.consumer_plan }}
+        run: node scripts/npm-registry-release.mjs verify
 
   # Docker: native amd64 + arm64 per platform (no QEMU), then merge manifests.
   docker-authorizer-build:
@@ -366,16 +464,25 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Docker metadata (labels)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: tenuo/authorizer
+          images: |
+            tenuo/authorizer
+            ghcr.io/tenuo-ai/authorizer
 
       - name: Build and push by digest
         id: build
@@ -387,7 +494,10 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=release-authorizer-${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=release-authorizer-${{ matrix.platform }}
-          outputs: type=image,name=tenuo/authorizer,push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: mode=max
+          outputs: |
+            type=image,"name=docker.io/tenuo/authorizer,ghcr.io/tenuo-ai/authorizer",push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
         run: |
@@ -396,7 +506,7 @@ jobs:
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: digests-release-authorizer-${{ matrix.digest-suffix }}
           path: /tmp/digests/*
@@ -407,7 +517,15 @@ jobs:
     name: Docker Authorizer (manifest)
     runs-on: ubuntu-latest
     needs: [docker-authorizer-build]
+    # One publish per image at a time, across both workflows, so two runs
+    # can't both pass the tag check and then overwrite each other.
+    concurrency:
+      group: docker-publish-tenuo-authorizer
+      cancel-in-progress: false
+      queue: max
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Download digests
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -419,12 +537,19 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Docker metadata
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata (Docker Hub)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -434,17 +559,31 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
 
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
-        env:
-          DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
-        run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'tenuo/authorizer@sha256:%s ' *)
+      - name: Docker metadata (GHCR)
+        id: meta_ghcr
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/tenuo-ai/authorizer
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
 
-      - name: Inspect image
-        run: docker buildx imagetools inspect tenuo/authorizer:${{ steps.meta.outputs.version }}
+      # Full versions are immutable; matching versions can resume a failed mirror.
+      # Retries preserve existing aliases to avoid rolling back newer releases.
+      - name: Publish or resume manifest lists
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
+          GHCR_METADATA_OUTPUT_JSON: ${{ steps.meta_ghcr.outputs.json }}
+        run: |
+          python3 scripts/publish_image_manifest.py \
+            --image authorizer --version "$RELEASE_VERSION" --digests-dir /tmp/digests
+
+      - name: Inspect images
+        run: |
+          docker buildx imagetools inspect tenuo/authorizer:${{ steps.meta.outputs.version }}
+          docker buildx imagetools inspect ghcr.io/tenuo-ai/authorizer:${{ steps.meta.outputs.version }}
 
   docker-control-build:
     name: Docker Control (${{ matrix.platform }})
@@ -467,16 +606,25 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Docker metadata (labels)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: tenuo/control
+          images: |
+            tenuo/control
+            ghcr.io/tenuo-ai/control
 
       - name: Build and push by digest
         id: build
@@ -488,7 +636,10 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=release-control-${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=release-control-${{ matrix.platform }}
-          outputs: type=image,name=tenuo/control,push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: mode=max
+          outputs: |
+            type=image,"name=docker.io/tenuo/control,ghcr.io/tenuo-ai/control",push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
         run: |
@@ -497,7 +648,7 @@ jobs:
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v4.6.2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: digests-release-control-${{ matrix.digest-suffix }}
           path: /tmp/digests/*
@@ -508,7 +659,15 @@ jobs:
     name: Docker Control (manifest)
     runs-on: ubuntu-latest
     needs: [docker-control-build]
+    # One publish per image at a time, across both workflows, so two runs
+    # can't both pass the tag check and then overwrite each other.
+    concurrency:
+      group: docker-publish-tenuo-control
+      cancel-in-progress: false
+      queue: max
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Download digests
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -520,12 +679,19 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to Docker Hub
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Docker metadata
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata (Docker Hub)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -535,14 +701,39 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
 
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
-        env:
-          DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
-        run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'tenuo/control@sha256:%s ' *)
+      - name: Docker metadata (GHCR)
+        id: meta_ghcr
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/tenuo-ai/control
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
 
-      - name: Inspect image
-        run: docker buildx imagetools inspect tenuo/control:${{ steps.meta.outputs.version }}
+      # Full versions are immutable; matching versions can resume a failed mirror.
+      # Retries preserve existing aliases to avoid rolling back newer releases.
+      - name: Publish or resume manifest lists
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
+          GHCR_METADATA_OUTPUT_JSON: ${{ steps.meta_ghcr.outputs.json }}
+        run: |
+          python3 scripts/publish_image_manifest.py \
+            --image control --version "$RELEASE_VERSION" --digests-dir /tmp/digests
+
+      - name: Inspect images
+        run: |
+          docker buildx imagetools inspect tenuo/control:${{ steps.meta.outputs.version }}
+          docker buildx imagetools inspect ghcr.io/tenuo-ai/control:${{ steps.meta.outputs.version }}
+
+  publish-helm-chart:
+    name: Publish Helm chart
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    needs: [docker-authorizer-merge]
+    uses: ./.github/workflows/publish-helm-chart.yml
+    permissions:
+      contents: write
+      packages: write
+    with:
+      release_tag: ${{ github.event.release.tag_name }}

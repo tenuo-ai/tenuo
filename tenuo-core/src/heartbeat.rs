@@ -107,6 +107,84 @@ pub struct AuthorizationEvent {
     /// Verified approval records (present when human-in-the-loop approvals were required)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approvals: Option<Vec<ApprovalRecord>>,
+    /// Hex SHA-256 that names the call this event records: the warrant, the
+    /// tool, the arguments that were checked and the holder
+    /// ([`crate::approval::compute_request_hash`]). Covered by the receipt
+    /// signature. Set with [`AuthorizationEvent::bind_request`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_hash: Option<String>,
+    /// Standard base64 of the canonical CBOR of the arguments that
+    /// `request_hash` covers ([`crate::approval::canonical_tool_args_cbor`]),
+    /// so the hash can be recomputed from the stored event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_args_cbor: Option<String>,
+    /// Facts for this decision's version 1 receipt, held until the event is
+    /// signed for upload. Never sent. Set with
+    /// [`AuthorizationEvent::with_receipt_evidence`].
+    #[serde(skip)]
+    pub receipt_evidence: Option<ReceiptEvidence>,
+    /// Standard base64 of the signed version 1 receipt for this decision: the
+    /// CBOR of a [`crate::receipt::Receipt`]. Present once the event has been
+    /// signed for upload, when it carried receipt evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_cbor_b64: Option<String>,
+}
+
+/// The revocation list and trusted roots an enforcement point decided under,
+/// as a version 1 receipt commits to them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReceiptTrustContext {
+    /// Version of the installed revocation list, if one is installed.
+    pub srl_version: Option<u64>,
+    /// SHA-256 of the installed revocation list ([`crate::srl_commitment_digest`]).
+    pub srl_hash: Option<[u8; 32]>,
+    /// SHA-256 of the trusted root set ([`crate::trusted_roots_digest`]).
+    pub trusted_roots_hash: Option<[u8; 32]>,
+}
+
+/// Computes a [`ReceiptTrustContext`]. Each signed list caches its own artifact digest.
+#[derive(Debug, Default)]
+pub struct ReceiptTrustCache;
+
+impl ReceiptTrustCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// The trust context `authorizer` is deciding under now.
+    pub fn context(&self, authorizer: &Authorizer) -> ReceiptTrustContext {
+        let roots: Vec<[u8; 32]> = authorizer
+            .trusted_root_keys()
+            .iter()
+            .map(|key| key.to_bytes())
+            .collect();
+        let mut context = ReceiptTrustContext {
+            srl_version: None,
+            srl_hash: None,
+            trusted_roots_hash: Some(crate::trusted_roots_digest(&roots)),
+        };
+        if let Some(srl) = authorizer.installed_revocation_list() {
+            context.srl_version = Some(srl.version());
+            context.srl_hash = srl.commitment_digest().ok();
+        }
+        context
+    }
+}
+
+/// What a version 1 receipt records that the event's own fields do not carry.
+///
+/// The rest of the receipt is taken from the event it is attached to, so the
+/// two cannot describe different decisions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReceiptEvidence {
+    /// The holder's proof of possession, when it verified for this call. An
+    /// allowed call without one gets no receipt.
+    pub pop_signature: Option<[u8; 64]>,
+    /// Kebab-case error name for a refusal ([`crate::Error::name`]).
+    pub decision_code: Option<String>,
+    /// The revocation list and trusted roots in force.
+    pub trust: ReceiptTrustContext,
 }
 
 impl AuthorizationEvent {
@@ -139,6 +217,10 @@ impl AuthorizationEvent {
             request_id,
             arguments,
             approvals,
+            request_hash: None,
+            request_args_cbor: None,
+            receipt_evidence: None,
+            receipt_cbor_b64: None,
         }
     }
 
@@ -173,8 +255,142 @@ impl AuthorizationEvent {
             request_id,
             arguments,
             approvals,
+            request_hash: None,
+            request_args_cbor: None,
+            receipt_evidence: None,
+            receipt_cbor_b64: None,
         }
     }
+}
+
+impl AuthorizationEvent {
+    /// Bind this event to the call it records.
+    ///
+    /// `args` are the arguments the warrant was checked against and `holder`
+    /// is the leaf warrant's holder. Sets `request_hash`, which the receipt
+    /// signature covers, and `request_args_cbor`. The hash is the one an
+    /// approval for the same call carries. The event is returned unchanged
+    /// when the arguments cannot be encoded.
+    pub fn bind_request(
+        mut self,
+        args: &HashMap<String, crate::constraints::ConstraintValue>,
+        holder: Option<&PublicKey>,
+    ) -> Self {
+        if let Some(args_cbor) = crate::approval::canonical_tool_args_cbor(args) {
+            let hash =
+                crate::approval::compute_request_hash(&self.warrant_id, &self.tool, args, holder);
+            self.request_hash = Some(hex::encode(hash));
+            self.request_args_cbor = Some(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                args_cbor,
+            ));
+        }
+        self
+    }
+
+    /// Bind the event to the same instant used for authorization.
+    pub fn evaluated_at(mut self, at: DateTime<Utc>) -> Self {
+        self.timestamp = at.to_rfc3339();
+        self
+    }
+
+    /// Ask for a version 1 receipt ([`crate::receipt`]) for this decision.
+    ///
+    /// The receipt is signed once, when the event is first prepared for
+    /// upload, and travels with the event as `receipt_cbor_b64`. It is built
+    /// from this event's warrant chain, tool, decision, time, request hash and
+    /// request ID, plus `evidence`. No receipt is made when the event has no
+    /// warrant chain, or records an allowed call without a proof of possession.
+    pub fn with_receipt_evidence(mut self, evidence: ReceiptEvidence) -> Self {
+        self.receipt_evidence = Some(evidence);
+        self
+    }
+}
+
+/// Sign the version 1 receipt for an event that carries receipt evidence.
+///
+/// Consumes the evidence, so an event that is uploaded again keeps the receipt
+/// it already has. `last_receipt_hash` links each receipt to the one before it
+/// and is advanced only when a receipt is signed.
+fn seal_receipt(
+    event: &mut AuthorizationEvent,
+    signing_key: &SigningKey,
+    authorizer_id: &str,
+    last_receipt_hash: &mut Option<[u8; 32]>,
+) {
+    use crate::receipt::{Receipt, ReceiptPayload};
+
+    let Some(evidence) = event.receipt_evidence.take() else {
+        return;
+    };
+    let Some(warrant_chain) = event
+        .warrant_stack
+        .as_ref()
+        .and_then(|ws| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, ws).ok())
+        .filter(|bytes| !bytes.is_empty())
+    else {
+        return;
+    };
+    let Ok(timestamp) =
+        chrono::DateTime::parse_from_rfc3339(&event.timestamp).map(|dt| dt.timestamp())
+    else {
+        return;
+    };
+    // A version 1 receipt names the tool as the warrant does, so a verifier
+    // can check the request hash and the proof of possession against it. The
+    // event signature keeps its `tool:` form.
+    let action = event.tool.clone();
+    let request_id = event.request_id.clone();
+    let mut payload = match (event.decision, evidence.pop_signature) {
+        ("allow", Some(pop)) => {
+            ReceiptPayload::allow(warrant_chain, action, timestamp, request_id, pop)
+        }
+        ("allow", None) => return,
+        (_, pop) => {
+            let code = evidence
+                .decision_code
+                .unwrap_or_else(|| "denied".to_string());
+            match pop {
+                Some(pop) => {
+                    ReceiptPayload::deny(warrant_chain, action, timestamp, request_id, code, pop)
+                }
+                None => ReceiptPayload::deny_before_pop(
+                    warrant_chain,
+                    action,
+                    timestamp,
+                    request_id,
+                    code,
+                ),
+            }
+        }
+    };
+    payload.authorizer_id = Some(authorizer_id.to_string());
+    payload.root_principal = event.root_principal.clone();
+    payload.request_hash = event
+        .request_hash
+        .as_deref()
+        .and_then(|h| hex::decode(h).ok())
+        .and_then(|bytes| bytes.try_into().ok());
+    payload.srl_version = evidence.trust.srl_version;
+    payload.srl_hash = evidence.trust.srl_hash;
+    payload.trusted_roots_hash = evidence.trust.trusted_roots_hash;
+    payload.prev_receipt_hash = *last_receipt_hash;
+
+    let Ok(receipt) = Receipt::create(&payload, signing_key) else {
+        return;
+    };
+    let mut artifact = Vec::new();
+    let (Ok(digest), Ok(())) = (
+        receipt.digest(),
+        ciborium::into_writer(&receipt, &mut artifact),
+    ) else {
+        return;
+    };
+    *last_receipt_hash = Some(digest);
+    event.receipt_cbor_b64 = Some(base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        artifact,
+    ));
 }
 
 /// Signed event envelope for cryptographic receipts.
@@ -197,9 +413,12 @@ pub struct SignedEvent {
     ///
     /// Those bytes are a CBOR map with string keys `"1"` through `"5"` always present
     /// (authorizer id, warrant chain as a byte string, action, outcome, Unix timestamp),
-    /// and optional key `"6"` (`root_principal`) when the event includes a root
-    /// principal. The authorizer encodes using `ReceiptSigningPayload` in this module
-    /// (same layout as the Go control plane's `AuthorizerReceiptPayload`).
+    /// and optional keys: `"6"` (`root_principal`) when the event includes a root
+    /// principal, `"7"` (the 32-byte request hash, as a byte string) when the event
+    /// was bound to its call with [`AuthorizationEvent::bind_request`], and `"8"`
+    /// (the request id) when the event has one. The authorizer encodes using
+    /// `ReceiptSigningPayload` in this module. Keys `"1"` to `"6"` have the layout
+    /// of the Go control plane's `AuthorizerReceiptPayload`.
     ///
     /// **Integrators should treat `signing_payload` as the source of truth** for
     /// verification; do not hand-roll CBOR from the JSON event.
@@ -235,6 +454,15 @@ struct ReceiptSigningPayload<'a> {
     timestamp: i64,
     #[serde(rename = "6", skip_serializing_if = "Option::is_none")]
     root_principal: Option<&'a str>,
+    /// SHA-256 naming the call: warrant, tool, checked arguments and holder.
+    #[serde(
+        rename = "7",
+        with = "serde_bytes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    request_hash: Option<&'a [u8]>,
+    #[serde(rename = "8", skip_serializing_if = "Option::is_none")]
+    request_id: Option<&'a str>,
 }
 
 /// Channel-based sender for audit events.
@@ -858,8 +1086,6 @@ pub struct HeartbeatConfig {
     /// When set, fetched SRLs go through the tracker (freshness + file floor)
     /// before they are installed on the authorizer.
     pub revocation_tracker: Option<Arc<crate::revocation_tracker::RevocationTracker>>,
-    /// Connection state and audit delivery counters, shared with the caller.
-    pub status: Arc<ControlPlaneStatus>,
 }
 
 impl Default for HeartbeatConfig {
@@ -883,7 +1109,6 @@ impl Default for HeartbeatConfig {
             agent_id: None,
             connect_token: None,
             revocation_tracker: None,
-            status: Arc::default(),
         }
     }
 }
@@ -990,6 +1215,24 @@ struct SrlResponse {
     version: u64,
 }
 
+/// A [`HeartbeatConfig`] plus the status handle the loops report into.
+///
+/// The handle lives here rather than on [`HeartbeatConfig`] so the public
+/// struct keeps the fields it had in 0.3.2 and struct literals still compile.
+#[derive(Clone)]
+struct LoopConfig {
+    inner: HeartbeatConfig,
+    status: Arc<ControlPlaneStatus>,
+}
+
+impl std::ops::Deref for LoopConfig {
+    type Target = HeartbeatConfig;
+
+    fn deref(&self) -> &HeartbeatConfig {
+        &self.inner
+    }
+}
+
 /// Start the heartbeat loop in the background (legacy signature for backwards compatibility).
 ///
 /// This function will:
@@ -1046,8 +1289,34 @@ pub async fn start_heartbeat_loop_until(
     config: HeartbeatConfig,
     audit_rx: Option<mpsc::Receiver<AuthorizationEvent>>,
     shared_authorizer_id: Arc<RwLock<Option<String>>>,
-    mut shutdown: Option<oneshot::Receiver<()>>,
+    shutdown: Option<oneshot::Receiver<()>>,
 ) {
+    start_heartbeat_loop_with_status(
+        config,
+        audit_rx,
+        shared_authorizer_id,
+        shutdown,
+        Arc::default(),
+    )
+    .await;
+}
+
+/// Same as [`start_heartbeat_loop_until`], reporting into `status`.
+///
+/// Keep a clone of `status` to read the connection state and audit delivery
+/// counters ([`ControlPlaneStatus`]) while the loop runs. It does no I/O, so a
+/// health check can read it.
+pub async fn start_heartbeat_loop_with_status(
+    config: HeartbeatConfig,
+    audit_rx: Option<mpsc::Receiver<AuthorizationEvent>>,
+    shared_authorizer_id: Arc<RwLock<Option<String>>>,
+    mut shutdown: Option<oneshot::Receiver<()>>,
+    status: Arc<ControlPlaneStatus>,
+) {
+    let config = LoopConfig {
+        inner: config,
+        status,
+    };
     let client = Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -1277,7 +1546,7 @@ async fn wait_shutdown(shutdown: &mut Option<oneshot::Receiver<()>>) {
 /// [`audit_buffer_cap`]; past that the oldest are dropped and counted.
 async fn run_audit_flush_loop(
     client: Client,
-    config: HeartbeatConfig,
+    config: LoopConfig,
     mut target: tokio::sync::watch::Receiver<AuditTarget>,
     mut rx: mpsc::Receiver<AuthorizationEvent>,
 ) {
@@ -1294,6 +1563,8 @@ async fn run_audit_flush_loop(
     let mut draining = false;
     let mut rx_open = true;
     let mut consecutive_failures = 0u32;
+    // Digest of the last version 1 receipt signed, for the next one's link.
+    let mut last_receipt_hash: Option<[u8; 32]> = None;
 
     // Skip the first immediate tick
     flush_ticker.tick().await;
@@ -1397,7 +1668,10 @@ async fn run_audit_flush_loop(
         {
             if let Some(id) = registered_id.clone() {
                 let batch_len = buffer.len().min(config.audit_batch_size.max(1));
-                let batch: Vec<_> = buffer.drain(..batch_len).collect();
+                let mut batch: Vec<_> = buffer.drain(..batch_len).collect();
+                for event in &mut batch {
+                    seal_receipt(event, &config.signing_key, &id, &mut last_receipt_hash);
+                }
                 in_flight_count = batch_len;
                 let flush_client = client.clone();
                 let flush_config = config.clone();
@@ -1420,7 +1694,8 @@ async fn run_audit_flush_loop(
 /// Sign an authorization event to create a cryptographic receipt.
 ///
 /// Creates a CBOR signing payload and signs it with the authorizer's key.
-/// The signature covers: (authorizer_id, warrant_chain, action, outcome, timestamp, root_principal)
+/// The signature covers: (authorizer_id, warrant_chain, action, outcome, timestamp,
+/// root_principal, request_hash, request_id). The last three are left out when absent.
 ///
 /// `authorizer_id_override` ensures the signing payload uses the real registered
 /// authorizer ID even if the event was created before registration completed.
@@ -1444,6 +1719,13 @@ fn sign_event(
         .map(|dt| dt.timestamp())
         .unwrap_or_else(|_| chrono::Utc::now().timestamp());
 
+    // A request hash that is not 32 bytes of hex is left out, never signed as given.
+    let request_hash = event
+        .request_hash
+        .as_deref()
+        .and_then(|h| hex::decode(h).ok())
+        .filter(|bytes| bytes.len() == 32);
+
     // Build signing payload using the canonical authorizer ID (not the
     // potentially-stale value the event was created with).
     let payload = ReceiptSigningPayload {
@@ -1453,6 +1735,8 @@ fn sign_event(
         outcome: event.decision,
         timestamp,
         root_principal: event.root_principal.as_deref(),
+        request_hash: request_hash.as_deref(),
+        request_id: Some(event.request_id.as_str()).filter(|id| !id.is_empty()),
     };
 
     // Encode to CBOR
@@ -1513,7 +1797,7 @@ fn flush_backoff(failures: u32) -> Duration {
 /// If a signing key is configured, events are signed before sending.
 async fn flush_audit_events(
     client: &Client,
-    config: &HeartbeatConfig,
+    config: &LoopConfig,
     authorizer_id: &str,
     events: Vec<AuthorizationEvent>,
     last_attempt: bool,
@@ -1659,7 +1943,7 @@ fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
 /// per-attempt detail goes to `tracing` and [`ControlPlaneStatus::last_error`].
 async fn register_with_retry(
     client: &Client,
-    config: &HeartbeatConfig,
+    config: &LoopConfig,
     shutdown: &mut Option<oneshot::Receiver<()>>,
 ) -> Registration {
     let mut attempt = 0u32;
@@ -1702,12 +1986,23 @@ async fn register_with_retry(
                 );
                 config.status.set_error(e.to_string());
                 if attempt == 1 {
+                    let waiting_for_list = config
+                        .revocation_tracker
+                        .as_ref()
+                        .is_some_and(|tracker| !tracker.has_accepted());
+                    let effect = if waiting_for_list {
+                        "requests are refused until a signed revocation list is \
+                         fetched, once any start-up grace ends,"
+                    } else {
+                        "authorization is unaffected"
+                    };
                     eprintln!(
                         "[tenuo] WARN: cannot reach control plane at {} ({}). \
-                         Retrying in the background; authorization is unaffected and \
+                         Retrying in the background; {} and \
                          audit events are buffered (up to {}).",
                         config.control_plane_url,
                         e,
+                        effect,
                         audit_buffer_cap(config.audit_batch_size),
                     );
                 }
@@ -1982,7 +2277,6 @@ mod tests {
             agent_id: None,
             connect_token: None,
             revocation_tracker: None,
-            status: Arc::default(),
         }
     }
 
@@ -2237,6 +2531,8 @@ mod tests {
             outcome: "world",
             timestamp: 42,
             root_principal: None,
+            request_hash: None,
+            request_id: None,
         };
 
         let mut buf = Vec::new();
@@ -2271,6 +2567,8 @@ mod tests {
             outcome: "allow",
             timestamp: 1000,
             root_principal: Some("org:acme"),
+            request_hash: None,
+            request_id: None,
         };
 
         let mut buf = Vec::new();
@@ -2283,6 +2581,507 @@ mod tests {
         let mut buf2 = Vec::new();
         ciborium::into_writer(&payload, &mut buf2).unwrap();
         assert_eq!(buf, buf2, "CBOR encoding must be deterministic");
+    }
+
+    fn call_args(amount: i64) -> HashMap<String, crate::constraints::ConstraintValue> {
+        use crate::constraints::ConstraintValue;
+        [
+            ("to".to_string(), ConstraintValue::String("acct-7".into())),
+            ("amount".to_string(), ConstraintValue::Integer(amount)),
+        ]
+        .into()
+    }
+
+    fn transfer_event(request_id: &str) -> AuthorizationEvent {
+        AuthorizationEvent::allow(
+            "".to_string(),
+            "wrt-transfer".to_string(),
+            "transfer".to_string(),
+            1,
+            Some("org:bank".to_string()),
+            Some(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                b"fake-chain",
+            )),
+            10,
+            request_id.to_string(),
+            None,
+            None,
+        )
+    }
+
+    fn signed_map(signed: &SignedEvent) -> Vec<(String, ciborium::Value)> {
+        let bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            &signed.signing_payload,
+        )
+        .unwrap();
+        let value: ciborium::Value = ciborium::from_reader(bytes.as_slice()).unwrap();
+        value
+            .into_map()
+            .unwrap()
+            .into_iter()
+            .map(|(k, v)| (k.into_text().unwrap(), v))
+            .collect()
+    }
+
+    fn signed_field(signed: &SignedEvent, key: &str) -> Option<ciborium::Value> {
+        signed_map(signed)
+            .into_iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
+    }
+
+    #[test]
+    fn receipt_signs_the_request_hash_and_request_id() {
+        let signing_key = SigningKey::generate();
+        let holder = SigningKey::generate().public_key();
+        let args = call_args(50);
+        let event = transfer_event("req-1").bind_request(&args, Some(&holder));
+        let signed = sign_event(&event, &signing_key, "auth-1");
+
+        let expected =
+            crate::approval::compute_request_hash("wrt-transfer", "transfer", &args, Some(&holder));
+        assert_eq!(
+            signed_field(&signed, "7"),
+            Some(ciborium::Value::Bytes(expected.to_vec()))
+        );
+        assert_eq!(
+            signed_field(&signed, "8"),
+            Some(ciborium::Value::Text("req-1".into()))
+        );
+        assert_eq!(signed.event.request_hash, Some(hex::encode(expected)));
+
+        let payload = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            &signed.signing_payload,
+        )
+        .unwrap();
+        let sig_bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            &signed.signature,
+        )
+        .unwrap();
+        let sig =
+            crate::crypto::Signature::from_bytes(sig_bytes.as_slice().try_into().unwrap()).unwrap();
+        assert!(signing_key.public_key().verify(&payload, &sig).is_ok());
+    }
+
+    /// The stored event is enough to check the signed hash: no JSON round trip.
+    #[test]
+    fn request_hash_recomputes_from_the_stored_argument_bytes() {
+        let holder = SigningKey::generate().public_key();
+        let event = transfer_event("req-1").bind_request(&call_args(50), Some(&holder));
+        let json = serde_json::to_value(&event).unwrap();
+
+        let args_cbor = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            json["request_args_cbor"].as_str().unwrap(),
+        )
+        .unwrap();
+        let recomputed = crate::approval::request_hash_from_args_cbor(
+            json["warrant_id"].as_str().unwrap(),
+            json["tool"].as_str().unwrap(),
+            &args_cbor,
+            Some(&holder),
+        );
+        assert_eq!(json["request_hash"], hex::encode(recomputed));
+
+        let decoded: std::collections::BTreeMap<String, crate::constraints::ConstraintValue> =
+            ciborium::from_reader(args_cbor.as_slice()).unwrap();
+        assert_eq!(
+            decoded.get("amount"),
+            Some(&crate::constraints::ConstraintValue::Integer(50))
+        );
+    }
+
+    #[test]
+    fn receipt_differs_when_an_argument_or_the_request_differs() {
+        let signing_key = SigningKey::generate();
+        let holder = SigningKey::generate().public_key();
+        let payload_of = |amount: i64, request_id: &str| {
+            let mut event =
+                transfer_event(request_id).bind_request(&call_args(amount), Some(&holder));
+            event.timestamp = "2026-12-01T00:00:00+00:00".to_string();
+            sign_event(&event, &signing_key, "auth-1").signing_payload
+        };
+        assert_eq!(payload_of(50, "req-1"), payload_of(50, "req-1"));
+        assert_ne!(payload_of(50, "req-1"), payload_of(50_000, "req-1"));
+        assert_ne!(payload_of(50, "req-1"), payload_of(50, "req-2"));
+    }
+
+    /// An event that is not bound to a call and has no request id is signed
+    /// with the six fields earlier releases signed, byte for byte.
+    #[test]
+    fn unbound_receipt_keeps_the_earlier_layout() {
+        let signing_key = SigningKey::generate();
+        let mut event = transfer_event("");
+        event.timestamp = "2026-12-01T00:00:00+00:00".to_string();
+        let signed = sign_event(&event, &signing_key, "auth-1");
+
+        let earlier = ciborium::Value::Map(vec![
+            ("1".into(), "auth-1".into()),
+            ("2".into(), ciborium::Value::Bytes(b"fake-chain".to_vec())),
+            ("3".into(), "tool:transfer".into()),
+            ("4".into(), "allow".into()),
+            ("5".into(), ciborium::Value::Integer(1_796_083_200.into())),
+            ("6".into(), "org:bank".into()),
+        ]);
+        let mut expected = Vec::new();
+        ciborium::into_writer(&earlier, &mut expected).unwrap();
+        assert_eq!(
+            signed.signing_payload,
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &expected)
+        );
+
+        let unbound = sign_event(&transfer_event("req-1"), &signing_key, "auth-1");
+        assert_eq!(signed_field(&unbound, "7"), None);
+        assert!(signed_field(&unbound, "8").is_some());
+    }
+
+    #[test]
+    fn malformed_request_hash_is_not_signed() {
+        let signing_key = SigningKey::generate();
+        for bad in ["zz", "abcd", ""] {
+            let mut event = transfer_event("req-1");
+            event.request_hash = Some(bad.to_string());
+            let signed = sign_event(&event, &signing_key, "auth-1");
+            assert_eq!(signed_field(&signed, "7"), None, "{bad:?}");
+        }
+    }
+
+    // ---- version 1 receipts attached to events ----
+
+    fn evidence(pop: Option<[u8; 64]>, code: Option<&str>) -> ReceiptEvidence {
+        ReceiptEvidence {
+            pop_signature: pop,
+            decision_code: code.map(str::to_string),
+            trust: ReceiptTrustContext {
+                srl_version: Some(4),
+                srl_hash: Some([1u8; 32]),
+                trusted_roots_hash: Some([2u8; 32]),
+            },
+        }
+    }
+
+    fn refused_event(request_id: &str) -> AuthorizationEvent {
+        AuthorizationEvent::deny(
+            "".to_string(),
+            "wrt-transfer".to_string(),
+            "transfer".to_string(),
+            "amount above the limit".to_string(),
+            Some("amount".to_string()),
+            1,
+            Some("org:bank".to_string()),
+            Some(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                b"fake-chain",
+            )),
+            10,
+            request_id.to_string(),
+            None,
+            None,
+        )
+    }
+
+    fn attached_receipt(event: &AuthorizationEvent) -> crate::receipt::Receipt {
+        let bytes = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            event.receipt_cbor_b64.as_ref().expect("a receipt"),
+        )
+        .unwrap();
+        ciborium::from_reader(bytes.as_slice()).unwrap()
+    }
+
+    #[test]
+    fn allowed_event_gets_a_receipt_that_verifies_and_names_the_call() {
+        let signing_key = SigningKey::generate();
+        let holder = SigningKey::generate().public_key();
+        let args = call_args(50);
+        let mut event = transfer_event("req-1")
+            .bind_request(&args, Some(&holder))
+            .with_receipt_evidence(evidence(Some([7u8; 64]), None));
+        let mut last = None;
+        seal_receipt(&mut event, &signing_key, "auth-1", &mut last);
+
+        let receipt = attached_receipt(&event);
+        assert_eq!(receipt.signer_key, signing_key.public_key());
+        let payload = receipt.verify_signature().expect("receipt verifies");
+        assert_eq!(payload.authorizer_id.as_deref(), Some("auth-1"));
+        assert_eq!(payload.warrant_chain, b"fake-chain");
+        assert_eq!(payload.action, "transfer");
+        assert_eq!(payload.outcome, crate::receipt::Outcome::Allow);
+        assert_eq!(
+            payload.timestamp,
+            chrono::DateTime::parse_from_rfc3339(&event.timestamp)
+                .unwrap()
+                .timestamp()
+        );
+        assert_eq!(payload.root_principal.as_deref(), Some("org:bank"));
+        assert_eq!(
+            payload.request_hash,
+            Some(crate::approval::compute_request_hash(
+                "wrt-transfer",
+                "transfer",
+                &args,
+                Some(&holder)
+            ))
+        );
+        assert_eq!(payload.pop_signature, Some([7u8; 64]));
+        assert_eq!(payload.request_id, "req-1");
+        assert_eq!(payload.decision_code, None);
+        assert_eq!(payload.srl_version, Some(4));
+        assert_eq!(payload.srl_hash, Some([1u8; 32]));
+        assert_eq!(payload.trusted_roots_hash, Some([2u8; 32]));
+        assert_eq!(payload.prev_receipt_hash, None);
+        assert_eq!(last, Some(receipt.digest().unwrap()));
+        assert_eq!(event.receipt_evidence, None);
+    }
+
+    #[test]
+    fn refused_event_receipt_has_the_code_and_the_proof_only_when_it_verified() {
+        let signing_key = SigningKey::generate();
+        let mut last = None;
+
+        let mut after_pop = refused_event("req-1")
+            .with_receipt_evidence(evidence(Some([7u8; 64]), Some("constraint-violation")));
+        seal_receipt(&mut after_pop, &signing_key, "auth-1", &mut last);
+        let payload = attached_receipt(&after_pop).verify_signature().unwrap();
+        assert_eq!(payload.outcome, crate::receipt::Outcome::Deny);
+        assert_eq!(
+            payload.decision_code.as_deref(),
+            Some("constraint-violation")
+        );
+        assert_eq!(payload.pop_signature, Some([7u8; 64]));
+
+        let mut before_pop =
+            refused_event("req-2").with_receipt_evidence(evidence(None, Some("warrant-expired")));
+        seal_receipt(&mut before_pop, &signing_key, "auth-1", &mut last);
+        let payload = attached_receipt(&before_pop).verify_signature().unwrap();
+        assert_eq!(payload.decision_code.as_deref(), Some("warrant-expired"));
+        assert_eq!(payload.pop_signature, None);
+        assert_eq!(payload.request_hash, None);
+
+        let mut uncoded = refused_event("req-3").with_receipt_evidence(evidence(None, None));
+        seal_receipt(&mut uncoded, &signing_key, "auth-1", &mut last);
+        let payload = attached_receipt(&uncoded).verify_signature().unwrap();
+        assert_eq!(payload.decision_code.as_deref(), Some("denied"));
+    }
+
+    #[test]
+    fn receipts_link_in_order_and_are_signed_once() {
+        let signing_key = SigningKey::generate();
+        let mut last = None;
+        let mut first =
+            transfer_event("req-1").with_receipt_evidence(evidence(Some([7u8; 64]), None));
+        let mut second =
+            refused_event("req-2").with_receipt_evidence(evidence(None, Some("warrant-expired")));
+        seal_receipt(&mut first, &signing_key, "auth-1", &mut last);
+        seal_receipt(&mut second, &signing_key, "auth-1", &mut last);
+
+        let receipts = [attached_receipt(&first), attached_receipt(&second)];
+        let payloads =
+            crate::receipt::verify_chain(&receipts, Some(&signing_key.public_key())).unwrap();
+        assert_eq!(
+            payloads[1].prev_receipt_hash,
+            Some(receipts[0].digest().unwrap())
+        );
+        assert_eq!(last, Some(receipts[1].digest().unwrap()));
+
+        // A batch that is uploaded again keeps its receipts and the link.
+        let before = (first.receipt_cbor_b64.clone(), last);
+        seal_receipt(&mut first, &signing_key, "auth-1", &mut last);
+        assert_eq!((first.receipt_cbor_b64.clone(), last), before);
+    }
+
+    #[test]
+    fn no_receipt_without_evidence_a_chain_or_a_proof_for_an_allow() {
+        let signing_key = SigningKey::generate();
+        let mut last = None;
+
+        let mut plain = transfer_event("req-1");
+        let mut no_chain =
+            transfer_event("req-2").with_receipt_evidence(evidence(Some([7u8; 64]), None));
+        no_chain.warrant_stack = None;
+        let mut no_proof = transfer_event("req-3").with_receipt_evidence(evidence(None, None));
+
+        for event in [&mut plain, &mut no_chain, &mut no_proof] {
+            seal_receipt(event, &signing_key, "auth-1", &mut last);
+            assert_eq!(event.receipt_cbor_b64, None, "{}", event.request_id);
+        }
+        assert_eq!(last, None);
+    }
+
+    #[test]
+    fn uploaded_event_carries_the_receipt_and_never_the_evidence() {
+        let signing_key = SigningKey::generate();
+        let mut last = None;
+        let mut event =
+            transfer_event("req-1").with_receipt_evidence(evidence(Some([7u8; 64]), None));
+        let unsealed = serde_json::to_value(sign_event(&event, &signing_key, "auth-1")).unwrap();
+        assert!(unsealed.get("receipt_evidence").is_none());
+        assert!(unsealed.get("receipt_cbor_b64").is_none());
+
+        seal_receipt(&mut event, &signing_key, "auth-1", &mut last);
+        let sealed = serde_json::to_value(sign_event(&event, &signing_key, "auth-1")).unwrap();
+        assert!(sealed.get("receipt_evidence").is_none());
+        assert_eq!(
+            sealed["receipt_cbor_b64"].as_str(),
+            event.receipt_cbor_b64.as_deref()
+        );
+        // The event signature is unchanged by the attached receipt.
+        assert_eq!(sealed["signing_payload"], unsealed["signing_payload"]);
+        assert_eq!(sealed["signature"], unsealed["signature"]);
+    }
+
+    #[test]
+    fn trust_context_commits_to_each_installed_envelope() {
+        let root = SigningKey::generate();
+        let original = SignedRevocationList::builder()
+            .version(3)
+            .build(&root)
+            .unwrap();
+        let original_bytes = original.to_bytes().unwrap();
+        let mut value: ciborium::Value = ciborium::from_reader(original_bytes.as_slice()).unwrap();
+        let ciborium::Value::Map(entries) = &mut value else {
+            panic!("SRL map")
+        };
+        entries.reverse();
+        let mut alternate_bytes = Vec::new();
+        ciborium::into_writer(&value, &mut alternate_bytes).unwrap();
+        assert_ne!(original_bytes, alternate_bytes);
+        let alternate = SignedRevocationList::from_bytes(&alternate_bytes).unwrap();
+        alternate.verify(&root.public_key()).unwrap();
+        assert_eq!(alternate.issued_at(), original.issued_at());
+        assert_eq!(alternate.to_bytes().unwrap(), alternate_bytes);
+        let mut authorizer = Authorizer::new().with_trusted_root(root.public_key());
+        let cache = ReceiptTrustCache::new();
+        for (list, bytes) in [(original, original_bytes), (alternate, alternate_bytes)] {
+            authorizer
+                .set_revocation_list(list, &root.public_key())
+                .unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    cache.context(&authorizer).srl_hash,
+                    Some(crate::srl_commitment_digest(&bytes))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn receipt_uses_evaluation_time_even_when_constructed_after_expiry() {
+        let root = SigningKey::generate();
+        let evaluated_at = Utc::now() - chrono::Duration::seconds(60);
+        let mut warrant = crate::Warrant::builder()
+            .capability("transfer", crate::ConstraintSet::new())
+            .holder(root.public_key())
+            .build(&root)
+            .unwrap();
+        warrant.payload.issued_at = evaluated_at.timestamp() as u64 - 1;
+        warrant.payload.expires_at = evaluated_at.timestamp() as u64 + 1;
+        warrant.payload_bytes = crate::wire::to_vec(&warrant.payload).unwrap();
+        warrant.signature = root.sign_raw(&warrant.signed_message());
+        let args = HashMap::new();
+        let pop = warrant
+            .sign_with_timestamp(&root, "transfer", &args, Some(evaluated_at.timestamp()))
+            .unwrap();
+        let authorizer = Authorizer::new().with_trusted_root(root.public_key());
+        let chain = [warrant];
+        authorizer
+            .check_chain_with_pop_args_as_of(
+                &chain,
+                "transfer",
+                &args,
+                &args,
+                Some(&pop),
+                &[],
+                evaluated_at.timestamp(),
+            )
+            .unwrap();
+        assert!(authorizer
+            .check_chain(&chain, "transfer", &args, Some(&pop), &[])
+            .is_err());
+        let mut event = transfer_event("delayed")
+            .evaluated_at(evaluated_at)
+            .with_receipt_evidence(evidence(Some(pop.to_bytes()), None));
+        seal_receipt(&mut event, &root, "auth-1", &mut None);
+        let receipt = attached_receipt(&event);
+        let payload = receipt.verify_signature().unwrap();
+        assert_eq!(payload.timestamp, evaluated_at.timestamp());
+        authorizer
+            .verify_chain_as_of(&chain, payload.timestamp)
+            .unwrap();
+    }
+
+    #[test]
+    fn trust_context_follows_the_installed_list_and_roots() {
+        let root = SigningKey::generate();
+        let mut authorizer = Authorizer::new().with_trusted_root(root.public_key());
+        let cache = ReceiptTrustCache::new();
+
+        let bare = cache.context(&authorizer);
+        assert_eq!(
+            bare.trusted_roots_hash,
+            Some(crate::trusted_roots_digest(&[root.public_key().to_bytes()]))
+        );
+        assert_eq!((bare.srl_version, bare.srl_hash), (None, None));
+
+        for version in [3u64, 4] {
+            let srl = SignedRevocationList::builder()
+                .revoke("wrt-revoked")
+                .version(version)
+                .build(&root)
+                .unwrap();
+            let expected = crate::srl_commitment_digest(&srl.to_bytes().unwrap());
+            authorizer
+                .set_revocation_list(srl, &root.public_key())
+                .unwrap();
+            for _ in 0..2 {
+                let context = cache.context(&authorizer);
+                assert_eq!(context.srl_version, Some(version));
+                assert_eq!(context.srl_hash, Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn trust_context_refreshes_for_same_version_within_one_second() {
+        let root = SigningKey::generate();
+        let build = || {
+            SignedRevocationList::builder()
+                .revoke("wrt-revoked")
+                .version(3)
+                .build(&root)
+                .unwrap()
+        };
+        // Retry if building the pair happens to cross a second boundary.
+        let (first, refreshed) = (0..100)
+            .find_map(|_| {
+                let first = build();
+                let refreshed = build();
+                (first.issued_at().timestamp() == refreshed.issued_at().timestamp()
+                    && first.issued_at() != refreshed.issued_at())
+                .then_some((first, refreshed))
+            })
+            .expect("two distinct SRLs issued in the same second");
+        let first_digest = crate::srl_commitment_digest(&first.to_bytes().unwrap());
+        let refreshed_digest = crate::srl_commitment_digest(&refreshed.to_bytes().unwrap());
+        assert_ne!(first_digest, refreshed_digest);
+        let mut authorizer = Authorizer::new().with_trusted_root(root.public_key());
+        let cache = ReceiptTrustCache::new();
+        authorizer
+            .set_revocation_list(first, &root.public_key())
+            .unwrap();
+        assert_eq!(cache.context(&authorizer).srl_hash, Some(first_digest));
+        authorizer
+            .set_revocation_list(refreshed, &root.public_key())
+            .unwrap();
+        for _ in 0..2 {
+            let context = cache.context(&authorizer);
+            assert_eq!(context.srl_version, Some(3));
+            assert_eq!(context.srl_hash, Some(refreshed_digest));
+        }
     }
 
     #[test]
@@ -2581,6 +3380,10 @@ mod tests {
         heartbeat_down: AtomicBool,
         events: AtomicUsize,
         max_event_batch: AtomicUsize,
+        /// The next event upload answers 503 (Retry-After: 1).
+        events_fail_once: AtomicBool,
+        /// Every event upload received, including a refused one.
+        event_batches: std::sync::Mutex<Vec<Vec<serde_json::Value>>>,
     }
 
     async fn mock_handler(
@@ -2615,6 +3418,10 @@ mod tests {
         }
         if path.ends_with("/events") {
             let batch: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+            cp.event_batches.lock().unwrap().push(batch.clone());
+            if cp.events_fail_once.swap(false, Ordering::SeqCst) {
+                return unavailable();
+            }
             cp.max_event_batch.fetch_max(batch.len(), Ordering::SeqCst);
             cp.events.fetch_add(batch.len(), Ordering::SeqCst);
             return (StatusCode::OK, [("retry-after", "0")], "{}".into());
@@ -2679,14 +3486,15 @@ mod tests {
     async fn events_emitted_before_registration_are_delivered() {
         let cp = Arc::new(MockCp::default());
         let config = outage_config(start_mock(cp.clone()).await);
-        let status = config.status.clone();
+        let status: Arc<ControlPlaneStatus> = Arc::default();
         let (tx, rx) = create_audit_channel(config.audit_batch_size);
         let (stop_tx, stop_rx) = oneshot::channel();
-        let task = tokio::spawn(start_heartbeat_loop_until(
+        let task = tokio::spawn(start_heartbeat_loop_with_status(
             config,
             Some(rx),
             Arc::new(RwLock::new(None)),
             Some(stop_rx),
+            status.clone(),
         ));
 
         // More than the channel holds: only works if something is consuming
@@ -2722,20 +3530,82 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_retried_upload_sends_the_same_linked_receipts() {
+        let cp = Arc::new(MockCp::default());
+        cp.events_fail_once.store(true, Ordering::SeqCst);
+        let config = outage_config(start_mock(cp.clone()).await);
+        let signer = config.signing_key.public_key();
+        let status: Arc<ControlPlaneStatus> = Arc::default();
+        let (tx, rx) = create_audit_channel(config.audit_batch_size);
+        let (stop_tx, stop_rx) = oneshot::channel();
+        let task = tokio::spawn(start_heartbeat_loop_with_status(
+            config,
+            Some(rx),
+            Arc::new(RwLock::new(None)),
+            Some(stop_rx),
+            status.clone(),
+        ));
+
+        for request_id in ["req-1", "req-2"] {
+            let mut event = event().with_receipt_evidence(ReceiptEvidence {
+                pop_signature: Some([7u8; 64]),
+                ..Default::default()
+            });
+            event.request_id = request_id.to_string();
+            event.warrant_stack = Some(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                b"fake-chain",
+            ));
+            tx.send(event).await.unwrap();
+        }
+        wait_for("events buffered", || status.buffered() == 2).await;
+        cp.register_open.store(true, Ordering::SeqCst);
+        wait_for("events delivered", || status.flushed() == 2).await;
+
+        let batches = cp.event_batches.lock().unwrap().clone();
+        assert_eq!(batches.len(), 2, "one refused upload and one retry");
+        assert_eq!(batches[0], batches[1]);
+        let receipts: Vec<crate::receipt::Receipt> = batches[1]
+            .iter()
+            .map(|event| {
+                let bytes = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    event["receipt_cbor_b64"].as_str().expect("a receipt"),
+                )
+                .unwrap();
+                ciborium::from_reader(bytes.as_slice()).unwrap()
+            })
+            .collect();
+        let payloads = crate::receipt::verify_chain(&receipts, Some(&signer)).unwrap();
+        assert_eq!(payloads[0].request_id, "req-1");
+        assert_eq!(payloads[0].authorizer_id.as_deref(), Some("auth-1"));
+        assert_eq!(payloads[0].prev_receipt_hash, None);
+        assert_eq!(payloads[1].request_id, "req-2");
+
+        drop(tx);
+        stop_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn rejected_registration_counts_buffered_events_as_dropped() {
         let cp = Arc::new(MockCp::default());
         cp.register_reject.store(true, Ordering::SeqCst);
         let config = outage_config(start_mock(cp.clone()).await);
-        let status = config.status.clone();
+        let status: Arc<ControlPlaneStatus> = Arc::default();
         let (tx, rx) = create_audit_channel(config.audit_batch_size);
         for _ in 0..5 {
             tx.try_send(event()).unwrap();
         }
-        let task = tokio::spawn(start_heartbeat_loop_until(
+        let task = tokio::spawn(start_heartbeat_loop_with_status(
             config,
             Some(rx),
             Arc::new(RwLock::new(None)),
             None,
+            status.clone(),
         ));
         tokio::time::timeout(Duration::from_secs(5), task)
             .await
@@ -2751,17 +3621,18 @@ mod tests {
     async fn shutdown_while_registering_stops_and_counts_drops() {
         let cp = Arc::new(MockCp::default());
         let config = outage_config(start_mock(cp.clone()).await);
-        let status = config.status.clone();
+        let status: Arc<ControlPlaneStatus> = Arc::default();
         let (tx, rx) = create_audit_channel(config.audit_batch_size);
         for _ in 0..5 {
             tx.try_send(event()).unwrap();
         }
         let (stop_tx, stop_rx) = oneshot::channel();
-        let task = tokio::spawn(start_heartbeat_loop_until(
+        let task = tokio::spawn(start_heartbeat_loop_with_status(
             config,
             Some(rx),
             Arc::new(RwLock::new(None)),
             Some(stop_rx),
+            status.clone(),
         ));
         wait_for("first registration failure", || {
             status.last_error().is_some()
@@ -2781,13 +3652,14 @@ mod tests {
         let cp = Arc::new(MockCp::default());
         cp.register_open.store(true, Ordering::SeqCst);
         let config = outage_config(start_mock(cp.clone()).await);
-        let status = config.status.clone();
+        let status: Arc<ControlPlaneStatus> = Arc::default();
         let (stop_tx, stop_rx) = oneshot::channel();
-        let task = tokio::spawn(start_heartbeat_loop_until(
+        let task = tokio::spawn(start_heartbeat_loop_with_status(
             config,
             None,
             Arc::new(RwLock::new(None)),
             Some(stop_rx),
+            status.clone(),
         ));
         wait_for("connected", || status.state() == ConnectionState::Connected).await;
         cp.heartbeat_down.store(true, Ordering::SeqCst);
@@ -2886,17 +3758,18 @@ mod flush_failure_tests {
             audit_flush_interval_secs: 1,
             ..Default::default()
         };
-        let status = config.status.clone();
+        let status: Arc<ControlPlaneStatus> = Arc::default();
         let (tx, rx) = create_audit_channel(1000);
         for _ in 0..n {
             tx.try_send(event()).unwrap();
         }
         let (stop_tx, stop_rx) = oneshot::channel();
-        let task = tokio::spawn(start_heartbeat_loop_until(
+        let task = tokio::spawn(start_heartbeat_loop_with_status(
             config,
             Some(rx),
             Arc::new(RwLock::new(None)),
             Some(stop_rx),
+            status.clone(),
         ));
         for _ in 0..50 {
             if cp.calls.load(Ordering::SeqCst) > 0 {

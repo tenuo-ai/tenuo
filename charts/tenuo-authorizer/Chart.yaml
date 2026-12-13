@@ -1,17 +1,29 @@
 apiVersion: v2
 name: tenuo-authorizer
-description: Tenuo authorization service for Kubernetes
+description: Task-scoped cryptographic authorization service for AI agents on Kubernetes
 type: application
-version: 0.3.2
-appVersion: "0.3.2"
+version: 0.3.11
+appVersion: "0.3.11"
+icon: https://raw.githubusercontent.com/tenuo-ai/tenuo/main/docs/images/tenuo-logo.svg
 keywords:
   - authorization
+  - ai-agents
+  - capabilities
+  - mcp
   - security
   - tenuo
   - zero-trust
-home: https://github.com/tenuo-ai/tenuo
+home: https://tenuo.ai
 sources:
   - https://github.com/tenuo-ai/tenuo
 maintainers:
   - name: Tenuo Team
     email: team@tenuo.ai
+annotations:
+  artifacthub.io/category: security
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://tenuo.ai/kubernetes
+    - name: Source
+      url: https://github.com/tenuo-ai/tenuo

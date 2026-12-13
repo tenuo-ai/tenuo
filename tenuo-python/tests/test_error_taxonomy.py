@@ -48,6 +48,7 @@ def test_to_py_err_exception_names_exist():
         "PayloadTooLarge",
         "RangeInclusivityExpanded",
         "ValueNotInRange",
+        "InvalidReceipt",
     }
     missing = sorted(name for name in required_names if not hasattr(exc, name))
     assert not missing, f"missing exception classes in tenuo.exceptions: {missing}"

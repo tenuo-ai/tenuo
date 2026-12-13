@@ -44,6 +44,22 @@ Read [Framework-neutral integration](references/framework-integration.md) only w
 
 ## Implement one vertical slice
 
+For a Python checkout exposing `TenuoTool.local`, read `docs/local-cli.md` for
+LangChain and LangGraph setup using the shared CLI and YAML parser. Select the
+warrant file explicitly, pass only protected tools to the agent, and prove an
+allowed dispatch plus a denied dispatch with zero handler calls. Keep issuer
+and approver private keys outside the agent. Local adapters reload trust and
+revocations per call; they remain an
+in-process guardrail when code can call the underlying tool directly.
+
+For local MCP, use `SecureMCPClient.local` to present an explicit warrant and
+`MCPVerifier.local` with existing dispatch middleware to enforce independently.
+The verifier requires public trust and revocation files, never the holder's
+private key. An optional server receipt identity belongs to the server itself.
+Prove a signed but out-of-scope call is denied at the server even when the
+client's local check is bypassed. Do not describe client-only checks as server
+mediation. See the tested local MCP recipe in `docs/local-cli.md`.
+
 1. Name a capability for the effect and constrain every argument that materially changes it.
 2. Issue short-lived authority to the holder's public key. The holder creates proof; the verifier-facing API accepts a presentation or public transport data, never a private signing key.
 3. Configure trusted roots, verification time, and local policy ceilings independently of request data. A test clock belongs in private test code or trusted verifier construction, not a caller-selectable execution argument.
@@ -62,6 +78,8 @@ Read [Common footguns](references/common-footguns.md) before finalizing. Read [S
 Do not finish until:
 
 - a test attempts the original direct route at its original module/import and method, not just a top-level re-export, and proves it is inaccessible or produces zero effects; removing an export or adding an underscore is not sufficient if the callable still works;
+- whatever creates the token, seal, or verified wrapper that the effect accepts is reachable only inside the enforcement component, and a test attempts it as a route to the effect; a guard is no more closed than the helper that satisfies it;
+- for warrant-based integrations, a legitimate caller can obtain authority through an application issuance entrypoint, not only a test fixture, or the report says the integration is incomplete and names what is missing;
 - the verifier does not receive or use a holder or issuer private key to manufacture caller proof;
 - verification covers the final material arguments and the effect uses the verified values;
 - missing and invalid authority fail before the effect;
@@ -72,7 +90,7 @@ Do not finish until:
 
 Instrument a fake effect with an invocation counter or durable test record. Prove one allowed invocation and zero invocations for missing authority, untrusted issuer, wrong holder or PoP, expiry, wrong capability, each important argument boundary, wider child delegation, and the original bypass route. Test replay only when one-use behavior is claimed.
 
-Exercise denials at the receiving boundary, not only in the caller's presentation helper. Check the denial reason: setup errors, missing signer keys, and malformed test fixtures do not prove policy enforcement. For delegation, first prove a valid narrower child works with the correct holder key, then change only the envelope to prove widening is rejected. For compiled APIs, a bypass test must actually attempt the forbidden access and expect compilation failure; a successful test importing only the new API proves nothing about the old route.
+Exercise denials at the receiving boundary, not only in the caller's presentation helper. Check the denial reason: setup errors, missing signer keys, and malformed test fixtures do not prove policy enforcement. A proof-mismatch denial does not show that an argument constraint is enforced. When the holder helper refuses to sign an out-of-scope call, obtain the constraint denial at the verifier another way or report that it was not shown. For delegation, first prove a valid narrower child works with the correct holder key, then change only the envelope to prove widening is rejected. For compiled APIs, a bypass test must actually attempt the forbidden access and expect compilation failure; a successful test importing only the new API proves nothing about the old route.
 
 Run the narrow tests, then the relevant package suite and type checker. A thrown error is insufficient evidence if the effect may already have happened.
 
@@ -87,3 +105,5 @@ Prefer a bounded statement:
 Do not claim that Tenuo proves human intent, covers every application action, or proves that an authorized downstream effect completed.
 
 Before reporting any integration, read [Integration trust levels](references/trust-levels.md) and name its evidenced label: incomplete integration, observation only, development loop, or production boundary. Test-only minting does not establish an application issuance path. Report an in-process guardrail separately when it can be bypassed by the agent process.
+
+Naming the label is not enough. Write out the statements that reference requires for it. For a development loop, say that the agent or application can still mint replacement authority, and that issuance and root signing material must move outside the agent boundary before production. For an incomplete integration, name the missing issuer, holder, transport, or key management and what must be completed.

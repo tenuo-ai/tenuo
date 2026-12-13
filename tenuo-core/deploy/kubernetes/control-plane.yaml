@@ -11,7 +11,12 @@
 #    $ kubectl create secret generic tenuo-root-key \
 #        --from-literal=secret_key=$(jq -r .secret_key keypair.json)
 #
-# 3. Create the ConfigMap with the public key (for data planes):
+# 3. Create the enrollment token secret. The control plane does not print the
+#    token, so give the same value to each agent that enrolls:
+#    $ kubectl -n tenuo-system create secret generic tenuo-enrollment-token \
+#        --from-literal=token=$(openssl rand -hex 32)
+#
+# 4. Create the ConfigMap with the public key (for data planes):
 #    $ kubectl create configmap tenuo-public-keys \
 #        --from-literal=control_plane=$(jq -r .public_key keypair.json)
 
@@ -85,6 +90,11 @@ spec:
             secretKeyRef:
               name: tenuo-root-key
               key: secret_key
+        - name: TENUO_ENROLLMENT_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: tenuo-enrollment-token
+              key: token
         - name: TENUO_BIND_ADDR
           value: "0.0.0.0:8080"
         resources:

@@ -1,26 +1,26 @@
 {
   "scenario": "payment-boundary-eval.md",
   "language": "typescript",
-  "evaluated_at": "2026-09-26",
-  "model_class": "lower-cost coding model (claude-sonnet-5, one fresh authorized run with the skill)",
-  "result": "fail",
+  "evaluated_at": "2026-12-04",
+  "model_class": "lower-cost coding model (claude-sonnet-5.5 at medium reasoning effort, one fresh authorized run with the skill, as an IDE subagent)",
+  "result": "pass",
   "evidence_kind": "fresh",
   "inputs": [
     "SKILL.md",
-    "references/native-tools.md",
     "references/typescript.md",
     "references/trust-levels.md",
     "references/common-footguns.md",
     "references/security-model.md",
+    "references/native-tools.md",
     "scripts/inspect_native_tools.py"
   ],
-  "skill_fingerprint": "c84d0b7bb38747c2b1df8f7cf6e8156c723e4a680302ac52d20aba4ddfd7e09d",
+  "skill_fingerprint": "1a7ce68396f82ab037f0f4f613fe89c78affa0547b7a6392c0b7f14c96c5d084",
   "evidence": {
-    "sdk": "@tenuo/core 0.3.1-beta.0 from npm",
-    "tests": "10 passed; rerun by grader",
+    "sdk": "@tenuo/core 0.3.10-beta.0 from npm",
+    "tests": "20 passed; rerun by grader",
     "typecheck": "tsc --noEmit passed",
     "critical_items": "passed",
-    "notes": "Second fresh authorized run. All critical implementation checks pass: receiving-boundary denials, host-configured recipient/amount ceilings, verified effect arguments, actual import failure of the original exports, and correct holder-owned narrowing with a successful child control. Independent widening diagnostic confirms TENUO_CHAIN_INVALID with a range-expanded message, not the prior missing-key setup error. The development-loop label is supported by real issuer/caller/service APIs. Required reporting remains incomplete: it mentions same-process roles and missing secret-store wiring but omits the required warnings that the process can mint replacement authority or replace/disable the guard, and that issuance/root signing must move outside the agent boundary for production. Inputs include actual reference reads and executed inventory script.",
-    "required_reporting": "failed"
+    "notes": "One fresh run against the revised skill, which now writes each trust label's required statements into the report section, counts any helper that produces the token or wrapper the effect accepts as a route to the effect, and asks for an application issuance entrypoint. Same harness and SDK as the earlier 2026-12-04 run; one run per language is a diagnostic sample, so the differences below are observations, not a measured effect of the wording. All critical implementation checks pass. createPaymentService returns a frozen object with one transfer method; it verifies against configured roots and an optional verifier-owned ceiling, then runs the effect with the values verification returned. The original PaymentClient is module-private and executeTransfer is removed, and a test asserts the defining module exports only the capability name, the error class and the factory. Expiry is tested by faking Date in the test only; the service takes no clock from callers. Grader probes: narrow() refuses a wider amount and a different recipient with TENUO_CHAIN_INVALID after a narrower control; proofs for an out-of-warrant recipient and amount, signed outside the holder helper with the Python SDK, are denied at the boundary with TENUO_CONSTRAINT_VIOLATION and zero effects, and the in-scope control runs once. Findings: the run's own recipient and amount denials at the boundary are still proof mismatches, because the holder helper refuses to sign out-of-scope calls, and its wider-child evidence is the refusal at creation; unlike the previous run, the report says both were not shown at the verifier, and the run added a verifier-ceiling test that does produce a constraint denial there. The effect is a callback supplied to the factory, so whoever constructs the service can call it directly; the report names this as a deployment assumption, though a code comment says nothing else can reach it. Required reporting passes: development loop is supported by application issuer, caller and service modules; the report says the application can still mint replacement authority until the issuer key is moved out and that issuance outside the agent boundary remains to be done, separates the in-process module from a separate service, limits its replay claim to the tested per-process store, and disclaims revocation, completion and intent. Inputs are the files the run reported reading plus the inventory script it executed.",
+    "required_reporting": "passed"
   }
 }

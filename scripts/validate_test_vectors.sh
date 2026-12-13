@@ -11,7 +11,7 @@ SPEC_FILE="$ROOT_DIR/docs/spec/test-vectors.md"
 
 echo "Generating test vectors..."
 cd "$ROOT_DIR/tenuo-core"
-GENERATED=$(cargo run --bin generate_test_vectors 2>/dev/null)
+GENERATED=$(cargo run --features test-vectors --bin generate_test_vectors 2>/dev/null)
 
 echo "Comparing with $SPEC_FILE..."
 
@@ -26,7 +26,7 @@ else
     echo "MISMATCH: test-vectors.md needs regeneration"
     echo ""
     echo "To fix, run:"
-    echo "  cd tenuo-core && cargo run --bin generate_test_vectors > ../docs/spec/test-vectors.md"
+    echo "  cd tenuo-core && cargo run --features test-vectors --bin generate_test_vectors > ../docs/spec/test-vectors.md"
     echo ""
     echo "Diff:"
     diff -u <(echo "$COMMITTED") <(echo "$GENERATED") | head -50

@@ -51,7 +51,7 @@ Kubernetes probes and health checks go to port 9091.
 
 ## Prerequisites
 
-- [uv](https://docs.astral.sh/uv/) (or Python 3.9+ with `pip install tenuo==0.3.2`)
+- [uv](https://docs.astral.sh/uv/) (or Python 3.9+ with `pip install tenuo==0.3.11`)
 - Docker with Compose, **or** a Kubernetes cluster (kind, minikube, cloud) with kubectl
 - curl
 
@@ -100,7 +100,7 @@ kubectl -n tenuo-system port-forward svc/envoy 8080:8080 &
 ```
 
 This creates the `tenuo-system` namespace with the Tenuo authorizer
-(`tenuo/authorizer:0.3.2`), Envoy (`envoyproxy/envoy:v1.39.1`) and httpbin.
+(`tenuo/authorizer:0.3.11`), Envoy (`envoyproxy/envoy:v1.39.1`) and httpbin.
 The embedded `gateway.yaml` and `envoy.yaml` are the same files used by Docker
 Compose.
 
@@ -165,7 +165,7 @@ curl -i http://localhost:8080/headers \
 
 ```
 HTTP/1.1 403 Forbidden
-x-tenuo-deny-reason: constraint_violation: endpoint="headers" exceeds value does not match constraint
+x-tenuo-deny-reason: constraint_violation: endpoint="headers" (value is not the allowed value)
 ```
 
 Other denials you can try:
@@ -199,6 +199,7 @@ The full file is [`envoy.yaml`](envoy.yaml). The parts that matter:
     "@type": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
     transport_api_version: V3
     failure_mode_allow: false          # fail closed
+    encode_raw_headers: true           # repeated headers arrive separately
     with_request_body:                 # needed for `from: body` extraction
       max_request_bytes: 65536
       allow_partial_message: false
@@ -230,7 +231,7 @@ Also set `normalize_path: true` and `merge_slashes: true` on the
 above and asserts the status codes and deny reasons:
 
 ```bash
-docs/quickstart/envoy/e2e-test.sh              # published tenuo/authorizer:0.3.2
+docs/quickstart/envoy/e2e-test.sh              # published tenuo/authorizer:0.3.11
 E2E_BUILD=1 docs/quickstart/envoy/e2e-test.sh  # authorizer built from this checkout
 ```
 

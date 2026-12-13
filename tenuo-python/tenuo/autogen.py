@@ -29,6 +29,8 @@ from typing import (
     Union,
 )
 
+from ._arg_types import argument_type_mismatches
+from ._defaults import callable_defaults, schema_defaults
 from ._builder import BaseGuardBuilder
 from ._enforcement import (
     EnforcementResult,
@@ -115,6 +117,27 @@ def _extract_auth_args(fn: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -
     for i, v in enumerate(args):
         merged.setdefault(f"arg{i}", v)
     return merged
+
+
+def _call_defaults(
+    fn: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any], auth_args: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Defaults ``fn`` applies for the parameters this call leaves out.
+
+    A single payload object fills the first parameter; the ones after it
+    still take their defaults. A payload field with the name of such a
+    parameter is refused: the check could not tell which of the two a
+    constraint on that name is about.
+    """
+    found = callable_defaults(fn, kwargs, positional=len(args), skip=("self",))
+    for name in found:
+        if name in auth_args:
+            raise ConstraintViolation(
+                field=name,
+                reason="Argument is both a field of the payload and a parameter of the tool; pass it one way",
+                value=auth_args[name],
+            )
+    return found
 
 
 def _check_constraints(
@@ -299,10 +322,21 @@ class _Guard:
 
         raise TypeError("guard_tools expects a list/tuple of tools or a dict of name->tool")
 
-    def guard_stream(self, stream: Iterable[Any]) -> Iterable[Any]:
+    def guard_stream(
+        self,
+        stream: Iterable[Any],
+        tool_schemas: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    ) -> Iterable[Any]:
         """
         Buffer-verify-emit streaming defense (TOCTOU safe).
         Expects chunks with .choices[].delta.tool_calls[].function.arguments (string).
+
+        The stream carries the arguments as the model wrote them. Whatever
+        runs the tool afterwards may validate them leniently and convert
+        ``"22"`` to ``22`` or ``"off"`` to ``False``. Pass ``tool_schemas``
+        (tool name to input JSON Schema) so that an argument of another JSON
+        type than its schema declares is denied here, or also wrap the tool
+        with :meth:`guard_tool`, which checks the converted values.
 
         Buffered tool calls are verified at end of stream, so tool-call
         deltas are never emitted unverified. Each allowed call carries its
@@ -367,7 +401,20 @@ class _Guard:
                     )
 
                 try:
-                    self._authorize(name, args_dict)
+                    mismatched = argument_type_mismatches(
+                        (tool_schemas or {}).get(name), args_dict
+                    )
+                    if mismatched:
+                        raise ConstraintViolation(
+                            field=mismatched[0],
+                            reason="argument type does not match the tool schema",
+                            value=args_dict.get(mismatched[0]),
+                        )
+                    self._authorize(
+                        name,
+                        args_dict,
+                        defaults=schema_defaults((tool_schemas or {}).get(name), args_dict),
+                    )
                     final_args[cid] = {"name": name, "args": args_dict}
                 except (
                     AuthorizationDenied,
@@ -453,9 +500,14 @@ class _Guard:
     # ------------------------------------------------------------------ #
     # Internal helpers
     # ------------------------------------------------------------------ #
-    def _authorize(self, tool_name: str, auth_args: Dict[str, Any]) -> None:
+    def _authorize(
+        self, tool_name: str, auth_args: Dict[str, Any], *, defaults: Optional[Dict[str, Any]] = None
+    ) -> None:
         """
         Authorize a tool call.
+
+        ``defaults`` holds the values the tool will use for arguments the call
+        left out; a warrant checks the ones it marks optional as if they had been sent.
 
         Tier 2 (with bound warrant): Uses shared enforce_tool_call()
         Tier 1 (no warrant): Uses _check_constraints() for closed-world enforcement
@@ -470,6 +522,7 @@ class _Guard:
                 warrant_chain=self._warrant_chain,
                 approval_handler=self._approval_handler,
                 approvals=self._approvals,
+                defaults=defaults,
             )
 
             if self._control_plane is not None:
@@ -511,7 +564,7 @@ class _Guard:
                         ConstraintResult(
                             name=result.constraint_violated,
                             passed=False,
-                            constraint_repr="<see warrant>",
+                            constraint_repr=None,
                             value=auth_args.get(result.constraint_violated, "<unknown>"),
                             explanation=result.denial_reason or "Constraint not satisfied",
                         )
@@ -527,7 +580,9 @@ class _Guard:
         constraints = self._constraints.get(tool_name)
         _check_constraints(tool_name, constraints, auth_args)
 
-    async def _authorize_async(self, tool_name: str, auth_args: Dict[str, Any]) -> None:
+    async def _authorize_async(
+        self, tool_name: str, auth_args: Dict[str, Any], *, defaults: Optional[Dict[str, Any]] = None
+    ) -> None:
         """Async variant of _authorize — uses enforce_tool_call_async for Tier 2."""
         if self._bound is not None:
             result = await enforce_tool_call_async(
@@ -538,6 +593,7 @@ class _Guard:
                 warrant_chain=self._warrant_chain,
                 approval_handler=self._approval_handler,
                 approvals=self._approvals,
+                defaults=defaults,
             )
 
             if self._control_plane is not None:
@@ -575,7 +631,7 @@ class _Guard:
                         ConstraintResult(
                             name=result.constraint_violated,
                             passed=False,
-                            constraint_repr="<see warrant>",
+                            constraint_repr=None,
                             value=auth_args.get(result.constraint_violated, "<unknown>"),
                             explanation=result.denial_reason or "Constraint not satisfied",
                         )
@@ -625,7 +681,7 @@ class _Guard:
         kwargs: Dict[str, Any],
     ) -> Any:
         try:
-            self._authorize(tool_name, auth_args)
+            self._authorize(tool_name, auth_args, defaults=_call_defaults(fn, args, kwargs, auth_args))
         except (
             AuthorizationDenied,
             ConstraintViolation,
@@ -643,7 +699,7 @@ class _Guard:
         kwargs: Dict[str, Any],
     ) -> Any:
         try:
-            await self._authorize_async(tool_name, auth_args)
+            await self._authorize_async(tool_name, auth_args, defaults=_call_defaults(fn, args, kwargs, auth_args))
         except (
             AuthorizationDenied,
             ConstraintViolation,

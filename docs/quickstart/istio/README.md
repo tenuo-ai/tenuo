@@ -15,7 +15,7 @@ by a waypoint proxy instead; the provider config is the same.
 
 - A Kubernetes cluster and kubectl
 - [istioctl](https://istio.io/latest/docs/setup/getting-started/#download)
-- [uv](https://docs.astral.sh/uv/) (or Python 3.9+ with `pip install tenuo==0.3.2`)
+- [uv](https://docs.astral.sh/uv/) (or Python 3.9+ with `pip install tenuo==0.3.11`)
 
 ## Steps
 
@@ -126,7 +126,7 @@ mesh_curl http://httpbin:8080/headers \
   -H "X-Tenuo-Warrant: $WARRANT" \
   -H "X-Tenuo-PoP: $(uv run demo_warrant.py pop httpbin_read endpoint=headers --warrant "$WARRANT")"
 # HTTP/1.1 403 Forbidden
-# x-tenuo-deny-reason: constraint_violation: endpoint="headers" exceeds value does not match constraint
+# x-tenuo-deny-reason: constraint_violation: endpoint="headers" (value is not the allowed value)
 ```
 
 See the [Envoy quickstart](../envoy/#out-of-scope-denied) for the other denial

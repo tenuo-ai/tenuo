@@ -7,7 +7,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from tenuo import Capability, Pattern, Range, SigningKey, configure
-from tenuo.cli import print_rich_warrant
 
 
 def main():
@@ -49,17 +48,8 @@ def main():
             )
 
         # 5. Visualize
-        print("\n👀 Visualizing Intern's Warrant with Rich Inspector:\n")
-        try:
-            if not print_rich_warrant(intern_warrant):
-                print("⚠️  'rich' not installed. Install it for a better visualization: uv pip install rich")
-                print("\nStandard explain:")
-                print(intern_warrant.explain(include_chain=True))
-        except Exception as e:
-            print(f"Error: {e}")
-            import traceback
-
-            traceback.print_exc()
+        print("\n👀 The intern's warrant and the chain behind it:\n")
+        print(intern_warrant.explain(include_chain=True))
 
 
 if __name__ == "__main__":
