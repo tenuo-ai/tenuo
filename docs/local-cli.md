@@ -256,6 +256,32 @@ tenuo warrant verify ~/.tenuo/agent.warrant
 tenuo warrant check ~/.tenuo/agent.warrant --tool get_order --args '{"order_id": "A-1001"}'
 ```
 
+Use repeatable `--set tool.argument=value` options for per-run values. Each
+argument must already have a bounded constraint in the template. The native
+attenuation check must prove the resulting exact value narrows that constraint;
+a wildcard (`any`), an undeclared argument, or an unprovable narrowing is refused.
+For example, if `get_order.order_id` allows `[A-1001, A-1002]`:
+
+```bash
+tenuo warrant issue --template orders.yaml --holder agent \
+  --set get_order.order_id=A-1001 --out order.warrant
+```
+
+Values are literal strings: `5`, `true`, `a,b`, and `any` remain strings, not
+numbers, booleans, lists, or wildcard syntax. An equals sign after the first one
+belongs to the value. Numeric/list substitutions are not supported. Repeated
+assignments and ambiguous dotted names are refused. Other capabilities and
+approval gates remain unchanged, and setting an optional field constrains its
+value **without requiring its presence**. To require it, remove `optional` in
+the source template. The source file is never changed.
+
+Python callers use the same immutable operation:
+
+```python
+per_run = template.narrow(["get_order.order_id=A-1001"])
+warrant = per_run.mint(issuer_key, agent_public_key)
+```
+
 Issuance saves a native root-first warrant stack in `warrants/<id>.warrant`.
 `--out` also writes a delivery copy; `--no-store --out PATH` writes only that
 copy. Existing paths are never overwritten. Holder paths in a YAML request are
