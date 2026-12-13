@@ -165,7 +165,7 @@ curl -i http://localhost:8080/headers \
 
 ```
 HTTP/1.1 403 Forbidden
-x-tenuo-deny-reason: constraint_violation: endpoint="headers" exceeds value does not match constraint
+x-tenuo-deny-reason: constraint_violation: endpoint="headers" (value is not the allowed value)
 ```
 
 Other denials you can try:
