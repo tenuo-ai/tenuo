@@ -284,6 +284,13 @@ generate both allow and deny-before-effect tests:
 npx skills add tenuo-ai/tenuo --skill tenuo-agent-authorization
 ```
 
+Or install all Tenuo skills directly in Claude Code via the built-in plugin marketplace:
+
+```text
+/plugin marketplace add tenuo-ai/tenuo
+/plugin install tenuo@tenuo
+```
+
 The skill distinguishes an in-process guardrail from an independently enforced
 boundary and reports the guarantee and remaining bypasses explicitly. It does
 not ask the agent to reimplement Tenuo's cryptography or protocol.

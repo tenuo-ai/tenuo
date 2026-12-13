@@ -64,7 +64,7 @@ RUN cargo chef cook --release --recipe-path recipe.json --features "data-plane,s
 
 # Build application
 COPY . .
-RUN cargo build --release --bin tenuo-authorizer --features "data-plane,server"
+RUN cargo build --release --locked --bin tenuo-authorizer --features "data-plane,server"
 
 # ============================================================================
 # Runtime stage - minimal image

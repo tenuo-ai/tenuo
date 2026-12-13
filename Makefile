@@ -124,12 +124,12 @@ test-security:
 # ============================================================================
 
 vectors:
-	cd tenuo-core && cargo run --bin generate_test_vectors > ../docs/spec/test-vectors.md
+	cd tenuo-core && cargo run --features test-vectors --bin generate_test_vectors > ../docs/spec/test-vectors.md
 	@echo "✓ test-vectors.md regenerated"
 
 vectors-check:
 	@cd tenuo-core && \
-	GENERATED=$$(cargo run --bin generate_test_vectors 2>/dev/null) && \
+	GENERATED=$$(cargo run --features test-vectors --bin generate_test_vectors 2>/dev/null) && \
 	COMMITTED=$$(cat ../docs/spec/test-vectors.md) && \
 	if ! diff -b <(echo "$$GENERATED") <(echo "$$COMMITTED") > /dev/null 2>&1; then \
 		echo "❌ test-vectors.md out of sync - run: make vectors"; \
