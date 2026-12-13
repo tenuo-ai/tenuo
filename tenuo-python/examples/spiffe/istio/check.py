@@ -27,7 +27,8 @@ from pathlib import Path
 
 K3S_IMAGE = "rancher/k3s:v1.34.1-k3s1"
 ISTIO_VERSION = "1.30.8"
-ISTIO_CHARTS = "https://istio-release.storage.googleapis.com/charts"
+# Official Helm repository after Istio's GCP retirement; retains historical releases.
+ISTIO_CHARTS = "https://blob.istio.io/istio-release/charts"
 IMAGE = "tenuo-spiffe-demo:istio"  # The name the manifests use.
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parents[3]
