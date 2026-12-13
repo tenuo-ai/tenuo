@@ -52,7 +52,7 @@ class Registry:
             if ref in self.fail_inspect:
                 return subprocess.CompletedProcess(args, 1, b"", self.fail_inspect[ref])
             if ref not in self.refs:
-                canonical = ref if ref.startswith("ghcr.io/") else "docker.io/" + ref
+                canonical = ref if ref.partition("/")[0] == "ghcr.io" else "docker.io/" + ref
                 return subprocess.CompletedProcess(args, 1, b"", f"ERROR: {canonical}: not found\n".encode())
             return subprocess.CompletedProcess(args, 0, json.dumps({"digest": self.refs[ref]}).encode(), b"")
         if "--dry-run" in args:
@@ -217,7 +217,7 @@ class PublishImageManifestTests(unittest.TestCase):
     def test_second_registry_dry_run_failure_prevents_any_push(self):
         registry = Registry()
         def runner(args):
-            if "--dry-run" in args and args[-1].startswith("ghcr.io/"):
+            if "--dry-run" in args and args[-1].partition("/")[0] == "ghcr.io":
                 return subprocess.CompletedProcess(args, 1, b"", b"ERROR: source manifest unavailable")
             return registry(args)
         with self.assertRaisesRegex(RuntimeError, "source manifest unavailable"):

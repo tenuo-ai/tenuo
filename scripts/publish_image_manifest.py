@@ -79,7 +79,7 @@ def missing_manifest(result: subprocess.CompletedProcess, ref: str) -> bool:
     message = (result.stderr + result.stdout).decode("utf-8", errors="replace").strip()
     if message.startswith("ERROR: "):
         message = message[len("ERROR: "):]
-    canonical = ref if ref.startswith("ghcr.io/") else "docker.io/" + ref
+    canonical = ref if ref.partition("/")[0] == "ghcr.io" else "docker.io/" + ref
     return message in {
         f"{name}: {suffix}"
         for name in (ref, canonical)
