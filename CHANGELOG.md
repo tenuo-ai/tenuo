@@ -33,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bounded arguments to exact strings only when core attenuation proves the
   narrowing. Optional presence rules and approval gates remain unchanged.
 
+### Changed
+
+- A constraint denial now says which rule the value broke, for example
+  "value is above the allowed maximum", "value is not one of the allowed
+  values" or "value is the wrong type", instead of "value does not match
+  constraint". The reason still names neither the value nor the warrant's
+  limits. Code that matched the old text should match on the violation kind
+  (`constraint_mismatch`) instead. The authorizer's `x-tenuo-deny-reason`
+  header puts the reason in parentheses rather than after "exceeds".
+
 ## [0.3.10] - 2026-12-04
 
 ### Upgrade notes

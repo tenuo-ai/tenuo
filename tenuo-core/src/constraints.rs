@@ -4690,6 +4690,77 @@ impl From<CelConstraint> for Constraint {
 // Constraint Set
 // ============================================================================
 
+/// Why `value` fails `constraint`, in words that name neither the value nor
+/// the constraint's settings. Diagnostics reach logs, audit events and remote
+/// callers, so this says which rule failed, never what the limits are.
+fn mismatch_reason(constraint: &Constraint, value: &ConstraintValue) -> &'static str {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    let typed_leaf = !matches!(
+        constraint,
+        Constraint::Wildcard(_)
+            | Constraint::NotOneOf(_)
+            | Constraint::All(_)
+            | Constraint::Any(_)
+            | Constraint::Not(_)
+            | Constraint::Cel(_)
+            | Constraint::Unknown { .. }
+    );
+    if typed_leaf {
+        if matches!(value, ConstraintValue::Float(f) if f.is_nan()) {
+            return "value is not a number";
+        }
+        if let Ok(kinds) = constraint.value_kinds() {
+            if !kinds.accepts(value) {
+                return "value is the wrong type";
+            }
+        }
+    }
+
+    match constraint {
+        Constraint::Range(r) => {
+            let order = |bound: f64| match value {
+                ConstraintValue::Integer(i) => compare_integer_to_float(*i, bound),
+                ConstraintValue::Float(f) => f.partial_cmp(&bound),
+                _ => None,
+            };
+            if let Some(min) = r.min {
+                match order(min) {
+                    Some(Less) => return "value is below the allowed minimum",
+                    Some(Equal) if !r.min_inclusive => return "value equals the excluded minimum",
+                    None => return "value is not a number",
+                    _ => {}
+                }
+            }
+            if let Some(max) = r.max {
+                match order(max) {
+                    Some(Greater) => return "value is above the allowed maximum",
+                    Some(Equal) if !r.max_inclusive => return "value equals the excluded maximum",
+                    None => return "value is not a number",
+                    _ => {}
+                }
+            }
+            "value is not a number"
+        }
+        Constraint::Exact(_) => "value is not the allowed value",
+        Constraint::OneOf(_) => "value is not one of the allowed values",
+        Constraint::NotOneOf(_) => "value is one of the excluded values",
+        Constraint::Pattern(_) | Constraint::Regex(_) => "value does not match the allowed pattern",
+        Constraint::Cidr(_) => "value is not an address in the allowed network",
+        Constraint::UrlPattern(_) => "value is not a URL the pattern allows",
+        Constraint::UrlSafe(_) => "value is not a URL the safety rules allow",
+        Constraint::Subpath(_) => "value is not a path inside the allowed directory",
+        Constraint::Shlex(_) => "value is not a command the rules allow",
+        Constraint::Contains(_) => "value is missing a required item",
+        Constraint::Subset(_) => "value has an item that is not allowed",
+        Constraint::All(_) => "value fails one of the combined constraints",
+        Constraint::Any(_) => "value matches none of the allowed alternatives",
+        Constraint::Not(_) => "value matches an excluded constraint",
+        Constraint::Cel(_) => "value is rejected by the CEL expression",
+        Constraint::Wildcard(_) | Constraint::Unknown { .. } => "value does not match constraint",
+    }
+}
+
 /// Stable category for a constraint diagnostic.
 ///
 /// Diagnostics are non-authoritative explanations. Authorization continues to
@@ -4960,7 +5031,7 @@ impl ConstraintSet {
                     violations.push(ConstraintViolation {
                         field: field.clone(),
                         kind: ConstraintViolationKind::ConstraintMismatch,
-                        reason: "value does not match constraint".to_string(),
+                        reason: mismatch_reason(constraint, value).to_string(),
                     });
                 }
                 Err(error) => return Err(error),
@@ -6744,6 +6815,98 @@ mod tests {
                 assert_eq!(reason, first.reason);
             }
             other => panic!("unexpected error: {other}"),
+        }
+    }
+
+    #[test]
+    fn test_constraint_mismatch_reasons_name_the_rule_not_the_values() {
+        fn reason(constraint: Constraint, value: ConstraintValue) -> String {
+            let mut cs = ConstraintSet::new();
+            cs.insert("f", constraint);
+            let mut args = HashMap::new();
+            args.insert("f".to_string(), value);
+            let diagnostics = cs.diagnose(&args).unwrap();
+            assert_eq!(diagnostics.violations.len(), 1);
+            assert_eq!(
+                diagnostics.violations[0].kind.as_str(),
+                "constraint_mismatch"
+            );
+            diagnostics.violations[0].reason.clone()
+        }
+        let range = || Constraint::from(Range::new(Some(1.0), Some(50.0)).unwrap());
+        let exclusive = Range {
+            min: Some(1.0),
+            max: Some(50.0),
+            min_inclusive: false,
+            max_inclusive: false,
+        };
+
+        let cases: Vec<(Constraint, ConstraintValue, &str)> = vec![
+            (
+                range(),
+                ConstraintValue::Integer(500),
+                "value is above the allowed maximum",
+            ),
+            (
+                range(),
+                ConstraintValue::Float(0.25),
+                "value is below the allowed minimum",
+            ),
+            (
+                range(),
+                ConstraintValue::Float(f64::NAN),
+                "value is not a number",
+            ),
+            (
+                range(),
+                ConstraintValue::String("30".into()),
+                "value is the wrong type",
+            ),
+            (
+                exclusive.clone().into(),
+                ConstraintValue::Integer(50),
+                "value equals the excluded maximum",
+            ),
+            (
+                exclusive.into(),
+                ConstraintValue::Integer(1),
+                "value equals the excluded minimum",
+            ),
+            (
+                Exact::new("cus_4821").into(),
+                ConstraintValue::String("cus_7730".into()),
+                "value is not the allowed value",
+            ),
+            (
+                OneOf::new(vec!["usd", "eur"]).into(),
+                ConstraintValue::String("gbp".into()),
+                "value is not one of the allowed values",
+            ),
+            (
+                NotOneOf::new(vec!["prod"]).into(),
+                ConstraintValue::String("prod".into()),
+                "value is one of the excluded values",
+            ),
+            (
+                Pattern::new("/data/*").unwrap().into(),
+                ConstraintValue::String("/etc/passwd".into()),
+                "value does not match the allowed pattern",
+            ),
+            (
+                Cidr::new("10.0.0.0/8").unwrap().into(),
+                ConstraintValue::String("192.168.1.9".into()),
+                "value is not an address in the allowed network",
+            ),
+        ];
+        for (constraint, value, expected) in cases {
+            let rendered = format!("{constraint:?} {value:?}");
+            let got = reason(constraint, value);
+            assert_eq!(got, expected, "for {rendered}");
+            for secret in [
+                "500", "50", "cus_", "gbp", "usd", "prod", "/data", "/etc", "10.0", "192.",
+            ] {
+                assert!(!got.contains(secret), "{got:?} leaks {secret:?}");
+            }
         }
     }
 

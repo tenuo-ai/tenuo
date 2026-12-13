@@ -684,10 +684,7 @@ impl DenyReason {
         if let (Some(constraint), Some(expected), Some(actual)) =
             (&self.constraint, &self.expected, &self.actual)
         {
-            format!(
-                "{}: {}={} exceeds {}",
-                self.reason, constraint, actual, expected
-            )
+            format!("{}: {}={} ({})", self.reason, constraint, actual, expected)
         } else {
             self.reason.clone()
         }

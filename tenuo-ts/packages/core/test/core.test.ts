@@ -406,7 +406,7 @@ describe("constraints", () => {
         {
           field: "amount",
           kind: "constraint_mismatch",
-          reason: "value does not match constraint",
+          reason: "value is above the allowed maximum",
         },
         {
           field: "currency",
