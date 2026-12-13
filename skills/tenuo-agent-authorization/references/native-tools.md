@@ -111,6 +111,9 @@ Verified:
 
 Uncovered built-ins, direct routes, or production blockers:
 - ...
+
+Statements the chosen label requires, written out:
+- ...
 ```
 
 Do not claim the entire agent is authorized because one function-tool path is protected. State the exact tool types and effects covered.
