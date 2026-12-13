@@ -4690,6 +4690,31 @@ impl From<CelConstraint> for Constraint {
 // Constraint Set
 // ============================================================================
 
+// Identify the error actually returned by evaluation, rather than any invalid
+// configuration in an unreached branch. UrlSafe domain validation produces
+// configuration-specific reasons; UrlPattern runtime parsing does not. Compare
+// both fields exactly, keeping them out of the rendered diagnostic. Only policy
+// validation is repeated here, never matching or CEL evaluation.
+fn is_url_configuration_error(constraint: &Constraint, url: &str, reason: &str) -> bool {
+    match constraint {
+        Constraint::UrlSafe(rule) => matches!(
+            rule.validate(),
+            Err(Error::InvalidUrl { url: config_url, reason: config_reason })
+                if config_url == url && config_reason == reason
+        ),
+        Constraint::All(all) => all
+            .constraints
+            .iter()
+            .any(|rule| is_url_configuration_error(rule, url, reason)),
+        Constraint::Any(any) => any
+            .constraints
+            .iter()
+            .any(|rule| is_url_configuration_error(rule, url, reason)),
+        Constraint::Not(not) => is_url_configuration_error(&not.constraint, url, reason),
+        _ => false,
+    }
+}
+
 /// Why `value` fails `constraint`, in words that name neither the value nor
 /// the constraint's settings. Diagnostics reach logs, audit events and remote
 /// callers, so this says which rule failed, never what the limits are.
@@ -5074,11 +5099,8 @@ impl ConstraintSet {
                 // an invalid input did not match an excluded rule. Never copy
                 // the parser error's argument value into diagnostics.
                 Err(Error::InvalidIpAddress { .. }) => "value is not a valid IP address",
-                Err(Error::InvalidUrl { .. }) => {
-                    // UrlSafe uses InvalidUrl for policy-domain errors too.
-                    // Value-kind validation checks configuration without the
-                    // runtime value, including through nested composites.
-                    if matches!(constraint.value_kinds(), Err(Error::InvalidUrl { .. })) {
+                Err(Error::InvalidUrl { url, reason }) => {
+                    if is_url_configuration_error(constraint, &url, &reason) {
                         "constraint has invalid URL configuration"
                     } else {
                         "value is not a valid URL"
@@ -6996,6 +7018,60 @@ mod tests {
                 Not::new(All::new([constraint]).into()).into(),
             ] {
                 assert_mismatch_reason(rule, "https://[private-marker".into(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn test_denial_reason_url_error_origin_follows_evaluation_order() {
+        let pattern: Constraint = UrlPattern::new("https://example.com/*").unwrap().into();
+        let invalid: Constraint = UrlSafe::with_domains(vec!["private-marker.*"]).into();
+        let input_error = "value is not a valid URL";
+        let config_error = "constraint has invalid URL configuration";
+        let cases: [(Constraint, bool, &str); 4] = [
+            (
+                All::new([pattern.clone(), invalid.clone()]).into(),
+                false,
+                input_error,
+            ),
+            (
+                Any::new([pattern.clone(), invalid.clone()]).into(),
+                true,
+                input_error,
+            ),
+            (
+                All::new([invalid.clone(), pattern.clone()]).into(),
+                false,
+                config_error,
+            ),
+            (Any::new([invalid, pattern]).into(), false, config_error),
+        ];
+        for (rule, valid_allowed, malformed_reason) in cases {
+            assert_mismatch_reason(
+                rule.clone(),
+                "https://[private-marker".into(),
+                malformed_reason,
+            );
+            let valid: ConstraintValue = "https://example.com/private-marker".into();
+            if valid_allowed {
+                let mut cs = ConstraintSet::new();
+                cs.insert("field", rule.clone());
+                let args = HashMap::from([("field".to_string(), valid.clone())]);
+                assert!(cs.matches(&args).is_ok());
+                assert!(cs.diagnose(&args).unwrap().violations.is_empty());
+                // A valid but nonmatching URL reaches the later configuration.
+                assert_mismatch_reason(
+                    rule.clone(),
+                    "https://other.example/private-marker".into(),
+                    config_error,
+                );
+            } else {
+                assert_mismatch_reason(rule.clone(), valid.clone(), config_error);
+            }
+            // Not validates the entire domain before evaluating its inner
+            // rule, so the configuration failure legitimately wins here.
+            for value in [valid, "https://[private-marker".into()] {
+                assert_mismatch_reason(Not::new(rule.clone()).into(), value, config_error);
             }
         }
     }
