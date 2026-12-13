@@ -33,7 +33,7 @@ RUN cargo chef cook --release --recipe-path recipe.json --features "control-plan
 
 # Build application
 COPY . .
-RUN cargo build --release --bin tenuo-control --features "control-plane,server"
+RUN cargo build --release --locked --bin tenuo-control --features "control-plane,server"
 
 # ============================================================================
 # Runtime stage

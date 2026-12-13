@@ -469,11 +469,20 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Docker metadata (labels)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: tenuo/authorizer
+          images: |
+            tenuo/authorizer
+            ghcr.io/tenuo-ai/authorizer
 
       - name: Build and push by digest
         id: build
@@ -487,7 +496,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=release-authorizer-${{ matrix.platform }}
           sbom: true
           provenance: mode=max
-          outputs: type=image,name=tenuo/authorizer,push-by-digest=true,name-canonical=true,push=true
+          outputs: |
+            type=image,"name=docker.io/tenuo/authorizer,ghcr.io/tenuo-ai/authorizer",push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
         run: |
@@ -514,6 +524,8 @@ jobs:
       cancel-in-progress: false
       queue: max
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Download digests
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -530,7 +542,14 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Docker metadata
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata (Docker Hub)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -540,30 +559,31 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
 
-      # The full version tag is immutable once published. X.Y and "latest"
-      # move on purpose.
-      - name: Refuse to overwrite the version tag
-        run: |
-          ref="tenuo/authorizer:${{ steps.meta.outputs.version }}"
-          if out=$(docker buildx imagetools inspect "$ref" 2>&1); then
-            echo "::error::$ref already exists; release a new version instead"
-            exit 1
-          elif ! grep -qi "not found" <<< "$out"; then
-            echo "::error::could not check $ref: $out"
-            exit 1
-          fi
+      - name: Docker metadata (GHCR)
+        id: meta_ghcr
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/tenuo-ai/authorizer
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
 
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
+      # Full versions are immutable; matching versions can resume a failed mirror.
+      # Retries preserve existing aliases to avoid rolling back newer releases.
+      - name: Publish or resume manifest lists
         env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
           DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
+          GHCR_METADATA_OUTPUT_JSON: ${{ steps.meta_ghcr.outputs.json }}
         run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'tenuo/authorizer@sha256:%s ' *)
+          python3 scripts/publish_image_manifest.py \
+            --image authorizer --version "$RELEASE_VERSION" --digests-dir /tmp/digests
 
-      - name: Inspect image
-        run: docker buildx imagetools inspect tenuo/authorizer:${{ steps.meta.outputs.version }}
+      - name: Inspect images
+        run: |
+          docker buildx imagetools inspect tenuo/authorizer:${{ steps.meta.outputs.version }}
+          docker buildx imagetools inspect ghcr.io/tenuo-ai/authorizer:${{ steps.meta.outputs.version }}
 
   docker-control-build:
     name: Docker Control (${{ matrix.platform }})
@@ -591,11 +611,20 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Docker metadata (labels)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: tenuo/control
+          images: |
+            tenuo/control
+            ghcr.io/tenuo-ai/control
 
       - name: Build and push by digest
         id: build
@@ -609,7 +638,8 @@ jobs:
           cache-to: type=gha,mode=max,scope=release-control-${{ matrix.platform }}
           sbom: true
           provenance: mode=max
-          outputs: type=image,name=tenuo/control,push-by-digest=true,name-canonical=true,push=true
+          outputs: |
+            type=image,"name=docker.io/tenuo/control,ghcr.io/tenuo-ai/control",push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
         run: |
@@ -636,6 +666,8 @@ jobs:
       cancel-in-progress: false
       queue: max
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Download digests
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -652,7 +684,14 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Docker metadata
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata (Docker Hub)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
@@ -662,30 +701,31 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
 
-      # The full version tag is immutable once published. X.Y and "latest"
-      # move on purpose.
-      - name: Refuse to overwrite the version tag
-        run: |
-          ref="tenuo/control:${{ steps.meta.outputs.version }}"
-          if out=$(docker buildx imagetools inspect "$ref" 2>&1); then
-            echo "::error::$ref already exists; release a new version instead"
-            exit 1
-          elif ! grep -qi "not found" <<< "$out"; then
-            echo "::error::could not check $ref: $out"
-            exit 1
-          fi
+      - name: Docker metadata (GHCR)
+        id: meta_ghcr
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/tenuo-ai/control
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
 
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
+      # Full versions are immutable; matching versions can resume a failed mirror.
+      # Retries preserve existing aliases to avoid rolling back newer releases.
+      - name: Publish or resume manifest lists
         env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
           DOCKER_METADATA_OUTPUT_JSON: ${{ steps.meta.outputs.json }}
+          GHCR_METADATA_OUTPUT_JSON: ${{ steps.meta_ghcr.outputs.json }}
         run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf 'tenuo/control@sha256:%s ' *)
+          python3 scripts/publish_image_manifest.py \
+            --image control --version "$RELEASE_VERSION" --digests-dir /tmp/digests
 
-      - name: Inspect image
-        run: docker buildx imagetools inspect tenuo/control:${{ steps.meta.outputs.version }}
+      - name: Inspect images
+        run: |
+          docker buildx imagetools inspect tenuo/control:${{ steps.meta.outputs.version }}
+          docker buildx imagetools inspect ghcr.io/tenuo-ai/control:${{ steps.meta.outputs.version }}
 
   publish-helm-chart:
     name: Publish Helm chart

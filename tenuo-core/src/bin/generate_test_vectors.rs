@@ -5,7 +5,7 @@
 //! - Timestamps (fixed epoch values)
 //! - Warrant IDs (fixed UUIDs)
 //!
-//! Run with: cargo run --bin generate_test_vectors
+//! Run with: cargo run --features test-vectors --bin generate_test_vectors
 
 use base64::Engine;
 use std::collections::{BTreeMap, HashMap};
