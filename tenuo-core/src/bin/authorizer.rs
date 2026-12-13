@@ -2609,6 +2609,23 @@ routes:
         assert_eq!(deny.constraint.as_deref(), Some("path"));
     }
 
+    #[test]
+    fn constraint_denial_header_describes_non_range_rule_in_parentheses() {
+        let error = tenuo::Error::ConstraintNotSatisfied {
+            field: "environment".to_string(),
+            reason: "value is not one of the allowed values".to_string(),
+        };
+        let args = HashMap::from([(
+            "environment".to_string(),
+            ConstraintValue::String("staging".to_string()),
+        )]);
+        let deny = parse_deny_reason(&error, "deploy", "tnu_wrt_test", "request-1", &args);
+        assert_eq!(
+            deny.to_header_value(),
+            r#"constraint_violation: environment="staging" (value is not one of the allowed values)"#
+        );
+    }
+
     /// Build a minimal test app with the given authorizer and gateway YAML.
     fn build_test_app(authorizer: Authorizer) -> Router {
         let config = GatewayConfig::from_yaml(GATEWAY_YAML).unwrap();

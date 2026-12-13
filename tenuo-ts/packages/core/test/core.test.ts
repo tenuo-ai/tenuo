@@ -602,6 +602,25 @@ describe("errors", () => {
 });
 
 describe("authorize through WASM", () => {
+  it("keeps the range denial reason and local diagnostic hint with stable error fields", async () => {
+    const tenuo = createTenuo({ root: createTenuo.devRoot() });
+    let executions = 0;
+    const refund = tenuo.tool(
+      { execute: async ({ amount }: { amount: number }) => { executions += 1; return amount; } },
+      { capability: "refund", allow: { amount: max(100) } },
+    );
+    const session = tenuo.session({ tools: [refund] });
+    await expect(refund.execute({ amount: 500 }, { session })).rejects.toMatchObject({
+      name: "AuthorizationDeniedError",
+      code: "TENUO_CONSTRAINT_VIOLATION",
+      field: "amount",
+      message: expect.stringMatching(
+        /value is above the allowed maximum\. Use tenuo\.explain\(session, tool, args\) locally for field-level diagnostics\./,
+      ),
+    });
+    expect(executions).toBe(0);
+  });
+
   it("rejects off-kind exclusion inputs before executing the tool", async () => {
     const tenuo = createTenuo({ root: createTenuo.devRoot() });
     let executions = 0;
