@@ -106,7 +106,7 @@ export function verifyInstall({ name, tag, expected, spec }, { run = npm, runtim
   }
 }
 
-export async function release({ publish = false, metadata = registryMetadata, run = npm, verify = verifyInstall, retryOptions } = {}) {
+export async function release({ publish = false, metadata = registryMetadata, run = npm, verify = verifyInstall, retryOptions, warn = console.warn } = {}) {
   const { version } = checkWorkspace();
   let plans = {};
   const history = {};
@@ -141,7 +141,16 @@ export async function release({ publish = false, metadata = registryMetadata, ru
       }
     }
     for (const name of packages) {
-      if ((await retry(() => metadata(name), retryOptions))["dist-tags"][staging]) run(["dist-tag", "rm", name, staging], { stdio: "inherit" });
+      // Consumer channels have already been promoted. A temporary staging tag
+      // is harmless; a cleanup permission failure must not suppress the plan
+      // used by the separate, credential-free verification job.
+      try {
+        if ((await retry(() => metadata(name), retryOptions))["dist-tags"][staging]) {
+          run(["dist-tag", "rm", name, staging], { stdio: "inherit" });
+        }
+      } catch {
+        warn(`Staging cleanup incomplete for ${name}: inspect registry permissions and retry npm dist-tag rm ${name} ${staging}. Consumer verification is still required.`);
+      }
     }
   }
   const consumers = installCases(plans);

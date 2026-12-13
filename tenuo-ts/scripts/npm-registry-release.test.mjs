@@ -220,3 +220,51 @@ test("verification rejects malformed exported plans before installing", async ()
   await assert.rejects(verifyConsumers([{ ...consumer, spec: "malicious-package" }], { verify }), /invalid consumer install spec/);
   await assert.rejects(verifyConsumers([{ ...consumer, name: "malicious-package" }], { verify }), /invalid consumer package/);
 });
+
+
+test("denied staging cleanup warns for both packages and preserves consumer verification", async () => {
+  const { version } = checkWorkspace();
+  const warnings = [];
+  const deleted = [];
+  const consumers = await release({
+    publish: true,
+    metadata: () => snapshot({ latest: version, beta: version, [`release-${version}`]: version }),
+    run: (args) => {
+      if (args[1] === "rm") {
+        deleted.push(args[2]);
+        throw new Error("E403 Forbidden");
+      }
+    },
+    warn: (message) => warnings.push(message),
+    verify: () => assert.fail("publisher must not execute consumers"),
+  });
+  assert.deepEqual(deleted, ["@tenuo/core", "@tenuo/mcp"]);
+  assert.equal(warnings.length, 2);
+  assert.ok(warnings.every((message) => message.includes(`release-${version}`)));
+  const verified = [];
+  await verifyConsumers(consumers, { verify: (item) => verified.push(item) });
+  assert.equal(verified.length, 4);
+});
+
+test("cleanup metadata exhaustion does not block verification, but promotion failures do", async () => {
+  const { version } = checkWorkspace();
+  let reads = 0;
+  const warnings = [];
+  const consumers = await release({
+    publish: true,
+    metadata: () => {
+      if (++reads > 6) throw new Error("cleanup metadata unavailable");
+      return snapshot({ latest: version, beta: version });
+    },
+    run: () => {}, warn: (message) => warnings.push(message),
+    retryOptions: { tries: 2, wait: async () => {}, log: () => {} },
+  });
+  assert.equal(warnings.length, 2);
+  assert.equal(consumers.length, 4);
+  await assert.rejects(release({
+    publish: true,
+    metadata: () => snapshot({ latest: prior, beta: prior }, [prior, version]),
+    run: () => { throw new Error("promotion denied"); },
+    warn: () => assert.fail("promotion failure is fatal"),
+  }), /promotion denied/);
+});
