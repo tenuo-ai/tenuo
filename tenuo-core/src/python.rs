@@ -2777,6 +2777,15 @@ fn py_to_arg_approval_gate(
     Ok(ArgApprovalGate::Constraint(constraint))
 }
 
+fn validate_application_extension_key(key: &str) -> PyResult<()> {
+    if key.starts_with("tenuo.") {
+        return Err(py_validation_err(
+            "tenuo.* extensions are reserved; use approval_gates() for approval gates",
+        ));
+    }
+    Ok(())
+}
+
 /// Build an approval gate map from a nested Python dict.
 ///
 /// ```python
@@ -3650,6 +3659,24 @@ impl PyAttenuationBuilder {
         self.inner = self.inner.clone().raise_min_approvals(min);
     }
 
+    /// Set signed application metadata and return this builder.
+    fn extension<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        key: &str,
+        value: &Bound<'_, PyBytes>,
+    ) -> PyResult<PyRefMut<'py, Self>> {
+        slf.with_extension(key, value)?;
+        Ok(slf)
+    }
+
+    /// Add signed application metadata. Protocol extensions use dedicated APIs.
+    fn with_extension(&mut self, key: &str, value: &Bound<'_, PyBytes>) -> PyResult<()> {
+        validate_application_extension_key(key)?;
+        self.inner
+            .add_extension(key.to_string(), value.as_bytes().to_vec());
+        Ok(())
+    }
+
     /// Add or merge approval gates into this attenuated warrant.
     ///
     /// Accepts `{"tool_name": None}` (whole-tool) or
@@ -4032,7 +4059,7 @@ impl PyWarrant {
 
     /// Issue a new warrant.
     #[staticmethod]
-    #[pyo3(signature = (keypair, capabilities=None, ttl_seconds=3600, holder=None, session_id=None, clearance=None, required_approvers=None, min_approvals=None, approval_gates=None, max_depth=None))]
+    #[pyo3(signature = (keypair, capabilities=None, ttl_seconds=3600, holder=None, session_id=None, clearance=None, required_approvers=None, min_approvals=None, approval_gates=None, max_depth=None, extensions=None))]
     #[allow(clippy::too_many_arguments)]
     fn issue(
         keypair: &PySigningKey,
@@ -4045,6 +4072,7 @@ impl PyWarrant {
         min_approvals: Option<u32>,
         approval_gates: Option<&Bound<'_, PyDict>>,
         max_depth: Option<u32>,
+        extensions: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let mut builder = RustWarrant::builder().ttl(Duration::from_secs(ttl_seconds));
 
@@ -4106,6 +4134,15 @@ impl PyWarrant {
             );
         }
 
+        if let Some(extensions) = extensions {
+            for (key, value) in extensions.iter() {
+                let key: String = key.extract()?;
+                validate_application_extension_key(&key)?;
+                let value = value.cast::<PyBytes>()?;
+                builder = builder.extension(key, value.as_bytes().to_vec());
+            }
+        }
+
         let warrant = builder.build(&keypair.inner).map_err(to_py_err)?;
         Ok(Self { inner: warrant })
     }
@@ -4115,7 +4152,7 @@ impl PyWarrant {
     /// Issuer warrants can issue execution warrants but cannot execute tools themselves.
     #[staticmethod]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (issuable_tools, keypair, constraint_bounds=None, max_issue_depth=None, ttl_seconds=3600, holder=None, session_id=None, clearance=None, required_approvers=None, min_approvals=None, approval_gates=None, max_depth=None))]
+    #[pyo3(signature = (issuable_tools, keypair, constraint_bounds=None, max_issue_depth=None, ttl_seconds=3600, holder=None, session_id=None, clearance=None, required_approvers=None, min_approvals=None, approval_gates=None, max_depth=None, extensions=None))]
     fn issue_issuer(
         issuable_tools: Vec<String>,
         keypair: &PySigningKey,
@@ -4129,6 +4166,7 @@ impl PyWarrant {
         min_approvals: Option<u32>,
         approval_gates: Option<&Bound<'_, PyDict>>,
         max_depth: Option<u32>,
+        extensions: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let mut builder = RustWarrant::builder()
             .r#type(WarrantType::Issuer)
@@ -4186,6 +4224,15 @@ impl PyWarrant {
                 crate::approval_gate::APPROVAL_GATE_EXTENSION_KEY.to_string(),
                 bytes,
             );
+        }
+
+        if let Some(extensions) = extensions {
+            for (key, value) in extensions.iter() {
+                let key: String = key.extract()?;
+                validate_application_extension_key(&key)?;
+                let value = value.cast::<PyBytes>()?;
+                builder = builder.extension(key, value.as_bytes().to_vec());
+            }
         }
 
         let warrant = builder.build(&keypair.inner).map_err(to_py_err)?;

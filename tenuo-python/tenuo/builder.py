@@ -30,6 +30,17 @@ from tenuo_core import (
 from ._native_patch import patch_native
 
 
+def _validate_extension(key: str, value: bytes) -> None:
+    if not isinstance(key, str):
+        raise TypeError("extension key must be str")
+    if not isinstance(value, bytes):
+        raise TypeError("extension value must be bytes")
+    if key.startswith("tenuo."):
+        from .exceptions import ValidationError
+
+        raise ValidationError("tenuo.* extensions are reserved; use approval_gates() for approval gates")
+
+
 class MintBuilder:
     """Fluent builder for creating new root warrants.
 
@@ -61,6 +72,7 @@ class MintBuilder:
     def __init__(self):
         """Initialize a new warrant builder."""
         """Initialize a new warrant builder."""
+        self._extensions: Dict[str, bytes] = {}
         self._capabilities: Dict[str, Dict[str, Any]] = {}
         # Legacy support/Implicit mode fields
         self._tools: Optional[Union[str, List[str]]] = None
@@ -81,6 +93,16 @@ class MintBuilder:
         # Multi-sig fields
         self._required_approvers: Optional[List[PublicKey]] = None
         self._min_approvals: Optional[int] = None
+
+    def extension(self, key: str, value: bytes) -> "MintBuilder":
+        """Set signed application metadata, using an ``<integration>.<name>`` key.
+
+        Metadata never grants authority. ``tenuo.*`` keys are reserved; use
+        :meth:`approval_gates` for approval gates. Repeated keys replace values.
+        """
+        _validate_extension(key, value)
+        self._extensions[key] = value
+        return self
 
     def issuer(self) -> "MintBuilder":
         """Switch to issuer warrant mode.
@@ -334,6 +356,7 @@ class MintBuilder:
             required_approvers=self._required_approvers,
             min_approvals=self._min_approvals,
             approval_gates=getattr(self, "_approval_gates", None),
+            extensions=self._extensions,
         )
 
     def _issue_issuer(self, key: SigningKey) -> Warrant:
@@ -356,6 +379,7 @@ class MintBuilder:
             required_approvers=self._required_approvers,
             min_approvals=self._min_approvals,
             approval_gates=getattr(self, "_approval_gates", None),
+            extensions=self._extensions,
         )
 
     def preview(self) -> Dict[str, Any]:
@@ -375,6 +399,7 @@ class MintBuilder:
                 "max_depth": self._max_depth,
                 "holder": self._holder,
                 "session_id": self._session_id,
+                "extensions": dict(self._extensions),
             }
         else:
             return {
@@ -385,6 +410,7 @@ class MintBuilder:
                 "max_depth": self._max_depth,
                 "holder": self._holder,
                 "session_id": self._session_id,
+                "extensions": dict(self._extensions),
                 "clearance": self._clearance,
             }
 
@@ -684,6 +710,16 @@ class GrantBuilder:
     def raise_min_approvals(self, count: int) -> "GrantBuilder":
         """Raise the approval threshold; a smaller count cannot lower it."""
         self._rust_builder.raise_min_approvals(count)
+        return self
+
+    def extension(self, key: str, value: bytes) -> "GrantBuilder":
+        """Set metadata signed by this child's issuer, never additional authority.
+
+        Use ``<integration>.<name>`` keys; ``tenuo.*`` is reserved. Custom parent
+        metadata is not inherited automatically. Repeated keys replace values.
+        """
+        _validate_extension(key, value)
+        self._rust_builder.with_extension(key, value)
         return self
 
     def approval_gates(self, approval_gate_map: Dict[str, Any]) -> "GrantBuilder":
