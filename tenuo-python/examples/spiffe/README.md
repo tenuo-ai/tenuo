@@ -48,7 +48,9 @@ seconds. These limits apply per call; they are not a total spending cap.
 
 Docker provides a disposable Linux environment with SPIRE **1.16.0** binaries
 verified against their release SHA-256 checksums, and the Envoy **1.40.2**
-binary from its official image, pinned by digest (AMD64 and ARM64 supported):
+binary from its official image, pinned by digest (AMD64 and ARM64 supported).
+The image builds both Tenuo’s Python package and native core from this checkout;
+rebuild it after changing SDK source so the mounted code and native module agree:
 
 ```bash
 docker build -t tenuo-spiffe-demo:local -f tenuo-python/examples/spiffe/Dockerfile .

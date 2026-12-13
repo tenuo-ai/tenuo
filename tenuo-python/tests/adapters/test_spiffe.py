@@ -1011,7 +1011,14 @@ def test_server_reloads_rotated_credentials(ca, pki):
     async def body(address):
         before = await asyncio.to_thread(served_fingerprint, address)
         _rewrite(ca, paths, SERVER)
-        await asyncio.sleep(0.5)
+
+        async def wait_for_rotation():
+            # A polling interval is not a completion deadline: credential
+            # validation runs in an executor and can take longer on CI hosts.
+            while server_tls.identity.certificate_sha256 == before:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait_for_rotation(), timeout=5)
         after = await asyncio.to_thread(served_fingerprint, address)
         await asyncio.to_thread(fetch, address)
         return before, after
