@@ -118,9 +118,20 @@ jobs:
 
       - name: Build tenuo-authorizer and tenuo CLI
         working-directory: tenuo-core
+        shell: bash
         run: |
+          # Backfills check out historical tags, before the optional cli feature
+          # existed. Read Cargo metadata from that checkout, not this workflow's ref.
+          CLI_FEATURES=$(cargo metadata --no-deps --format-version 1 | python3 -c '
+          import json, sys
+          package = next(p for p in json.load(sys.stdin)["packages"] if p["name"] == "tenuo")
+          features = ["control-plane", "data-plane"]
+          if "cli" in package["features"]:
+              features.append("cli")
+          print(",".join(features))
+          ')
           cargo build --release --bin tenuo-authorizer --features data-plane,server --locked
-          cargo build --release --bin tenuo --features control-plane,data-plane,cli --locked
+          cargo build --release --bin tenuo --features "$CLI_FEATURES" --locked
 
       - name: Package (Unix)
         if: runner.os != 'Windows'

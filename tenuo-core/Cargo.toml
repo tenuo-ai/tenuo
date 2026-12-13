@@ -76,6 +76,9 @@ python-server = ["python", "server"]
 # CLI binary dependencies (kept off by default so library consumers don't compile clap)
 cli = ["dep:clap"]
 
+# Developer-only vector generator; not part of prebuilt CLI distributions.
+test-vectors = []
+
 # Server features (adds HTTP/gRPC + structured logging dependencies)
 # Includes reqwest for control plane heartbeat functionality
 server = ["dep:clap", "tokio", "axum", "tower", "tracing", "tracing-subscriber", "reqwest"]
@@ -90,6 +93,13 @@ cel = ["cel-interpreter", "moka"]
 # ============================================================================
 # Binary Targets
 # ============================================================================
+
+# Explicitly gate the auto-discovered developer tool so binary installers can
+# skip it when installing the CLI archive.
+[[bin]]
+name = "generate_test_vectors"
+path = "src/bin/generate_test_vectors.rs"
+required-features = ["test-vectors"]
 
 # Control Plane server (issues warrants, manages approvals)
 [[bin]]

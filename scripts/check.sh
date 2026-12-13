@@ -265,20 +265,20 @@ echo "  → All versions in sync: $PYPROJECT_VER"
 # 9. Test Vector Sync Check
 echo -e "\n${GREEN}[9/9] Checking Test Vector sync...${NC}"
 cd tenuo-core
-GENERATED=$(cargo run --bin generate_test_vectors 2>/dev/null)
+GENERATED=$(cargo run --features test-vectors --bin generate_test_vectors 2>/dev/null)
 COMMITTED=$(cat ../docs/spec/test-vectors.md)
 cd ..
 
 if ! diff -b <(echo "$GENERATED") <(echo "$COMMITTED") > /dev/null 2>&1; then
     if [ "$CHECK_MODE" = "1" ]; then
         echo -e "${RED}  ✗ docs/spec/test-vectors.md is out of sync with generator${NC}"
-        echo -e "${RED}  → Run: cd tenuo-core && cargo run --bin generate_test_vectors > ../docs/spec/test-vectors.md${NC}"
+        echo -e "${RED}  → Run: cd tenuo-core && cargo run --features test-vectors --bin generate_test_vectors > ../docs/spec/test-vectors.md${NC}"
         diff -u <(echo "$COMMITTED") <(echo "$GENERATED") | head -100
         exit 1
     else
         echo -e "${YELLOW}  → docs/spec/test-vectors.md out of sync, regenerating...${NC}"
         cd tenuo-core
-        cargo run --bin generate_test_vectors > ../docs/spec/test-vectors.md 2>/dev/null
+        cargo run --features test-vectors --bin generate_test_vectors > ../docs/spec/test-vectors.md 2>/dev/null
         cd ..
         echo "  → docs/spec/test-vectors.md updated"
     fi
