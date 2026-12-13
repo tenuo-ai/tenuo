@@ -162,8 +162,13 @@ string, a number or `true`/`false`: `count: 5` matches the number 5 and
 `count: "5"` matches the string. Only plain decimal numbers and `true`/`false`
 are read as typed values; `NO`, `0123` and `2026-01-01` stay the text you
 wrote. Explicit forms include
-`{exact: any}` for the literal string `any`, `{range: {min: 1, max: 5000}}`,
-`{subpath: /data}`, `{pattern: '*.txt'}`, `{regex: '^order-'}`, and
+`{exact: any}` for the literal string `any` and `{range: {min: 1, max: 5000}}`.
+
+`{subset: [read, write]}` constrains a list argument to members of that set;
+an empty list is allowed, and `{subset: []}` allows only an empty list. Values
+may be strings, numbers or booleans, as with `one_of`.
+
+Other forms include `{subpath: /data}`, `{pattern: '*.txt'}`, `{regex: '^order-'}`, and
 `{url_pattern: 'https://api.example.com/*'}`. Wrap any of them in `optional`, as
 in `limit: {optional: 1..50}`, for an argument a call may leave out: the
 constraint applies whenever the argument is supplied, and to the tool's own
