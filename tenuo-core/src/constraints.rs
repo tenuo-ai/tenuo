@@ -5061,7 +5061,16 @@ impl ConstraintSet {
                 // an invalid input did not match an excluded rule. Never copy
                 // the parser error's argument value into diagnostics.
                 Err(Error::InvalidIpAddress { .. }) => "value is not a valid IP address",
-                Err(Error::InvalidUrl { .. }) => "value is not a valid URL",
+                Err(Error::InvalidUrl { .. }) => {
+                    // UrlSafe uses InvalidUrl for policy-domain errors too.
+                    // Value-kind validation checks configuration without the
+                    // runtime value, including through nested composites.
+                    if matches!(constraint.value_kinds(), Err(Error::InvalidUrl { .. })) {
+                        "constraint has invalid URL configuration"
+                    } else {
+                        "value is not a valid URL"
+                    }
+                }
                 Err(error) => return Err(error),
             };
             violations.push(ConstraintViolation {
@@ -6975,6 +6984,63 @@ mod tests {
             ] {
                 assert_mismatch_reason(rule, "https://[private-marker".into(), expected);
             }
+        }
+    }
+
+    #[test]
+    fn test_denial_reason_invalid_url_configuration_is_not_invalid_input() {
+        for domain in ["", "private-marker.*"] {
+            let invalid: Constraint = UrlSafe::with_domains(vec![domain]).into();
+            for rule in [
+                invalid.clone(),
+                Not::new(invalid.clone()).into(),
+                Not::new(Not::new(invalid.clone()).into()).into(),
+                All::new([Wildcard::new().into(), invalid.clone()]).into(),
+                Any::new([Exact::new("private-marker").into(), invalid.clone()]).into(),
+                Not::new(All::new([invalid.clone()]).into()).into(),
+                Not::new(Any::new([invalid.clone()]).into()).into(),
+            ] {
+                assert_mismatch_reason(
+                    rule,
+                    "https://example.com/private-marker".into(),
+                    "constraint has invalid URL configuration",
+                );
+            }
+            // Diagnostic classification must not evaluate an error hidden by
+            // the matcher's intentional positive short-circuit behavior.
+            let mut cs = ConstraintSet::new();
+            cs.insert("field", Any::new([Wildcard::new().into(), invalid.clone()]));
+            let args = HashMap::from([("field".to_string(), "https://example.com".into())]);
+            assert!(cs.matches(&args).is_ok());
+            assert!(cs.diagnose(&args).unwrap().violations.is_empty());
+            assert_mismatch_reason(
+                All::new([Exact::new("private-marker").into(), invalid]).into(),
+                "https://example.com".into(),
+                "value fails one of the combined constraints",
+            );
+        }
+    }
+
+    #[test]
+    fn test_denial_reason_preserves_non_url_evaluation_errors() {
+        for constraint in [
+            Constraint::Unknown {
+                type_id: 250,
+                payload: vec![],
+            },
+            RegexConstraint {
+                pattern: "[".to_string(),
+                compiled: None,
+            }
+            .into(),
+        ] {
+            let value = ConstraintValue::String("https://example.com".to_string());
+            let original = constraint.matches(&value).unwrap_err().to_string();
+            let mut cs = ConstraintSet::new();
+            cs.insert("field", constraint);
+            let args = HashMap::from([("field".to_string(), value)]);
+            assert_eq!(cs.diagnose(&args).unwrap_err().to_string(), original);
+            assert_eq!(cs.matches(&args).unwrap_err().to_string(), original);
         }
     }
 
