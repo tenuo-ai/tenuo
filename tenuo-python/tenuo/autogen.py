@@ -564,7 +564,7 @@ class _Guard:
                         ConstraintResult(
                             name=result.constraint_violated,
                             passed=False,
-                            constraint_repr="<see warrant>",
+                            constraint_repr=None,
                             value=auth_args.get(result.constraint_violated, "<unknown>"),
                             explanation=result.denial_reason or "Constraint not satisfied",
                         )
@@ -631,7 +631,7 @@ class _Guard:
                         ConstraintResult(
                             name=result.constraint_violated,
                             passed=False,
-                            constraint_repr="<see warrant>",
+                            constraint_repr=None,
                             value=auth_args.get(result.constraint_violated, "<unknown>"),
                             explanation=result.denial_reason or "Constraint not satisfied",
                         )

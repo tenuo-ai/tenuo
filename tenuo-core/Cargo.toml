@@ -11,7 +11,7 @@ readme = "README.md"
 homepage = "https://tenuo.ai"
 documentation = "https://docs.rs/tenuo"
 keywords = ["authorization", "ai-agents", "capabilities", "delegation", "mcp"]
-categories = ["authentication", "cryptography", "network-programming", "web-programming", "security"]
+categories = ["authentication", "cryptography", "network-programming", "web-programming"]
 
 [package.metadata.docs.rs]
 all-features = true
