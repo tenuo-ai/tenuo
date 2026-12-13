@@ -7121,10 +7121,13 @@ mod tests {
             let rendered = format!("{constraint:?} {value:?}");
             let got = reason(constraint, value);
             assert_eq!(got, expected, "for {rendered}");
-            for secret in [
+            for fixture_fragment in [
                 "500", "50", "cus_", "gbp", "usd", "prod", "/data", "/etc", "10.0", "192.",
             ] {
-                assert!(!got.contains(secret), "{got:?} leaks {secret:?}");
+                assert!(
+                    !got.contains(fixture_fragment),
+                    "diagnostic exposed fixture data"
+                );
             }
         }
     }
