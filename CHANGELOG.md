@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
+### Upgrade notes
+
+- Rust and Python advance to `0.4.0`; npm packages remain previews at
+  `0.4.0-beta.0`. The warrant wire format is unchanged.
+- Building the Rust CLI from source requires Rust 1.88 or newer and
+  `cargo install tenuo --features cli`. The developer vector generator requires
+  the separate `test-vectors` feature.
+- Match structured denial kinds and error codes instead of human-readable
+  messages, which now identify the failed rule.
+- Warrant issuance now enforces the decoder’s 64 KiB limit consistently.
+  Applications building oversized warrants must reduce their contents.
+
 ### Added
 
 - Python warrant builders accept `.extension(key, bytes)` for signed application
@@ -33,6 +47,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bounded arguments to exact strings only when core attenuation proves the
   narrowing. Optional presence rules and approval gates remain unchanged.
 
+- **Temporal Nexus compatibility.** Dynamic operations unwrap `RawValue`
+  inputs before checking arguments. Nexus helpers support both context-bearing
+  and context-free Temporal operation handlers, use the workflow clock when
+  needed, and report the installed Tenuo version in plugin heartbeats.
+
 ### Changed
 
 - A constraint denial now says which rule the value broke, for example
@@ -42,6 +61,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limits. Code that matched the old text should match on the violation kind
   (`constraint_mismatch`) instead. The authorizer's `x-tenuo-deny-reason`
   header puts the reason in parentheses rather than after "exceeds".
+
+### Fixed
+
+- Python `@guard` denials omit the unknown-constraint placeholder, avoid
+  repeating the reason, and separate debugging links from suggestions.
+- Rust dependencies use patched `serde_json` 1.0.157.
+- Release packaging includes CLI binary installation metadata, a GHCR image
+  mirror, and a Claude plugin marketplace. The developer test-vector generator
+  is excluded from default binary installs.
+- npm publication verifies installed packages and runtime behavior from the
+  registry, prevents channel rollback, and safely resumes interrupted releases.
+- SPIFFE integration checks wait for observed key rotation; the demo image
+  builds its Python extension from the same source as its authorizer.
 
 ## [0.3.10] - 2026-12-04
 

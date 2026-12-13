@@ -138,7 +138,7 @@ print(info())
 Tenuo Configuration
 ==================================================
 
-[OK] SDK Version: 0.3.10
+[OK] SDK Version: 0.4.0
 [OK] Rust Core: loaded (wire version 1)
 [OK] Issuer Key: configured
 ```
