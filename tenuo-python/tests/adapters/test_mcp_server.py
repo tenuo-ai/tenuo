@@ -1357,9 +1357,9 @@ class TestLatencyObserver:
         from unittest.mock import Mock
 
         cp = Mock()
+        observations = []
         def observe(snapshot, latency_us):
-            cp.emit_for_enforcement.assert_called_once()
-            assert not hasattr(snapshot, "authorizer")
+            observations.append((cp.emit_for_enforcement.call_count, snapshot))
             snapshot.allowed = not snapshot.allowed
             snapshot.clean_arguments["nested"]["items"].append("changed")
             snapshot.constraints.clear()
@@ -1370,6 +1370,14 @@ class TestLatencyObserver:
         result = MCPVerifier(authorizer=authorizer, require_warrant=require_warrant,
                              control_plane=cp, latency_observer=observer).verify("read_file", args)
         observer.assert_called_once()
+        assert len(observations) == 1
+        emission_count, snapshot = observations[0]
+        assert emission_count == 1
+        assert not hasattr(snapshot, "authorizer")
+        assert not hasattr(snapshot, "presented_chain")
+        assert snapshot.allowed is require_warrant
+        assert snapshot.clean_arguments["nested"]["items"] == ["original", "changed"]
+        assert snapshot.denial_reason == "changed"
         assert result.allowed is (not require_warrant)
         assert result.clean_arguments == args == {"nested": {"items": ["original"]}}
         assert result.denial_reason != "changed"
