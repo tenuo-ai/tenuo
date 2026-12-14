@@ -1442,20 +1442,26 @@ class TestLatencyObserver:
         cp.emit_for_enforcement.assert_called_once()
         assert cp.emit_for_enforcement.call_args.kwargs["latency_us"] == 3_000
 
-    def test_local_wrapper_forwards_observer_after_workspace_reload(self, tmp_path):
+    def test_local_wrapper_forwards_observer_after_workspace_reload(self, authorizer, monkeypatch):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
         from unittest.mock import Mock
-        from tenuo.local_cli.workspace import Workspace
+        from tenuo.local_cli.files import DocumentError
 
-        workspace = Workspace(tmp_path / ".tenuo")
-        workspace.initialize(dev=True)
+        # Test forwarding and the reload boundary on every platform without
+        # relying on workspace writes, which only support macOS/Linux.
+        authority = Mock()
+        authority.snapshot.return_value = SimpleNamespace(authorizer=authorizer)
+        authority.scope.return_value = nullcontext(authority.snapshot.return_value)
+        monkeypatch.setattr("tenuo.local_cli.runtime.LocalAuthority", Mock(return_value=authority))
         observer = Mock()
-        verifier = MCPVerifier.local(path=workspace.path, latency_observer=observer)
+        verifier = MCPVerifier.local(latency_observer=observer)
         result = verifier.verify("read_file", {})
         assert not result.allowed
         observer.assert_called_once()
         assert observer.call_args.args[0] == result
         observer.reset_mock()
-        (workspace.path / "trust/issuer.pub").unlink()
+        authority.scope.side_effect = DocumentError("trust unavailable")
         result = verifier.verify("read_file", {})
         assert not result.allowed and result.error_type == "configuration_error"
         observer.assert_not_called()
