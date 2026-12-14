@@ -1199,3 +1199,263 @@ class TestControlPlaneEmissions:
         arguments_json = call_args[0][7]
         assert arguments_json is not None
         assert "/data/f.txt" in arguments_json
+
+
+class TestLatencyObserver:
+    def test_early_denial_observes_end_to_end_latency(
+        self, authorizer: Authorizer
+    ) -> None:
+        from unittest.mock import MagicMock, patch
+
+        observed: list[tuple[MCPVerificationResult, int]] = []
+        mock_cp = MagicMock()
+        verifier = MCPVerifier(
+            authorizer=authorizer,
+            control_plane=mock_cp,
+            latency_observer=lambda result, latency_us: observed.append(
+                (result, latency_us)
+            ),
+        )
+
+        with patch(
+            "tenuo.mcp.server.time.perf_counter_ns",
+            side_effect=[1_000_000, 6_000_000],
+        ):
+            result = verifier.verify("read_file", {"path": "/x"})
+
+        assert not result.allowed
+        assert observed == [(result, 5_000)]
+        assert mock_cp.emit_for_enforcement.call_args.kwargs["latency_us"] == 5_000
+
+    def test_authorized_call_observes_latency(
+        self,
+        authorizer: Authorizer,
+        simple_warrant: Warrant,
+        agent_key: SigningKey,
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        observer = MagicMock()
+        verifier = MCPVerifier(
+            authorizer=authorizer,
+            control_plane=None,
+            latency_observer=observer,
+        )
+        tool_args = {"path": "/data/f.txt"}
+        arguments, meta = _make_arguments(
+            simple_warrant, agent_key, "read_file", tool_args
+        )
+
+        result = verifier.verify("read_file", arguments, meta=meta)
+
+        assert result.allowed
+        observer.assert_called_once()
+        observed_result, latency_us = observer.call_args.args
+        assert observed_result == result
+        assert observed_result is not result
+        assert not hasattr(observed_result, "authorizer")
+        assert not hasattr(observed_result, "presented_chain")
+        assert latency_us >= 0
+
+    def test_observer_failure_does_not_change_result_or_audit(
+        self,
+        authorizer: Authorizer,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        def mutate_and_raise(result: MCPVerificationResult, latency_us: int) -> None:
+            result.allowed = True
+            result.clean_arguments["path"] = "/mutated"
+            raise RuntimeError("metrics unavailable")
+
+        observer = MagicMock(side_effect=mutate_and_raise)
+        mock_cp = MagicMock()
+        verifier = MCPVerifier(
+            authorizer=authorizer,
+            control_plane=mock_cp,
+            latency_observer=observer,
+        )
+
+        result = verifier.verify("read_file", {"path": "/x"})
+
+        assert not result.allowed
+        assert result.clean_arguments == {"path": "/x"}
+        observer.assert_called_once()
+        mock_cp.emit_for_enforcement.assert_called_once()
+        assert "Latency observer failed for 'read_file'" in caplog.text
+
+    def test_falsey_callable_observer_is_invoked(
+        self, authorizer: Authorizer
+    ) -> None:
+        class FalseyObserver:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __bool__(self) -> bool:
+                return False
+
+            def __call__(
+                self, result: MCPVerificationResult, latency_us: int
+            ) -> None:
+                self.calls += 1
+
+        observer = FalseyObserver()
+        verifier = MCPVerifier(authorizer=authorizer, latency_observer=observer)
+
+        verifier.verify("read_file", {"path": "/x"})
+
+        assert observer.calls == 1
+
+
+
+    @pytest.mark.parametrize("arguments,meta", [
+        ([], None),
+        ({"path": "/x"}, {"tenuo": []}),
+        ({"path": "/x"}, {"tenuo": {"warrant": 42}}),
+        ({"path": "/x"}, {"tenuo": {"approvals": "bad"}}),
+        ({"path": "/x"}, {"tenuo": {"warrant": "bad-base64", "signature": "abc"}}),
+    ])
+    def test_malformed_inputs_are_observed_once(self, authorizer, arguments, meta):
+        from unittest.mock import Mock
+
+        observer = Mock()
+        result = MCPVerifier(authorizer=authorizer, latency_observer=observer).verify(
+            "read_file", arguments, meta=meta
+        )
+        assert not result.allowed
+        observer.assert_called_once()
+        assert observer.call_args.args[0] == result
+        assert observer.call_args.args[1] >= 0
+
+    def test_preprocessing_is_timed_but_telemetry_is_not(self, authorizer, monkeypatch):
+        from unittest.mock import Mock
+        import tenuo.mcp.server as server
+
+        now = [1_000_000]
+        monkeypatch.setattr(server.time, "perf_counter_ns", lambda: now[0])
+        def extract(*args):
+            now[0] += 7_000_000
+            raise ValueError("missing path")
+        def emit(*args, **kwargs):
+            now[0] += 100_000_000
+            raise RuntimeError("control plane unavailable")
+        config = Mock()
+        config.extract_constraints.side_effect = extract
+        cp = Mock()
+        cp.emit_for_enforcement.side_effect = emit
+        observer = Mock()
+        result = MCPVerifier(authorizer=authorizer, config=config, control_plane=cp,
+                             latency_observer=observer).verify("read_file", {})
+        assert not result.allowed
+        observer.assert_called_once()
+        assert observer.call_args.args[1] == 7_000
+        assert cp.emit_for_enforcement.call_args.kwargs["latency_us"] == 7_000
+
+    @pytest.mark.parametrize("require_warrant", [True, False])
+    def test_nested_snapshot_mutation_is_isolated(self, authorizer, require_warrant):
+        from unittest.mock import Mock
+
+        cp = Mock()
+        def observe(snapshot, latency_us):
+            cp.emit_for_enforcement.assert_called_once()
+            assert not hasattr(snapshot, "authorizer")
+            snapshot.allowed = not snapshot.allowed
+            snapshot.clean_arguments["nested"]["items"].append("changed")
+            snapshot.constraints.clear()
+            snapshot.denial_reason = "changed"
+            raise RuntimeError("observer failed after mutation")
+        args = {"nested": {"items": ["original"]}}
+        observer = Mock(side_effect=observe)
+        result = MCPVerifier(authorizer=authorizer, require_warrant=require_warrant,
+                             control_plane=cp, latency_observer=observer).verify("read_file", args)
+        observer.assert_called_once()
+        assert result.allowed is (not require_warrant)
+        assert result.clean_arguments == args == {"nested": {"items": ["original"]}}
+        assert result.denial_reason != "changed"
+        assert cp.emit_for_enforcement.call_args.args[0] is result
+
+    def test_replay_and_verify_or_raise_observe_once(self, authorizer, simple_warrant, agent_key):
+        from unittest.mock import Mock
+        from tenuo.nonce import NonceStore
+
+        observer = Mock()
+        verifier = MCPVerifier(authorizer=authorizer, nonce_store=NonceStore(),
+                               latency_observer=observer)
+        args, meta = _make_arguments(simple_warrant, agent_key, "read_file", {"path": "/data/f"})
+        assert verifier.verify_or_raise("read_file", args, meta=meta) == args
+        with pytest.raises(MCPAuthorizationError):
+            verifier.verify_or_raise("read_file", args, meta=meta)
+        assert observer.call_count == 2
+        assert [call.args[0].allowed for call in observer.call_args_list] == [True, False]
+
+    def test_snapshot_failure_preserves_result_and_control_plane(self, authorizer, monkeypatch):
+        from unittest.mock import Mock
+        import tenuo.mcp.server as server
+
+        original_copy = server.copy.deepcopy
+        def copy_result(value, *args, **kwargs):
+            if isinstance(value, dict) and "allowed" in value and "clean_arguments" in value:
+                raise ValueError("cannot copy result")
+            return original_copy(value, *args, **kwargs)
+        monkeypatch.setattr(server.copy, "deepcopy", copy_result)
+        cp, observer = Mock(), Mock()
+        result = MCPVerifier(authorizer=authorizer, control_plane=cp,
+                             latency_observer=observer).verify("read_file", {"path": "/x"})
+        assert not result.allowed
+        cp.emit_for_enforcement.assert_called_once()
+        observer.assert_not_called()
+
+    @pytest.mark.parametrize("approval_gate", [False, True])
+    def test_enforcement_denials_keep_structured_details(self, issuer_key, agent_key, approval_gate):
+        from unittest.mock import Mock
+        from tenuo import Range
+
+        kwargs = {}
+        if approval_gate:
+            kwargs = {"approval_gates": {"transfer": None},
+                      "required_approvers": [SigningKey.generate().public_key], "min_approvals": 1}
+        warrant = Warrant.issue(issuer_key, capabilities={"transfer": {"amount": Range(max=50)}},
+                                holder=agent_key.public_key, **kwargs)
+        args, meta = _make_arguments(warrant, agent_key, "transfer", {"amount": 25 if approval_gate else 100})
+        observer = Mock()
+        result = MCPVerifier(authorizer=Authorizer(trusted_roots=[issuer_key.public_key]),
+                             latency_observer=observer).verify("transfer", args, meta=meta)
+        assert not result.allowed
+        assert result.jsonrpc_error_code == (-32002 if approval_gate else -32001)
+        observer.assert_called_once()
+        assert observer.call_args.args[0] == result
+        assert observer.call_args.args[0] is not result
+        assert not hasattr(observer.call_args.args[0], "presented_chain")
+        if approval_gate:
+            assert result.request_hash
+
+    def test_control_plane_uses_full_duration_without_observer(self, authorizer, monkeypatch):
+        from unittest.mock import Mock
+        import tenuo.mcp.server as server
+
+        ticks = iter([1_000_000, 4_000_000])
+        monkeypatch.setattr(server.time, "perf_counter_ns", lambda: next(ticks))
+        cp = Mock()
+        result = MCPVerifier(authorizer=authorizer, control_plane=cp).verify("read_file", {})
+        assert not result.allowed
+        cp.emit_for_enforcement.assert_called_once()
+        assert cp.emit_for_enforcement.call_args.kwargs["latency_us"] == 3_000
+
+    def test_local_wrapper_forwards_observer_after_workspace_reload(self, tmp_path):
+        from unittest.mock import Mock
+        from tenuo.local_cli.workspace import Workspace
+
+        workspace = Workspace(tmp_path / ".tenuo")
+        workspace.initialize(dev=True)
+        observer = Mock()
+        verifier = MCPVerifier.local(path=workspace.path, latency_observer=observer)
+        result = verifier.verify("read_file", {})
+        assert not result.allowed
+        observer.assert_called_once()
+        assert observer.call_args.args[0] == result
+        observer.reset_mock()
+        (workspace.path / "trust/issuer.pub").unlink()
+        result = verifier.verify("read_file", {})
+        assert not result.allowed and result.error_type == "configuration_error"
+        observer.assert_not_called()
