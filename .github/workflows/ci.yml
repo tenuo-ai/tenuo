@@ -39,9 +39,9 @@ jobs:
       - name: Check crate and package versions
         run: make version-check
 
-  # ============================================================================
+  # =====================================================================
   # RUST CORE
-  # ============================================================================
+  # =====================================================================
   rust-core:
     name: Rust Core
     runs-on: ubuntu-latest
@@ -185,9 +185,9 @@ jobs:
               casefold_filesystem_rejects_alias_before_truncate -- --ignored --exact
         working-directory: tenuo-core
 
-  # ============================================================================
+  # =====================================================================
   # PYTHON SDK
-  # ============================================================================
+  # =====================================================================
   python-sdk:
     name: Python ${{ matrix.python-version }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -342,11 +342,11 @@ jobs:
             pytest -v -m "not temporal_live"
           fi
 
-  # ============================================================================
+  # =====================================================================
   # MCP / FastMCP dual-line smoke (regression guard)
   # FastMCP 3 pairs with MCP SDK 1.x; FastMCP 4 requires MCP SDK 2.x.
   # Keep these jobs separate from the main matrix (CrewAI pins mcp~=1.x).
-  # ============================================================================
+  # =====================================================================
   linux-wheel-portability:
     name: Linux wheel portability (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -467,9 +467,9 @@ jobs:
             tests/e2e/test_smoke.py::test_mcp_import \
             tests/e2e/test_smoke.py::test_fastmcp_import
 
-  # ============================================================================
+  # =====================================================================
   # TEMPORAL INTEGRATION (live Temporal server)
-  # ============================================================================
+  # =====================================================================
   temporal-integration:
     name: Temporal Integration
     runs-on: ubuntu-latest
@@ -518,9 +518,9 @@ jobs:
           TEMPORAL_LIVE_TESTS: "1"
         run: pytest tests/e2e/test_temporal_live.py tests/e2e/test_temporal_replay.py tests/e2e/test_temporal_examples_smoke.py tests/e2e/test_temporal_nexus_live.py -v -m temporal_live --timeout=300
 
-  # ============================================================================
+  # =====================================================================
   # LANGCHAIN COMPATIBILITY
-  # ============================================================================
+  # =====================================================================
   langchain-compat:
     name: LangChain ${{ matrix.langchain-version }}
     runs-on: ubuntu-latest
@@ -580,9 +580,9 @@ jobs:
         working-directory: tenuo-python
         run: pytest tests/examples/test_langchain_create_agent_middleware.py -v
 
-  # ============================================================================
+  # =====================================================================
   # SECURITY AUDIT
-  # ============================================================================
+  # =====================================================================
   security-audit:
     name: Security Audit
     runs-on: ubuntu-latest
@@ -613,9 +613,9 @@ jobs:
         working-directory: tenuo-python
         run: cargo audit
 
-  # ============================================================================
+  # =====================================================================
   # DOCKER
-  # ============================================================================
+  # =====================================================================
   docker:
     name: Docker
     runs-on: ubuntu-latest
@@ -646,9 +646,9 @@ jobs:
           cache-from: type=gha,scope=authorizer
           cache-to: type=gha,mode=max,scope=authorizer
 
-  # ============================================================================
+  # =====================================================================
   # NOTEBOOKS & EXAMPLES
-  # ============================================================================
+  # =====================================================================
   notebooks-examples:
     name: Notebooks & Examples
     runs-on: ubuntu-latest
@@ -706,9 +706,9 @@ jobs:
           echo "=== orchestrator_worker.py ==="
           python orchestrator_worker.py || echo "Skipped (may need async)"
 
-  # ============================================================================
+  # =====================================================================
   # EXPLORER (WASM + React)
-  # ============================================================================
+  # =====================================================================
   explorer:
     name: Explorer Build
     runs-on: ubuntu-latest
@@ -792,9 +792,9 @@ jobs:
           path: tenuo-explorer/dist/
           retention-days: 1
 
-  # ============================================================================
+  # =====================================================================
   # TYPESCRIPT SDK (WASM-backed @tenuo/core)
-  # ============================================================================
+  # =====================================================================
   # Node 20 is the minimum in tenuo-ts/package.json engines. The job keeps the
   # bare name because the repository ruleset requires the "TypeScript SDK" check.
   tenuo-ts:
@@ -980,6 +980,11 @@ jobs:
         working-directory: tenuo-ts
         run: node examples/vercel-ai-sdk/scripts/verify-packed.mjs
 
+      - name: Express example
+        if: steps.lane.outputs.needed == 'true'
+        working-directory: tenuo-ts
+        run: node examples/express/scripts/verify-packed.mjs
+
       - name: LangChain.js example
         if: steps.lane.outputs.needed == 'true'
         working-directory: tenuo-ts
@@ -1129,9 +1134,9 @@ jobs:
           # The hosted lab pages are generated from this code and real runs.
           npm run site -- --check
 
-  # ============================================================================
+  # =====================================================================
   # DOC CODE BLOCKS
-  # ============================================================================
+  # =====================================================================
   doc-examples:
     name: Doc Code Examples
     runs-on: ubuntu-latest
@@ -1269,9 +1274,9 @@ jobs:
           print("Temporal docs consistency checks passed.")
           PY
 
-  # ============================================================================
+  # =====================================================================
   # CODE COVERAGE
-  # ============================================================================
+  # =====================================================================
   coverage:
     name: Code Coverage
     runs-on: ubuntu-latest
@@ -1334,9 +1339,9 @@ jobs:
           name: python-coverage
           fail_ci_if_error: false
 
-  # ============================================================================
+  # =====================================================================
   # PERFORMANCE REGRESSION
-  # ============================================================================
+  # =====================================================================
   performance:
     name: Performance Regression
     runs-on: ubuntu-latest
@@ -1418,9 +1423,9 @@ jobs:
           path: tenuo-core/benchmark-results.txt
           retention-days: 30
 
-  # ============================================================================
+  # =====================================================================
   # BENCHMARK VALIDATION
-  # ============================================================================
+  # =====================================================================
   benchmark-validation:
     name: Benchmark Harness Validation
     runs-on: ubuntu-latest
