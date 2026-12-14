@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/tenuo-logo-dark.svg">
-    <img src="docs/images/tenuo-logo.svg" alt="Tenuo" width="220">
+    <img src="docs/images/tenuo-logo.svg" alt="Tenuo" width="252">
   </picture>
 </p>
 
@@ -27,7 +27,7 @@ That authority travels as a signed **warrant**. Think of it as an OAuth scope cu
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-task-scope-dark.svg">
-    <img src="docs/images/readme-task-scope-light.svg" alt="Authority narrows at each step. The agent's credentials allow any customer and any amount, with no expiry. The task for ticket 4821 allows refunds to customer cus_4821 of $1 to $50 each and emailing them, for 30 minutes. The billing subagent gets only the refund, for 5 minutes. refund(cus_4821, 30) is allowed; refund(cus_4821, 500) and refund(cus_7730, 30) are blocked before they run." width="560">
+    <img src="docs/images/readme-task-scope-light.svg" alt="Authority narrows at each step. The agent's credentials allow any customer and any amount, with no expiry. The task for ticket 4821 allows refunds to customer cus_4821 of $1 to $50 each and emailing them, for 30 minutes. The billing subagent gets only the refund, for 5 minutes. refund(cus_4821, 30) is allowed; refund(cus_4821, 500) and refund(cus_7730, 30) are blocked before they run." width="640">
   </picture>
 </p>
 
