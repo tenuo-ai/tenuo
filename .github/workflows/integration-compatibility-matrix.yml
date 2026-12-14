@@ -299,7 +299,7 @@ jobs:
           cache-dependency-path: tenuo-python/pyproject.toml
 
       - name: Cache Temporal test server
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cache/temporalio
           key: temporal-test-server-${{ runner.os }}
