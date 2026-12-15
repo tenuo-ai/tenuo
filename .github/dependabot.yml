@@ -149,6 +149,7 @@ updates:
     directories:
       - "/labs/agent-delegation"
       - "/tenuo-ts/examples/bullmq"
+      - "/tenuo-ts/examples/express"
       - "/tenuo-ts/examples/langchain-js"
       - "/tenuo-ts/examples/nextjs-node"
       - "/tenuo-ts/examples/vercel-ai-sdk"
