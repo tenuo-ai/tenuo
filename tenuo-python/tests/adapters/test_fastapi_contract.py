@@ -21,7 +21,7 @@ pytest.importorskip("fastapi")
 from fastapi import Depends, FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from tenuo import SigningKey, Warrant  # noqa: E402
+from tenuo import Pattern, SigningKey, Warrant  # noqa: E402
 from tenuo.fastapi import (  # noqa: E402
     X_TENUO_POP,
     X_TENUO_WARRANT,
@@ -88,6 +88,16 @@ def test_pop_for_different_args_denies(client, key):
     resp = client.get("/search?query=test", headers=headers)
     assert resp.status_code == 403
     assert EXECUTED == [], "fail-open: handler ran on a mismatched PoP"
+
+
+def test_constraint_violation_denies_before_handler(client, key):
+    # Warrant constrains query to ok*; PoP is valid over the real request args
+    # (query=nope), so verification passes and the CONSTRAINT is what denies.
+    warrant = Warrant.mint_builder().capability("search", query=Pattern("ok*")).mint(key)
+    headers = _headers(warrant, key, "search", {"query": "nope"})
+    resp = client.get("/search?query=nope", headers=headers)
+    assert resp.status_code == 403
+    assert EXECUTED == [], "fail-open: handler ran on a constraint-violating arg"
 
 
 def test_untrusted_issuer_denies(client):

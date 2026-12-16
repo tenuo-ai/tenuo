@@ -88,3 +88,23 @@ def test_constraint_violation_raises():
     )
     with pytest.raises(DENIALS):
         c.chat.completions.create(model="gpt-4o", messages=[])
+
+
+def test_closed_world_extra_arg_not_surfaced():
+    # 'extra' is not a listed constraint arg -> closed-world denial at the boundary.
+    c = _guarded(
+        "search", {"query": "ok-1", "extra": "x"},
+        allow_tools=["search"], constraints={"search": {"query": Pattern("ok*")}},
+    )
+    with pytest.raises(DENIALS):
+        c.chat.completions.create(model="gpt-4o", messages=[])
+
+
+def test_type_mismatch_not_surfaced():
+    # query is an int where a string pattern is expected -> type-mismatch denial.
+    c = _guarded(
+        "search", {"query": 123},
+        allow_tools=["search"], constraints={"search": {"query": Pattern("ok*")}},
+    )
+    with pytest.raises(DENIALS):
+        c.chat.completions.create(model="gpt-4o", messages=[])

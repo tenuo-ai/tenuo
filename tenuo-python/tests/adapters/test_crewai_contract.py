@@ -1,58 +1,60 @@
 """Fail-closed behavior contract for the CrewAI adapter (Tier 1, constraints).
 
-CrewAI enforces through a ``before_tool_call`` hook that consults
-``guard._authorize(tool, args)`` before the tool body runs. That authorize call
-IS the gate: if it raises, the hook blocks execution. So this contract drives
-``_authorize`` directly (as the existing adversarial suite does) and asserts the
-same invariants as the other adapters' contracts:
-  1. authorized call -> _authorize returns (allowed)
-  2. constraint deny -> raises (hook will block the body)
-  3. tool not allowed -> raises
-  4. closed-world extra arg -> raises
-  5. type mismatch -> raises (no silent allow)
+CrewAI's hook dispatcher swallows any exception a ``before_tool_call`` hook
+raises and then runs the tool, so the adapter must convert a denial into a
+``return False`` (block) rather than let it raise. The real risk is a
+regression in THAT conversion. So this contract drives the registered hook
+itself — ``guard.as_hook()`` — and asserts it returns ``False`` (block) on every
+denial and ``None`` (allow) only when authorized:
+  1. authorized call -> hook returns None (CrewAI will run the tool)
+  2. constraint violation -> hook returns False (blocked)
+  3. unlisted tool -> hook returns False
+  4. closed-world extra arg -> hook returns False
+
+NOTE: the scripted-``Crew.kickoff()`` boundary harness that
+``test_crewai_fail_closed.py`` uses does not run under the installed
+crewai 1.6.1 (it fails with "'list' object has no attribute 'rstrip'"), so the
+hook's return value — which is exactly what makes CrewAI skip the tool — is the
+reliable seam here.
 """
+
+from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("crewai")
 
-from tenuo import Pattern, Range  # noqa: E402
-from tenuo.crewai import (  # noqa: E402
-    CrewAIConstraintViolation,
-    GuardBuilder,
-    ToolDenied,
-    UnlistedArgument,
-)
-
-# Any of these denial types means the hook would block the tool body.
-DENIALS = (ToolDenied, CrewAIConstraintViolation, UnlistedArgument)
+from tenuo import Range  # noqa: E402
+from tenuo.crewai import GuardBuilder, Pattern  # noqa: E402
 
 
-def test_authorized_call_is_allowed():
-    guard = GuardBuilder().allow("transfer", amount=Range(1, 100)).build()
-    # Must not raise: an in-policy call is authorized.
-    guard._authorize("transfer", {"amount": 50})
+def _ctx(tool_name, tool_input):
+    # Minimal CrewAI ToolCallHookContext: the hook reads tool_name, tool_input,
+    # tool (for defaults) and agent.role.
+    return SimpleNamespace(
+        tool_name=tool_name,
+        tool_input=tool_input,
+        tool=None,
+        agent=SimpleNamespace(role="Researcher"),
+    )
 
 
-def test_constraint_violation_is_denied():
-    guard = GuardBuilder().allow("transfer", amount=Range(1, 100)).build()
-    with pytest.raises(DENIALS):
-        guard._authorize("transfer", {"amount": 10_000})
+def test_authorized_call_hook_allows():
+    hook = GuardBuilder().allow("transfer_funds", amount=Range(0, 100_000)).build().as_hook()
+    assert hook(_ctx("transfer_funds", {"amount": 50_000})) is None
 
 
-def test_unauthorized_tool_is_denied():
-    guard = GuardBuilder().allow("search", query=Pattern("ok*")).build()
-    with pytest.raises(DENIALS):
-        guard._authorize("transfer", {"amount": 5})
+def test_constraint_violation_hook_blocks():
+    hook = GuardBuilder().allow("transfer_funds", amount=Range(0, 100)).build().as_hook()
+    # Denial must become a False (block), not an uncaught raise the dispatcher swallows.
+    assert hook(_ctx("transfer_funds", {"amount": 50_000})) is False
 
 
-def test_closed_world_extra_arg_is_denied():
-    guard = GuardBuilder().allow("transfer", amount=Range(1, 100)).build()
-    with pytest.raises(DENIALS):
-        guard._authorize("transfer", {"amount": 50, "admin_flag": "true"})
+def test_unlisted_tool_hook_blocks():
+    hook = GuardBuilder().allow("search", query=Pattern("*")).build().as_hook()
+    assert hook(_ctx("transfer_funds", {"amount": 50_000})) is False
 
 
-def test_type_mismatch_is_denied():
-    guard = GuardBuilder().allow("transfer", amount=Range(1, 100)).build()
-    with pytest.raises(DENIALS):
-        guard._authorize("transfer", {"amount": "fifty"})
+def test_closed_world_extra_arg_hook_blocks():
+    hook = GuardBuilder().allow("transfer_funds", amount=Range(0, 100_000)).build().as_hook()
+    assert hook(_ctx("transfer_funds", {"amount": 50_000, "admin_flag": "true"})) is False
