@@ -489,7 +489,9 @@ def main() -> None:
         cluster.start()
         cluster.load_image()
         cluster.helm("repo", "add", "istio", ISTIO_CHARTS)
-        istiod = ["--wait", "--timeout", "8m"]
+        # registry.istio.io denied anonymous pulls from Actions runners (HTTP 403).
+        # Use Istio's Docker Hub repository for both pilot and injected proxies.
+        istiod = ["--set", "global.hub=docker.io/istio", "--wait", "--timeout", "8m"]
         if spire:
             print(f"Installing SPIRE (chart {SPIRE_CHART_VERSION})...")
             run("docker", "exec", cluster.name, "mount", "--make-rshared", "/")  # The SPIFFE CSI driver needs it.
