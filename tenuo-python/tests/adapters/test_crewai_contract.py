@@ -58,3 +58,11 @@ def test_unlisted_tool_hook_blocks():
 def test_closed_world_extra_arg_hook_blocks():
     hook = GuardBuilder().allow("transfer_funds", amount=Range(0, 100_000)).build().as_hook()
     assert hook(_ctx("transfer_funds", {"amount": 50_000, "admin_flag": "true"})) is False
+
+
+@pytest.mark.parametrize("bad_amount", ["fifty", [50_000], {"value": 50_000}, None])
+def test_type_mismatch_hook_blocks(bad_amount):
+    # A non-numeric amount must not satisfy a numeric Range: the hook must
+    # return False (block), not pass the mistyped value through.
+    hook = GuardBuilder().allow("transfer_funds", amount=Range(0, 100_000)).build().as_hook()
+    assert hook(_ctx("transfer_funds", {"amount": bad_amount})) is False

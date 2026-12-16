@@ -80,3 +80,13 @@ def test_untrusted_issuer_is_denied(actors):
     w = _warrant(stranger, actors.agent, "/data/alice")  # minted by an untrusted key
     guard = _guard(actors, lambda ctx: w)  # guard trusts actors.issuer, not stranger
     assert guard.before_tool(_tool(), {"path": "/data/alice/notes"}, _ctx("alice")) is not None
+
+
+def test_mismatched_holder_is_denied(actors):
+    # Warrant from the TRUSTED issuer, but bound to a different holder than the
+    # guard's signing key -> holder/PoP verification must deny even though the
+    # issuer is trusted and the args are in-constraint.
+    other = SigningKey.generate()
+    w = _warrant(actors.issuer, other, "/data/alice")  # holder=other, guard signs as actors.agent
+    guard = _guard(actors, lambda ctx: w)
+    assert guard.before_tool(_tool(), {"path": "/data/alice/notes"}, _ctx("alice")) is not None
