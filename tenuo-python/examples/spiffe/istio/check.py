@@ -185,6 +185,20 @@ class Cluster:
         path.chmod(0o600)
         self.wait(lambda: " Ready" in self.kubectl("get", "nodes"), "the node is ready")
 
+    def diagnose_istio(self) -> None:
+        """Collect readiness evidence before removing the cluster, preserving the original failure."""
+        for args in (
+            ("get", "nodes", "-o", "wide"),
+            ("get", "pods", "-A", "-o", "wide"),
+            ("get", "events", "-n", "istio-system", "--sort-by=.metadata.creationTimestamp"),
+            ("logs", "-n", "istio-system", "deployment/istiod", "--tail=80", "--pod-running-timeout=5s"),
+        ):
+            print("+ kubectl", *args, file=sys.stderr, flush=True)
+            try:
+                subprocess.run(["kubectl", *args], env=self.environment, timeout=15, check=False)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                print(exc, file=sys.stderr)
+
     def stop(self) -> None:
         # -v: the k3s image declares volumes, which would otherwise outlive the container.
         subprocess.run(["docker", "rm", "-f", "-v", self.name], capture_output=True)
@@ -475,7 +489,9 @@ def main() -> None:
         cluster.start()
         cluster.load_image()
         cluster.helm("repo", "add", "istio", ISTIO_CHARTS)
-        istiod = ["--wait", "--timeout", "8m"]
+        # registry.istio.io denied anonymous pulls from Actions runners (HTTP 403).
+        # Use Istio's Docker Hub repository for both pilot and injected proxies.
+        istiod = ["--set", "global.hub=docker.io/istio", "--wait", "--timeout", "8m"]
         if spire:
             print(f"Installing SPIRE (chart {SPIRE_CHART_VERSION})...")
             run("docker", "exec", cluster.name, "mount", "--make-rshared", "/")  # The SPIFFE CSI driver needs it.
@@ -555,6 +571,10 @@ def main() -> None:
             check_outside_and_inside(cluster)
             check_gateway(cluster, directory)
             check_strict(cluster)
+    except Exception:
+        if (directory / "kubeconfig").is_file():
+            cluster.diagnose_istio()
+        raise
     finally:
         if keep:
             print(f"Left running. KUBECONFIG={directory / 'kubeconfig'}  Remove with: docker rm -f -v {cluster.name}")

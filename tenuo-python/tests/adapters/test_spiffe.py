@@ -1233,28 +1233,57 @@ def test_one_workload_cannot_hold_every_place(ca):
     root = SigningKey.generate()
     issuer = SpiffeWarrantIssuer(tls=server_tls, signing_key=root, policy=lambda *_: SpiffeGrant(REFUND))
 
-    def scenario(address):
-        held = []
+    def hold(address):
+        with socket.create_connection(address, timeout=5) as raw:
+            return stalling.context.wrap_socket(raw)
+
+    async def scenario():
+        server = SpiffeIssuerServer(
+            issuer, host="127.0.0.1", port=0, max_connections=8, max_per_identity=2, timeout=15.0
+        )
+        identity = f"spiffe://{DOMAIN}/stalling"
+
+        async def wait_for_slots(count):
+            while server._by_identity.get(identity, 0) != count:
+                await asyncio.sleep(0.01)
+
+        async def request(client):
+            return await asyncio.to_thread(
+                request_warrant,
+                client,
+                server.address,
+                issuer_id=SERVER,
+                issuer_key=root.public_key,
+                holder_key=SigningKey.generate(),
+                task_id="t",
+                timeout=5,
+            )
+
+        await server.start()
         try:
-            for _ in range(2):  # Its share: handshake completed, then silence.
-                raw = socket.create_connection(address, timeout=5)
-                held.append(stalling.context.wrap_socket(raw))
-            time.sleep(0.2)
-            options = dict(issuer_id=SERVER, issuer_key=root.public_key, task_id="t")
-            with pytest.raises(SpiffeError, match="Too many connections open for this workload"):
-                request_warrant(stalling, address, holder_key=SigningKey.generate(), **options)
-            for _ in range(3):  # Another workload is served, again and again.
-                assert request_warrant(other, address, holder_key=SigningKey.generate(), **options).id
+            held = []
+            try:
+                for _ in range(2):
+                    held.append(await asyncio.to_thread(hold, server.address))
+                await asyncio.wait_for(wait_for_slots(2), timeout=5)
+
+                # The issuer refuses after TLS authentication, before reading a request.
+                # Writing here can race the close on Windows and hide the refusal behind a reset.
+                reply = json.loads(await asyncio.to_thread(_raw_session, stalling, server.address, b""))
+                assert reply["error"] == "refused"
+                assert "Too many connections open for this workload" in reply["message"]
+                for _ in range(3):
+                    assert (await request(other)).id
+                assert server._by_identity.get(identity) == 2
+            finally:
+                for connection in held:
+                    connection.close()
+            await asyncio.wait_for(wait_for_slots(0), timeout=5)
+            assert (await request(stalling)).id
         finally:
-            for connection in held:
-                connection.close()
-        time.sleep(0.3)
-        return request_warrant(stalling, address, holder_key=SigningKey.generate(), **options)
+            await asyncio.wait_for(server.close(), timeout=5)
 
-    async def body(address):
-        return await asyncio.to_thread(scenario, address)
-
-    assert run_server(issuer, body, max_connections=8, max_per_identity=2, timeout=5.0).id  # Its places came back.
+    asyncio.run(scenario())
     for bad in (0, 9, True, 1.5):
         with pytest.raises(ValueError, match="max_per_identity"):
             SpiffeIssuerServer(issuer, host="127.0.0.1", port=0, max_connections=8, max_per_identity=bad)
