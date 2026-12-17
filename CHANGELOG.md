@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Python `MCPVerifier` accepts a synchronous `latency_observer(result, latency_us)`
+  callback for local metrics. It receives a detached result snapshot and integer
+  microseconds covering preprocessing and every returned allow/denial path.
+  Receipt emission and observer work are excluded. Existing control-plane timing
+  now uses the same end-to-end verification duration. Observer failures and
+  snapshot mutations do not change authorization decisions. Thanks to
+  @brooksmcmillin for the proposal and original implementation.
+
 ## [0.3.11] - 2026-12-12
 
 ### Upgrade notes

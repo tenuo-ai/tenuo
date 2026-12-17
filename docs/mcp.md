@@ -329,6 +329,56 @@ an undocumented default inside the remote implementation. Keep security-relevant
 arguments required when their effective defaults are unknown. See
 [defaults at remote enforcement points](constraints.md#defaults-at-remote-enforcement-points).
 
+#### Local verification latency
+
+`MCPVerifier(..., latency_observer=callback)` reports each returned allow or
+denial result to a synchronous callback as `(result_snapshot, latency_us)`.
+`latency_us` is an integer number of **microseconds**, measured with a monotonic
+clock from entry into `verify()` through the final decision. It includes argument
+processing, extraction, decoding, and early denials. Receipt collection,
+control-plane emission, and callback execution are excluded from this duration;
+the callback still runs inline, so keep it fast or enqueue work.
+
+The observer receives a deep copy of the result's declared fields, including
+nested argument dictionaries, without internal authorizer or chain references.
+Changes to that snapshot cannot change the returned result or previously emitted
+audit event. Ordinary observer or snapshot-copy exceptions are logged and do not
+change the decision; if copying fails, that observation is skipped. Without an
+observer, no result snapshot is copied. The existing control-plane event receives
+the same end-to-end duration even when no observer is installed.
+
+This measures `MCPVerifier.verify()`, not tool execution. `MCPVerifier.local()`
+forwards the callback once it reaches that verifier; workspace trust/revocation
+reloads happen before it. A local workspace reload failure returns a
+`configuration_error` before verification and does not invoke this callback.
+
+For an application that already uses `prometheus_client` (an optional application
+dependency, not a Tenuo requirement):
+
+```python
+from prometheus_client import Histogram
+from tenuo.mcp import MCPVerificationResult, MCPVerifier
+
+verification_latency = Histogram(
+    "tenuo_mcp_verification_latency_seconds",
+    "MCP verification time before telemetry emission",
+    ["allowed"],
+)
+
+
+def observe_latency(result: MCPVerificationResult, latency_us: int) -> None:
+    verification_latency.labels(allowed=str(result.allowed).lower()).observe(
+        latency_us / 1_000_000
+    )
+
+
+verifier = MCPVerifier(
+    authorizer=authorizer,
+    config=config,
+    latency_observer=observe_latency,
+)
+```
+
 ### Pattern 4: Securing LangChain MCP Adapters
 
 If you're already using `langchain-mcp-adapters`, wrap its tools with `guard_tools()`:

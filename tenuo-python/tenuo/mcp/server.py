@@ -143,9 +143,10 @@ from __future__ import annotations
 import copy
 import logging
 import re
+import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field, fields
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .._arg_types import argument_type_mismatches
 from .._pop_canonicalize import constraint_view
@@ -642,6 +643,7 @@ class MCPVerifier:
         control_plane: Optional[Any] = None,
         nonce_store: Optional[Any] = None,
         runtime: Optional[Any] = None,
+        latency_observer: Optional[Callable[[MCPVerificationResult, int], None]] = None,
     ) -> None:
         """
         Args:
@@ -674,6 +676,16 @@ class MCPVerifier:
                 ``enable_default_nonce_store()`` at startup or pass an explicit
                 ``NonceStore(backend=RedisNonceBackend(...))`` for distributed
                 deployments.
+            latency_observer: Optional synchronous callback receiving a detached
+                snapshot of the result's declared fields and elapsed integer
+                microseconds for every returned allow or denial. Timing starts
+                at method entry and ends before receipt/control-plane emission
+                and observer execution. Snapshot mutations and ordinary callback
+                exceptions cannot change the returned result. Keep the callback
+                fast; it runs inline. Internal authorizer/chain references are
+                excluded. No snapshot is made when the callback is absent.
+                Local workspace reloads happen before this verifier; failures
+                during that reload are not reported to this callback.
         """
         from tenuo._extension import require_extension
         require_extension("MCPVerifier")
@@ -692,6 +704,7 @@ class MCPVerifier:
             control_plane = get_or_create()
         self._control_plane = control_plane
         self._nonce_store = nonce_store
+        self._latency_observer = latency_observer
 
     @classmethod
     def local(cls, *, path=None, key=None, **kwargs):
@@ -751,13 +764,14 @@ class MCPVerifier:
             or ``allowed=False`` with ``denial_reason`` and
             ``jsonrpc_error_code`` on failure.
         """
+        start_ns = time.perf_counter_ns()
         presented: List[Any] = []
 
         def _emit_and_return(
             result: MCPVerificationResult,
             chain_result: Any = None,
-            latency_us: int = 0,
         ) -> MCPVerificationResult:
+            latency_us = (time.perf_counter_ns() - start_ns) // 1000
             try:
                 setattr(result, "authorizer", self._authorizer)
                 if presented:
@@ -779,6 +793,17 @@ class MCPVerifier:
                     )
                 except Exception:
                     logger.warning("Control plane emission failed for '%s'; audit event lost", result.tool, exc_info=True)
+            if self._latency_observer is not None:
+                try:
+                    # Receipt emission attaches live native objects dynamically.
+                    # Copy only the public result fields, never authorizer or
+                    # presented_chain references (which are not deepcopyable).
+                    snapshot = MCPVerificationResult(**copy.deepcopy({
+                        item.name: getattr(result, item.name) for item in fields(result)
+                    }))
+                    self._latency_observer(snapshot, latency_us)
+                except Exception:
+                    logger.warning("Latency observer failed for '%s'", result.tool, exc_info=True)
             return result
 
         # Parsing failures are denials too, including audit emission. Do not
@@ -1127,8 +1152,6 @@ class MCPVerifier:
         # ------------------------------------------------------------------
         # Step 6: authorize through the shared inbound PEP
         # ------------------------------------------------------------------
-        import time
-        start_ns = time.perf_counter_ns()
         chain_result = None
         result: MCPVerificationResult
 
@@ -1158,9 +1181,8 @@ class MCPVerifier:
                     constraints=constraints,
                     warrant_id=warrant_id,
                 )
-                latency_us = (time.perf_counter_ns() - start_ns) // 1000
                 return _emit_and_return(
-                    result, chain_result=enforcement.chain_result, latency_us=latency_us
+                    result, chain_result=enforcement.chain_result
                 )
             chain_result = enforcement.chain_result
 
@@ -1200,8 +1222,7 @@ class MCPVerifier:
                     constraints=constraints,
                     warrant_id=warrant_id,
                 )
-                latency_us = (time.perf_counter_ns() - start_ns) // 1000
-                return _emit_and_return(result, chain_result=chain_result, latency_us=latency_us)
+                return _emit_and_return(result, chain_result=chain_result)
 
             if replayed:
                 logger.warning(
@@ -1223,7 +1244,6 @@ class MCPVerifier:
                         ),
                         jsonrpc_error_code=-32001,
                     ),
-                    latency_us=(time.perf_counter_ns() - start_ns) // 1000,
                 )
 
             logger.debug("MCP call authorized for '%s' (warrant=%s)", tool_name, warrant_id)
@@ -1372,8 +1392,7 @@ class MCPVerifier:
                 jsonrpc_error_code=-32001,
             )
 
-        latency_us = (time.perf_counter_ns() - start_ns) // 1000
-        return _emit_and_return(result, chain_result=chain_result, latency_us=latency_us)
+        return _emit_and_return(result, chain_result=chain_result)
 
     def verify_or_raise(
         self,
