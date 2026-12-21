@@ -62,7 +62,7 @@
     "node": ">=20"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@types/node": "^22.13.10",
     "fast-check": "4.9.0",
     "typescript": "~5.8.2",
