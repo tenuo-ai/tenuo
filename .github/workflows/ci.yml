@@ -990,6 +990,16 @@ jobs:
         working-directory: tenuo-ts
         run: node examples/langchain-js/scripts/verify-packed.mjs
 
+      - name: OpenAI Agents SDK protected-tool example
+        if: steps.lane.outputs.needed == 'true'
+        working-directory: tenuo-ts/examples/openai-agents
+        run: |
+          npm pack ../../packages/core --pack-destination "$RUNNER_TEMP"
+          npm install --no-save --no-audit --no-fund "$RUNNER_TEMP"/tenuo-core-*.tgz
+          npm run typecheck
+          npm test
+          npm run demo
+
       # Drives the worker's processor with a job double, so this needs no Redis.
       - name: BullMQ job authorization example
         if: steps.lane.outputs.needed == 'true'
