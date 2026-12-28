@@ -315,3 +315,4 @@ A budget for a period is kept by the issuer and handed out in *leases*: short-li
 - [Constraints](constraints.md)
 - [Enforcement Architecture](enforcement.md)
 - Example: [`examples/openai/token_budget.py`](../tenuo-python/examples/openai/token_budget.py)
+- Example: [`examples/shared_daily_budget.py`](../tenuo-python/examples/shared_daily_budget.py), two workers sharing one daily allowance
