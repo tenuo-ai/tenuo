@@ -28,8 +28,6 @@ from tenuo.budget import TokenMeter, llm_capability
 from tenuo.budget_http import metered_client
 from tenuo.exceptions import MonotonicityError
 
-logging.getLogger("tenuo").setLevel(logging.CRITICAL)
-
 MODEL = "demo-model"
 INPUT_TOKENS, OUTPUT_TOKENS = 20, 180  # every mocked call uses 200 tokens
 DAY = 24 * 3600
@@ -153,4 +151,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    logging.getLogger("tenuo").setLevel(logging.CRITICAL)  # keep the demo output short
     main()
