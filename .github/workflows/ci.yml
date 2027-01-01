@@ -307,7 +307,7 @@ jobs:
           elif python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"; then
             # Not chained with "||": an install that fails must fail the job,
             # or the crewai tests skip and the job passes without them.
-            uv pip install --system crewai '.[openai]'
+            uv pip install --system '.[crewai,openai]'
           else
             echo "Skipping crewai (requires Python 3.10+)"
           fi
