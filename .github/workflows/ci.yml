@@ -299,10 +299,17 @@ jobs:
           # Note: crewai currently requires openai<3 and mcp~=1.x — keep this
           # install after openai so adapter tests still collect; mcp-smoke covers
           # FastMCP 4 / mcp 2 separately.
+          # The openai extra is resolved again together with crewai: lowering
+          # openai alone leaves an openai-agents that needs openai 3 and cannot
+          # be imported. Python 3.14 (no crewai) keeps the newest of both.
           if [ "${{ matrix.python-version }}" = "3.14" ]; then
             echo "Skipping crewai install on Python 3.14 (upstream collect failure)"
+          elif python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)"; then
+            # Not chained with "||": an install that fails must fail the job,
+            # or the crewai tests skip and the job passes without them.
+            uv pip install --system '.[crewai,openai]'
           else
-            python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" && uv pip install --system crewai || echo "Skipping crewai (requires Python 3.10+)"
+            echo "Skipping crewai (requires Python 3.10+)"
           fi
           # MCP SDK requires Python 3.10+ (crewai-compatible 1.x when crewai is present)
           python -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" && uv pip install --system mcp || echo "Skipping MCP (requires Python 3.10+)"
