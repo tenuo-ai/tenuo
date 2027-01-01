@@ -45,7 +45,9 @@
 # ============================================================================
 FROM rust:1.88-bookworm as chef
 WORKDIR /app
-RUN cargo install cargo-chef --locked
+# Pinned: 0.1.79 needs rustc 1.91, and this image stays on the crate's
+# rust-version (1.88). Raise the two together.
+RUN cargo install cargo-chef --locked --version 0.1.78
 
 # ============================================================================
 # Planner stage - Compute recipe
