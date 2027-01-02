@@ -50,7 +50,7 @@ jobs:
           "${RUNNER_TEMP}/sample-venv/bin/python" -I -m pytest tests/compatibility/microsoft-agent-framework/test_sample.py -v --tb=short --junitxml=sample-results.xml
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: microsoft-agent-framework-sample-results
           path: sample-results.xml
