@@ -1,0 +1,25 @@
+{
+  "dependencies": {
+    "@openai/agents": "0.25.0",
+    "@tenuo/core": "0.3.11-beta.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "tsx": "4.23.15",
+    "typescript": "5.8.3",
+    "vitest": "4.1.12"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "name": "@tenuo/example-openai-agents",
+  "private": true,
+  "scripts": {
+    "demo": "tsx demo.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "type": "module",
+  "version": "0.0.0"
+}
